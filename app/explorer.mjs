@@ -128,6 +128,7 @@ export function createGallery(options) {
     updateNavRefresh();
     const { browseNode, world, query, groupBy } = state;
     const count = Object.keys(state.filters).length;
+    toggle.dataset.count = count + Number(state.deep);
     toggle.classList.toggle("active", state.deep || count > 0);
     bind(toggle, "aria-label", () => t("排序与筛选 · {0} 项筛选", count) + (state.deep ? t(" · 同时搜索详细笔记") : ""));
     setText(get("filter-label"), count ? msg("筛选 · {0}", count) : msg("筛选"));
@@ -176,8 +177,10 @@ export function createGallery(options) {
     const crumbs = get("crumbs");
     crumbs.replaceChildren();
     state.path.forEach((node, i) => {
-      const link = el("button", "", () => nodeName(node));
-      bind(link, "title", () => nodeName(node));
+      const link = el("button"), label = () => nodeName(node);
+      if (!i && state.path.length > 1) link.append(el("span", "", label));
+      else setText(link, label);
+      bind(link, "title", label);
       link.onclick = () => openPath(i);
       if (i) crumbs.append("›");
       if (i === state.path.length - 1) link.setAttribute("aria-current", "page");
@@ -447,8 +450,15 @@ export function createGallery(options) {
   function saveScroll() {
     return resume?.position ?? scroll.save();
   }
+  function reportItems(error = false) {
+    options.onHasItems?.(cards.size > 0, {
+      filtered: Boolean(state.query || state.deep || Object.keys(state.filters).length),
+      root: album() || current() || state.browseNode.kind === "root",
+      stopped: state.stopped, error,
+    });
+  }
   function showStopped() {
-    options.onHasItems?.(false);
+    reportItems();
     images.removeAttribute("aria-busy");
     scan.hidden = stop.hidden = false;
     meter.hidden = true;
@@ -534,7 +544,7 @@ export function createGallery(options) {
         busy = false;
         scan.hidden = true;
         images.removeAttribute("aria-busy");
-        options.onHasItems?.(cards.size > 0);
+        reportItems(signal.aborted);
         if (!deferred) scroll.restore(position, focus);
       }
     }

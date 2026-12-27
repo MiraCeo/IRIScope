@@ -208,6 +208,56 @@ test("Onboarding distinguishes an empty conversation from an empty vault", async
   assert.equal(document.querySelector("#onboarding-dialog"), null);
 });
 
+test("A late search cannot populate a new host, and a new vault resets the same host's compact state", async t => {
+  const { n, change, server, lists, barriers } = await workspace(t, { aux: true });
+  const mode = expected => assert.equal(n.capture.dataset.mode, expected);
+  mode("empty");
+  await n.overview.onclick();
+  mode("idle");
+  n.query.value = "slow";
+  n.query.oninput();
+  const stale = n.query.onkeydown({ key: "Enter" });
+  await tick();
+  change("C");
+  await tick();
+  barriers.stale.finish();
+  await stale;
+  mode("empty");
+  await n.overview.onclick();
+  mode("idle");
+  server.settings.vaultEpoch++;
+  change("C");
+  await tick();
+  assert.equal(lists.at(-1).vaultEpoch, server.settings.vaultEpoch);
+  mode("empty");
+});
+
+test("Viewer refresh reloads sent areas without polling the hidden draft, including a clear in another pane", async t => {
+  const { n, viewer, server, updates } = await workspace(t, { aux: true, replyImage: true });
+  const reply = server.reply;
+  let history = [{ ...image, region: { x: 1, y: 2, w: 10, h: 8 }, consumedAt: Date.now() }];
+  server.reply = (params, value) => {
+    const result = reply(params, value);
+    if (params.name === "iris_app_consumption") {
+      assert.ok(params.arguments.includeHistory);
+      assert.deepEqual(params.arguments.items, []);
+      result.structuredContent.data.history = history;
+    }
+    return result;
+  };
+  await n.refresh.onclick();
+  await viewer();
+  const marks = () => n.viewer.querySelectorAll(".viewer-sent-mark").length;
+  assert.equal(marks(), 1);
+  await n.refresh.onclick();
+  assert.equal(marks(), 1);
+  history = [];
+  await n.refresh.onclick();
+  assert.equal(marks(), 0);
+  assert.equal(find(n.viewer, "viewer-sent-bar").hidden, true);
+  assert.deepEqual(updates, []);
+});
+
 for (const conflict of [false, true]) {
   test("Onboarding closes once, tolerates conflicts and replays from Display without writing, conflict=" + conflict, async t => {
     const { n, settings, server, barriers, hostLocale } = await onboarding(t, "empty", conflict);

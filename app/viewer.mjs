@@ -32,9 +32,9 @@ function button(label, glyph, action, compact = false) {
 
 // Each viewer (and each 1:1 window) owns its requests and Blob URLs.
 // Late completions from an earlier image must not mutate the next viewer.
-async function picture(ctx, args, signal) {
-  const { blob, ...meta } = await ctx.loadImage(args, signal);
-  signal.throwIfAborted();
+async function picture(ctx, args, fetchSignal, ownerSignal = fetchSignal) {
+  const { blob, ...meta } = await ctx.loadImage(args, fetchSignal);
+  fetchSignal.throwIfAborted();
   if (blob === null && args.tier === "model") return { meta };
   if (meta.renderedSize?.width === 0 || meta.renderedSize?.height === 0) throw new Error();
   let url = URL.createObjectURL(blob);
@@ -43,16 +43,16 @@ async function picture(ctx, args, signal) {
   img.draggable = false;
   function release() {
     if (!url) return;
-    signal.removeEventListener("abort", release);
+    ownerSignal.removeEventListener("abort", release);
     img.removeAttribute("src");
     URL.revokeObjectURL(url);
     url = null;
   }
-  signal.addEventListener("abort", release);
+  ownerSignal.addEventListener("abort", release);
   try {
     img.src = url;
     await img.decode();
-    signal.throwIfAborted();
+    fetchSignal.throwIfAborted();
     return { img, meta, release };
   } catch (err) {
     release();
@@ -183,8 +183,8 @@ function bounds(el, box) {
 
 // The bitmap uses CSS pixels. All overlays and drag edges go through
 // coords.mjs, including clipped tail pixels and EXIF mirrors.
-function workspace(ctx, detail, target, initialRegion) {
-  const { signal, call, aux, action, attach, selection } = ctx;
+function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
+  const { signal, call, aux, action, attach, selection, tabs } = ctx;
   const { image, sha256, pixelOpsSupported } = detail;
   const backend = pixelOpsSupported === true;
   const native = !backend && (detail.nativePreviewEligible || detail.browserPreviewEligible);
@@ -192,14 +192,44 @@ function workspace(ctx, detail, target, initialRegion) {
   const toolbar = div("toolbar"), stage = div("stage"), footer = div("footer");
   const state = div("hint", msg("正在加载预览…"));
   const overlays = div("marks"), outline = div("outline");
+  const sentBar = div("sent-bar"), sentMarks = div("sent-marks");
   const observations = div("section"), cards = div("cards");
   const entries = [];
   const size = () => ({ w: stage.clientWidth, h: stage.clientHeight });
   const unit = (view = transform) => ({ ...view, zoom: 1, pan: { x: 0, y: 0 } });
   const full = { x: 0, y: 0, w: image.width, h: image.height };
-  let bitmap, transform, drag, roi, selected, hovered, frame, fitting = true;
+  let bitmap, transform, drag, selected, hovered, frame, fitting = true;
+  let roi = backend ? initialRegion : null, pendingFocus = !!roi, scrollTop;
   let mode = "pan", showMarks = true;
   let next = detail.nextObsOffset;
+
+  const canvas = node("button", null, msg("画布")), info = node("button");
+  tabs.setAttribute("role", "tablist");
+  tabs.append(canvas, info);
+  for (const tab of [canvas, info]) {
+    tab.setAttribute("role", "tab");
+    tab.onclick = () => switchTab(tab);
+    tab.onkeydown = e => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const next = e.key === "Home" ? canvas : e.key === "End" ? info : tab === canvas ? info : canvas;
+      switchTab(next);
+      next.focus();
+    };
+  }
+  function saveScroll() {
+    if (aside.offsetHeight) scrollTop = aside.scrollTop;
+  }
+  function switchTab(tab) {
+    saveScroll();
+    bodyEl.dataset.tab = tab === canvas ? "canvas" : "info";
+    for (const el of [canvas, info]) {
+      el.tabIndex = el === tab ? 0 : -1;
+      el.setAttribute("aria-selected", String(el === tab));
+    }
+    if (tab === info) aside.scrollTop = scrollTop ?? 0;
+    else layout();
+  }
 
   const zoomOut = button(key("缩小"), "minus", () => zoom(transform.zoom / 1.25), true);
   const zoomIn = button(key("放大"), "plus", () => zoom(transform.zoom * 1.25), true);
@@ -213,11 +243,11 @@ function workspace(ctx, detail, target, initialRegion) {
     draw();
   });
   marks.setAttribute("aria-pressed", "true");
-  const orientation = button(key("原始矩阵"), null, () => {
+  const orientation = button(key("原始矩阵"), "refresh", () => {
     const raw = transform.exifOrientation === 1;
     transform.exifOrientation = raw ? bitmap.exif : 1;
     const label = msg(raw ? key("原始矩阵") : key("按 EXIF 摆正"));
-    setText(orientation, label);
+    setText(orientation.lastChild, label);
     bind(orientation, "title", label);
     bind(orientation, "aria-label", label);
     fit();
@@ -236,7 +266,8 @@ function workspace(ctx, detail, target, initialRegion) {
     setCollapsed(!prompt.hidden);
     layout();
   }, true);
-  let model, modelKey, modelReqSeq = 0, original, promptDetail, promptRegion, pill;
+  let model, committedKey, pendingKey = null, modelReqSeq = 0, modelFetchAbort;
+  let original, initialKey, promptDetail, promptRegion, pill;
   const activeRegion = () => roi || (selected && selected.region !== full ? selected.region : null);
   const modelFocusBoxes = () => {
     const r = activeRegion();
@@ -244,7 +275,7 @@ function workspace(ctx, detail, target, initialRegion) {
   };
   function syncPrompt() {
     const region = activeRegion();
-    if (strip.hidden || (promptRegion === region && promptDetail === detail)) return;
+    if (promptRegion === region && promptDetail === detail) return;
     pill = makePill(detail, region);
     promptDetail = detail;
     promptRegion = region;
@@ -253,73 +284,177 @@ function workspace(ctx, detail, target, initialRegion) {
     setText(prompt, () => (item ? formatPillLabel(pill, item.number) : "▣ " + formatQueueName(pill)) + "\n" + pill.text);
     resetScroll();
   }
-  const modelBtn = button(key("模型视角"), null, action(async () => {
-    const on = strip.hidden;
-    const focusBoxes = modelFocusBoxes(), nextKey = JSON.stringify(focusBoxes);
-    const seq = ++modelReqSeq;
-    if (on && (!model || modelKey !== nextKey)) {
-      const result = await picture(ctx, { sha256, tier: "model", ...(focusBoxes && { focusBoxes }) }, signal);
-      // A card or selection can change while the new bitmap decodes.
-      if (signal.aborted || seq !== modelReqSeq || nextKey !== JSON.stringify(modelFocusBoxes())) {
-        result.release?.();
-        return;
-      }
-      model?.release?.();
-      model?.img?.remove();
-      header.replaceChildren();
-      modelKey = nextKey;
-      const { strategy, strips, focusCount, renderedSize = result.meta.renderedSize, cached, pixelExact } = result.meta.modelView;
-      const focus = strategy === "overview-focus";
-      const route = focus ? msg("概览 + {0} 处 1:1", focusCount) : strategy === "fold" ? msg("折叠概览 · {0}段", strips) :
-        strategy === "single" ? msg("单图概览") : strategy === "direct" ? msg("原图直读 · 模型直接无损查看") :
-        msg("不支持像素裁切 · 仅提供路径与元数据");
-      header.append(div("tag", route), div("tag", renderedSize.width + "×" + renderedSize.height));
-      if (result.img) {
-        header.append(div("tag", cached ? msg("已命中缓存") : msg("按需渲染")));
-        bind(result.img, "alt", route);
-        stage.prepend(result.img);
-        // The rulers and folded strips are already pixels in the PNG.
-        // Its coordinate space has no original-image scale or EXIF.
-        result.transform = { originalSize: renderedSize, renderedSize, scale: { p: 1, q: 1 } };
-      }
-      header.append(div("tag", focus ? msg("含 1:1 焦点") : pixelExact ? "1:1" : msg("仅概览")),
-        button(key("复制文本"), "copy", action(() => ctx.copyPath(pill.text, "modelText"))), collapse);
-      model = result;
+  const copy = button(key("复制文本"), "copy", action(() => ctx.copyPath(pill.text, "modelText")));
+  function showModel(result) {
+    const { strategy, strips, focusCount, renderedSize = result.meta.renderedSize, cached } = result.meta.modelView;
+    const route = strategy === "overview-focus" ? msg("概览 + {0} 处 1:1", focusCount) :
+      strategy === "fold" ? msg("折叠概览 · {0}段", strips) : strategy === "single" ? msg("单图概览") :
+      strategy === "direct" ? msg("原图直读 · 模型直接无损查看") : msg("不支持像素裁切 · 仅提供路径与元数据");
+    const tag = div("tag", route);
+    bind(tag, "title", () => route() + (result.img ? " · " + t(cached ? key("已命中缓存") : key("按需渲染")) : ""));
+    header.replaceChildren(tag, div("tag", renderedSize.width + "×" + renderedSize.height), copy, collapse);
+    if (result.img) {
+      bind(result.img, "alt", route);
+      stage.prepend(result.img);
+      // The rendered rulers and folded strips have no original scale or EXIF.
+      result.transform = { originalSize: renderedSize, renderedSize, scale: { p: 1, q: 1 } };
     }
-    strip.hidden = !on;
-    modelBtn.setAttribute("aria-pressed", String(on));
+    model?.release?.();
+    model?.img?.remove();
+    model = result;
     syncPrompt();
-    if (on && !prompt.hidden) setCollapsed(window.innerHeight <= 560 || stage.clientHeight < 160);
-    if (!model.img) return layout();
-    stopDrag();
-    model.img.hidden = !on;
-    bitmap.img.hidden = select.disabled = marks.disabled = orientation.disabled = hd.disabled = on;
-    if (on) {
-      original = { transform, fitting, mode };
-      transform = model.transform;
-      fitting = model.fitting ?? true;
-      setMode("pan");
-    } else {
-      model.fitting = fitting;
-      ({ transform, fitting, mode } = original);
-      original = null;
-      setMode(mode);
+    displayModel();
+  }
+  function displayModel() {
+    if (!strip.hidden && !original && !prompt.hidden) setCollapsed(pane.clientWidth <= 520 ||
+      window.innerHeight <= 560 || stage.clientHeight < 160 || pane.scrollHeight > pane.clientHeight);
+    if (model?.img) {
+      stopDrag();
+      const on = !strip.hidden;
+      model.img.hidden = !on;
+      bitmap.img.hidden = select.disabled = marks.disabled = orientation.disabled = hd.disabled = on;
+      if (on) {
+        original ??= { transform, fitting, mode };
+        transform = model.transform;
+        fitting = model.fitting ?? true;
+        setMode("pan");
+      } else {
+        model.fitting = fitting;
+        ({ transform, fitting, mode } = original);
+        original = null;
+        setMode(mode);
+      }
     }
     layout();
-  }));
+  }
+  function pending(key) {
+    pendingKey = key;
+    for (const el of [stage, strip]) {
+      if (key === null) el.removeAttribute("aria-busy");
+      else el.setAttribute("aria-busy", "true");
+    }
+  }
+  function cancelModel() {
+    modelReqSeq++;
+    modelFetchAbort?.abort();
+    pending(null);
+  }
+  async function syncModelBitmap() {
+    if (strip.hidden || signal.aborted) return;
+    const focusBoxes = modelFocusBoxes(), desiredKey = JSON.stringify(focusBoxes);
+    if (pendingKey === desiredKey) return;
+    // Cancel B before checking the committed A: A → B → A needs no new load.
+    if (pendingKey !== null) cancelModel();
+    if (desiredKey === committedKey) return syncPrompt();
+    const seq = ++modelReqSeq;
+    modelFetchAbort = new AbortController();
+    pending(desiredKey);
+    let result;
+    try {
+      result = await picture(ctx, { sha256, tier: "model", ...(focusBoxes && { focusBoxes }) },
+        modelFetchAbort.signal, signal);
+      if (signal.aborted || seq !== modelReqSeq || strip.hidden) return result.release?.();
+      showModel(result);
+      committedKey = desiredKey;
+      pending(null);
+    } catch (err) {
+      if (result !== model) result?.release?.();
+      if (seq !== modelReqSeq || signal.aborted) return;
+      toggleModel();
+      ctx.notify(errorLabel(err.code));
+    }
+  }
+  function toggleModel() {
+    const on = strip.hidden;
+    strip.hidden = !on;
+    modelBtn.setAttribute("aria-pressed", String(on));
+    if (on) {
+      initialKey = JSON.stringify(activeRegion());
+      sentMarks.hidden = true;
+      if (model) displayModel();
+      return syncModelBitmap();
+    }
+    cancelModel();
+    pendingFocus = initialKey !== JSON.stringify(activeRegion());
+    displayModel();
+  }
+  const modelBtn = button(key("模型视角"), null, toggleModel);
   modelBtn.setAttribute("aria-pressed", "false");
   toolbar.append(zoomOut, zoomIn, fitBtn, reset, pan);
   if (backend) toolbar.append(select);
-  toolbar.append(marks, orientation, modelBtn);
+  modelBtn.classList.add("viewer-toggle");
+  toolbar.append(marks, orientation, modelBtn, sentBar);
   stage.tabIndex = 0;
-  stage.append(state, overlays, outline);
-  overlays.hidden = outline.hidden = true;
+  stage.append(state, overlays, outline, sentMarks);
+  overlays.hidden = outline.hidden = sentMarks.hidden = true;
+  const overview = node("button", null, msg("总览")), picker = node("select");
+  bind(picker, "aria-label", msg("已发"));
+  overview.onclick = () => pickSent(null);
+  picker.onchange = () => pickSent(sent[picker.selectedIndex - 1]?.region ?? null);
+  let sent = [];
+  function setSent(context) {
+    sentBar.replaceChildren(node("span", null, msg("已发")), overview, picker);
+    picker.replaceChildren(node("option", null, () => (context?.hasFull ? "• " : "") + t("总览")));
+    bind(overview, "title", msg(context?.hasFull ? key("整图") : key("总览")));
+    overview.classList.toggle("is-full", context?.hasFull === true);
+    sentMarks.replaceChildren();
+    sent = (context?.regions ?? []).map((region, i) => {
+      const n = i + 1, tab = node("button", null, n), mark = node("button", "sent-mark");
+      const label = () => t("已发") + " " + n + " · " + coords(region);
+      mark.append(node("span", null, n));
+      for (const el of [tab, mark]) {
+        bind(el, "title", label);
+        bind(el, "aria-label", label);
+        el.onclick = () => pickSent(region);
+      }
+      picker.append(node("option", null, n));
+      sentBar.append(tab);
+      sentMarks.append(mark);
+      return { region, tab, mark };
+    });
+    sentBar.hidden = !sent.length;
+    if (fromSent && roi && !sent.some(item => sameBox(item.region, roi))) pickSent(null);
+    else updateSelection();
+  }
+  function sameBox(a, b) {
+    return b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  }
+  function updateSelection() {
+    picker.selectedIndex = 0;
+    overview.setAttribute("aria-pressed", String(!activeRegion()));
+    sent.forEach(({ region, tab, mark }, i) => {
+      const active = !!sameBox(region, activeRegion());
+      if (active) picker.selectedIndex = i + 1;
+      tab.setAttribute("aria-pressed", String(active));
+      mark.classList.toggle("is-active", active);
+    });
+    draw();
+    return syncModelBitmap();
+  }
+  function pickSent(region) {
+    fromSent = !!region;
+    selected = null;
+    highlight(null);
+    roi = region;
+    if (!original) {
+      pendingFocus = true;
+      layout();
+    }
+    return updateSelection();
+  }
   const reading = div("reading");
   const status = div("status");
   function clearRegion() {
-    if (!roi) return false;
-    roi = null;
-    draw();
+    if (activeRegion()) {
+      if (fromSent) pickSent(null);
+      else {
+        roi = selected = null;
+        highlight(null);
+        pendingFocus = false;
+        updateSelection();
+      }
+    } else if (!strip.hidden) toggleModel();
+    else return false;
     return true;
   }
   const clear = button(key("取消选区"), "x", clearRegion, true);
@@ -388,6 +523,7 @@ function workspace(ctx, detail, target, initialRegion) {
   const deletion = createDeleteControl(ctx, sha256);
   const editor = createMetadataPanel(ctx, detail, updateDetail);
   function renderInfo() {
+    setText(info, msg("信息与记录 ({0})", detail.obsTotal));
     aside.replaceChildren(metadata(detail, editor.panel, deletion.panel, ctx.copyPath), observations, provenance(detail, ctx));
   }
   // Refresh in place: even equal counts can hide changed conversations.
@@ -405,23 +541,22 @@ function workspace(ctx, detail, target, initialRegion) {
     if (selectionId) {
       selected = entries.find(entry => entry.row.id === selectionId);
       highlight(selected);
-      syncPrompt();
     }
+    updateSelection();
     renderInfo();
   }
-  let scrollTop, center = backend && initialRegion;
-  const controls = { setDelete: deletion.setDelete, clearRegion,
+  const controls = { setDelete: deletion.setDelete, clearRegion, setSent,
     refreshSelection() {
       syncAttach();
       promptDetail = null;
-      syncPrompt();
+      syncModelBitmap();
     },
     setMetadata(enabled) {
       ctx.metadata = enabled;
       editor.setMetadata(enabled);
     },
     suspend() {
-      scrollTop = aside.scrollTop;
+      saveScroll();
       stopDrag();
     },
     resume() {
@@ -430,7 +565,9 @@ function workspace(ctx, detail, target, initialRegion) {
     },
   };
   renderInfo();
-  target.append(pane, aside);
+  bodyEl.append(pane, aside);
+  switchTab(canvas);
+  setSent(sentContext);
 
   function setMode(value) {
     mode = backend ? value : "pan";
@@ -448,10 +585,10 @@ function workspace(ctx, detail, target, initialRegion) {
   }
 
   function draw() {
-    syncPrompt();
     if (!transform || !transform.zoom || frame || signal.aborted) return;
     frame = requestAnimationFrame(() => {
       frame = null;
+      if (!transform.zoom) return;
       const { zoom, scale } = transform;
       (original ? model : bitmap).img.style.transform = "matrix(" + imageMatrix(transform).join(",") + ")";
       overlays.hidden = !showMarks || !!original;
@@ -461,6 +598,10 @@ function workspace(ctx, detail, target, initialRegion) {
           bounds(entry.mark, box);
           entry.mark.dataset.small = String(box.w < 30 || box.h < 30);
         }
+      }
+      sentMarks.hidden = !sent.length || !strip.hidden;
+      if (!sentMarks.hidden) {
+        for (const item of sent) bounds(item.mark, origRectToDisplayRect(item.region, transform));
       }
       outline.hidden = !roi || !!original;
       if (!outline.hidden) {
@@ -531,16 +672,18 @@ function workspace(ctx, detail, target, initialRegion) {
     const showPrompt = !fromImage && !strip.hidden && !prompt.hidden;
     selected = entry;
     roi = null;
+    fromSent = false;
     highlight(entry);
     if (fromImage) entry.card.scrollIntoView({ block: "nearest" });
-    else if (transform && !original) {
+    else {
+      pendingFocus = !original;
+      switchTab(canvas);
+      stage.focus({ preventScroll: true });
       if (!showMarks) marks.click();
-      if (entry.row.region === "full" || !entry.row.region) fit();
-      else focusRegion(entry.region, Math.max(2, transform.zoom));
       if (!showPrompt && stage.getBoundingClientRect().bottom < 80) stage.scrollIntoView({ block: "center" });
     }
-    draw();
     if (showPrompt && strip.getBoundingClientRect().bottom <= 0) strip.scrollIntoView?.({ block: "nearest" });
+    return updateSelection();
   }
 
   function appendRows(rows, unlinkedNodeId = detail.unlinkedNodeId) {
@@ -600,8 +743,9 @@ function workspace(ctx, detail, target, initialRegion) {
         selected = null;
         highlight(null);
       }
+      fromSent = false;
       roi = displayBoxToOrigRect({ x: drag.x, y: drag.y, w: dx, h: dy }, transform);
-      draw();
+      updateSelection();
     }
   }
 
@@ -616,7 +760,8 @@ function workspace(ctx, detail, target, initialRegion) {
     e.preventDefault();
     const mark = e.target.closest(".viewer-mark");
     const entry = mark && entries.find(item => item.mark === mark);
-    drag = { ...pointer(e), id: e.pointerId, pan: transform.pan, entry,
+    const sentMark = e.target.closest(".viewer-sent-mark");
+    drag = { ...pointer(e), id: e.pointerId, pan: transform.pan, entry, sentMark,
       mode: !backend || original || e.button === 1 ? "pan" : e.shiftKey ? "box" : mode };
     stage.setPointerCapture(e.pointerId);
     stage.dataset.drag = drag.mode;
@@ -627,6 +772,7 @@ function workspace(ctx, detail, target, initialRegion) {
     if (drag?.id !== e.pointerId) return;
     updateDrag(e);
     if (!drag.moved && drag.entry) choose(drag.entry, true);
+    if (!drag.moved && drag.sentMark && sentMarks.contains(drag.sentMark)) drag.sentMark.click();
     stopDrag();
   };
   function stopDrag() { drag = null; delete stage.dataset.drag; }
@@ -642,16 +788,18 @@ function workspace(ctx, detail, target, initialRegion) {
   function layout() {
     const { w, h } = size();
     if (!transform || signal.aborted || ctx.suspended() || !w || !h) return;
-    if (center && !original) {
-      // A decode can finish behind another page. Consume the initial
-      // original-pixel box only once the stage actually has dimensions.
-      roi = center;
-      center = null;
-      focusRegion(roi, Math.max(32, transform.scale.q / transform.scale.p));
+    if (pendingFocus && !original) {
+      // A decode or tab change can precede the first measurable canvas.
+      pendingFocus = false;
+      const r = activeRegion();
+      if (r) focusRegion(r, roi ? Math.max(32, transform.scale.q / transform.scale.p) : Math.max(2, transform.zoom || 1));
+      else fit();
     } else if (fitting) fit();
     else {
       const { x, y } = transform.pan;
-      const b = roi && !original && origRectToDisplayRect(roi, transform);
+      // Only the direct-view drawer can clip an ROI on its own bitmap.
+      // Never undo a deliberate pan when restoring the original canvas.
+      const b = roi && model && !strip.hidden && !original && origRectToDisplayRect(roi, transform);
       if (b && (b.x >= w || b.y >= h || b.x + b.w <= 0 || b.y + b.h <= 0)) {
         move(x + (w - b.w) / 2 - b.x, y + (h - b.h) / 2 - b.y);
       } else move(x, y);
@@ -660,6 +808,7 @@ function workspace(ctx, detail, target, initialRegion) {
   const resize = new ResizeObserver(layout);
   resize.observe(stage);
   signal.addEventListener("abort", () => {
+    cancelModel();
     resize.disconnect();
     if (frame) cancelAnimationFrame(frame);
   }, { once: true });
@@ -696,7 +845,7 @@ function workspace(ctx, detail, target, initialRegion) {
 
 export function createViewer({ root, aux, call, loadImage, attach, selection, queued, fileView, notify, copyPath, onBack, onOpenFolder,
   metadata = false, onMetadataSaved, canDelete = false, deletion }) {
-  let current, controls, suspended = false;
+  let current, controls, setSent, suspended = false;
   function suspend() {
     if (!current || suspended) return;
     suspended = true;
@@ -711,17 +860,25 @@ export function createViewer({ root, aux, call, loadImage, attach, selection, qu
   function close() {
     current?.abort();
     controls = null;
+    setSent = null;
     current = null;
     root.hidden = true;
     root.replaceChildren();
   }
 
-  async function open(sha256, region = null) {
+  async function open(sha256, region = null, sentContext = null, fromSent = !!sentContext && !!region) {
     current?.abort();
     suspended = false;
     controls = null;
     current = new AbortController();
     const { signal } = current;
+    // The detail RPC and its retry must also observe history invalidation.
+    setSent = context => {
+      if (context === sentContext) return;
+      sentContext = context;
+      if (!context && fromSent) region = null;
+      controls?.setSent(context);
+    };
     const action = (fn, disabled = () => false) => async e => {
       const control = e.currentTarget;
       control.dataset.busy = "true";
@@ -733,12 +890,12 @@ export function createViewer({ root, aux, call, loadImage, attach, selection, qu
         if (!signal.aborted) control.disabled = disabled();
       }
     };
-    const header = div("header"), content = div("body");
+    const header = div("header"), tabs = div("tabs"), content = div("body");
     const heading = node("h2", null, msg("正在打开图片…"));
     const back = button(key("返回图库"), "arrow-left", onBack ?? close, true);
     header.append(back, heading);
     root.hidden = false;
-    root.replaceChildren(header, content);
+    root.replaceChildren(header, tabs, content);
     back.focus({ preventScroll: true });
     try {
       const detail = await call("detail", { sha256 }, signal);
@@ -752,15 +909,17 @@ export function createViewer({ root, aux, call, loadImage, attach, selection, qu
         if (!signal.aborted) notify(t(result?.mode === "folder" ? key("已打开所在文件夹") : key("已请求打开原图位置")));
       }), true),
         button(key("复制原图路径"), "copy", action(() => copyPath(detail.blobPath)), true));
-      controls = workspace({ root, signal, call, loadImage, aux, attach, selection, queued, action, copyPath, notify, suspended: () => suspended,
-        heading, metadata, onMetadataSaved, canDelete, deletion, onOpenFolder }, detail, content, region);
+      controls = workspace({ root, tabs, signal, call, loadImage, aux, attach, selection, queued, action, copyPath, notify, suspended: () => suspended,
+        heading, metadata, onMetadataSaved, canDelete, deletion, onOpenFolder }, detail, content, region, sentContext, fromSent);
     } catch (err) {
       if (signal.aborted) return;
       setText(heading, msg("无法读取图片详情"));
-      content.append(div("hint", () => errorLabel(err.code, "请确认原件和笔记可用。")), button(key("重新加载"), null, () => open(sha256, region)));
+      content.append(div("hint", () => errorLabel(err.code, "请确认原件和笔记可用。")),
+        button(key("重新加载"), null, () => open(sha256, region, sentContext, fromSent)));
     }
   }
   return { open, close, suspend, resume, clearRegion() { return controls?.clearRegion(); },
+    setSent(context) { setSent?.(context); },
     refreshSelection() { controls?.refreshSelection(); },
     setDelete(enabled) {
       if (canDelete === enabled) return;

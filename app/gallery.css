@@ -88,6 +88,16 @@ body[data-card-size=large] #images { --card-w: 248px; }
 body[data-surface=aux_pane] #images { --card-w: 184px; }
 body[data-surface=aux_pane][data-card-size=small] #images { --card-w: 156px; }
 body[data-surface=aux_pane][data-card-size=large] #images { --card-w: 220px; }
+/* The default slots stay at 184px between these ranges. Prefer larger
+   cards where the column count is unchanged, until five medium cards fit. */
+body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]) #images[data-layout=grid] {
+  @container rows (width < 324px) or (452px <= width < 576px) or (684px <= width < 772px) or (916px <= width < 968px) {
+    --card-w: 220px;
+  }
+  @container rows (324px <= width < 380px) {
+    --card-w: 156px;
+  }
+}
 .grid .tile { border-radius: var(--r); }
 .grid .tile:not(.folder) {
   display: grid; grid-template: auto 1fr / minmax(0,1fr); background: var(--panel); border: 1px solid var(--line);
@@ -136,10 +146,10 @@ body[data-surface=aux_pane][data-card-size=large] #images { --card-w: 220px; }
 .grid .tile-actions { position: absolute; right: 8px; top: 8px; }
 .list .tile-actions .btn.icon-only,
 .grid .tile-actions .btn.icon-only { min-width: 30px; min-height: 30px; padding: 5px; }
-/* Leave room for the queue and region indicators on the 156px aux tier. */
-body[data-surface=aux_pane][data-card-size=small] .grid .tile-actions { right: 5px; gap: 2px; }
-body[data-surface=aux_pane][data-card-size=small] .grid .tile-actions .btn.icon-only {
-  min-width: 24px; min-height: 24px; padding: 3px;
+/* Both automatic and manual 156px slots need space for the region badge. */
+@container style(--card-w: 156px) {
+  .grid .tile-actions { right: 5px; gap: 2px; }
+  .grid .tile-actions .btn.icon-only { min-width: 24px; min-height: 24px; padding: 3px; }
 }
 @media (hover:hover) {
   #address:not(:hover,:focus-within) #crumbs .alias-rename,
@@ -188,7 +198,7 @@ body[data-surface=aux_pane][data-card-size=small] .grid .tile-actions .btn.icon-
 .album .tile-actions:has(> :nth-child(3), ~ .tile-regions:not([hidden])) ~ .tile-load { width: 24px; padding: 0; font-size: 0; gap: 0; }
 
 /* Explorer rows use the actual results width, not the host viewport. */
-#images[data-layout=list] { container: rows / inline-size; gap: 0; }
+#images[data-layout=list] { gap: 0; }
 .list .group { min-height: 28px; }
 .list .tile {
   display: flex; align-items: center; height: 46px; border-bottom: 1px solid var(--line);
@@ -236,16 +246,16 @@ body[data-surface=aux_pane][data-card-size=small] .grid .tile-actions .btn.icon-
   /* A third shortcut must still leave room for the 120px rename field. */
   .list .tile-actions:has(> :nth-child(3)) .btn.icon-only { min-width: 24px; min-height: 24px; padding: 3px; }
 }
-@container rows (width < 520px) {
-  .tile-meta, .list .tile:not(.folder) .tile-open { font-size: 11px; }
+@container rows (width < 660px) {
+  .list .tile-meta, .list .tile:not(.folder) .tile-open { font-size: 11px; }
   .list .tile:not(.folder) { height: auto; min-height: 46px; }
   .list .tile:not(.folder) .tile-open { height: auto; align-self: stretch; }
   .list .tile-stats { flex-wrap: wrap; gap: 0 3px; }
 }
-@container rows (320px <= width < 520px) {
+@container rows (320px <= width < 660px) {
   .list .tile:not(.folder) .tile-open:has(.tile-hit) { grid-template-columns: 36px minmax(120px,1fr) minmax(48px,.8fr); }
   .list .tile-hit { grid-area: size; }
-  .tile-open:has(.tile-hit) .tile-extra { display: none; }
+  .list .tile-open:has(.tile-hit) .tile-extra { display: none; }
 }
 @container rows (width < 320px) {
   .list .tile:not(.folder) .tile-open {
@@ -256,15 +266,17 @@ body[data-surface=aux_pane][data-card-size=small] .grid .tile-actions .btn.icon-
   .list .tile-hit { grid-area: 3 / 2; }
   .list .tile-badge, .list .tile-extra, .list .tile-actions .btn:not(:first-child) { display: none; }
 }
-@container rows (min-width:520px) {
-  .list .tile:not(.folder) .tile-open {
-    grid-template: "cover name metric badge" "cover hit size badge" / 36px minmax(0,1fr) 192px 64px;
-  }
+@container rows (width >= 660px) {
   .list .tile-meta:not(:has(.tile-hit)) .tile-title-row { grid-row: 1/-1; }
 }
-@container rows (min-width:760px) {
+@container rows (660px <= width < 860px) {
   .list .tile:not(.folder) .tile-open {
-    grid-template: "cover name metric size badge" "cover hit metric size badge" / 36px minmax(0,1fr) 200px 120px 70px;
+    grid-template: "cover name metric badge" "cover hit size badge" / 36px minmax(200px,1.4fr) minmax(132px,auto) 64px;
+  }
+}
+@container rows (width >= 860px) {
+  .list .tile:not(.folder) .tile-open {
+    grid-template: "cover name metric size badge" "cover hit metric size badge" / 36px minmax(220px,1.5fr) minmax(150px,200px) 104px 70px;
   }
   .list .folder .tile-meta { grid-template: "name thread metric current" / minmax(0,1fr) minmax(330px,1fr) 130px 60px; }
 }

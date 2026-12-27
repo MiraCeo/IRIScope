@@ -146,7 +146,7 @@ main.wrap { padding-block: 22px; }
 #empty p { max-width: 32em; margin: 0 0 6px; font-size: 13px; }
 .spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: rotate .75s linear infinite; }
 @keyframes rotate { to { transform:rotate(360deg); } }
-.tools { display:grid; position:relative; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center; gap:10px; }
+.tools { display:grid; position:relative; align-items:center; gap:10px; }
 .tools .btn, .sort, .search { min-height: 38px; }
 .search, #query { min-width:0; }
 .search { padding: 0 12px; color:var(--muted); }
@@ -162,6 +162,7 @@ main.wrap { padding-block: 22px; }
 #filter-toggle span:first-child { display:none; }
 .sort { color: var(--muted); padding: 0 9px; }
 .sort select { height: 36px; cursor: pointer; color: var(--fg); }
+#sortBy, #groupBy { field-sizing: content; }
 option { color:var(--fg); background:var(--panel); }
 .switch { display: flex; gap: 2px; padding: 3px; background: var(--soft); border: 1px solid var(--line); border-radius: 9px; }
 .switch button { display: grid; place-items: center; padding: 4px 9px; min-height: 30px; border-radius: 6px; font-size: 13px; color:var(--muted); }
@@ -218,8 +219,9 @@ body:is([data-page=gallery],[data-page=health],[data-page=settings]) main.wrap, 
 }
 body[data-page=gallery] main.wrap { padding-bottom:0; }
 body:not(.fixed)[data-page=gallery] #top { position:static; }
-#gallery-scroll { display:flex; flex-direction:column; margin-top:8px; padding-block:4px 10px; }
-body.fixed[data-page=gallery] #gallery-scroll { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; container:results / size; }
+#gallery { container: gallery / inline-size; }
+#gallery-scroll { container: rows / inline-size; display:flex; flex-direction:column; margin-top:8px; padding-block:4px 10px; }
+body.fixed[data-page=gallery] #gallery-scroll { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; container: results rows / size; }
 #empty, #images[aria-busy=true] { flex:auto; }
 @container results (height < 225px) {
   #empty .illustration { display:none; }
@@ -245,41 +247,84 @@ body.fixed[data-page=gallery] #gallery-scroll { flex:1; min-height:0; overflow:a
 #toast { position: fixed; width:max-content; max-width:90vw; inset-inline:0; margin-inline:auto; bottom:20px; z-index:200; background:var(--fg); color:var(--panel); padding:9px 16px; border-radius:10px; box-shadow:var(--shadow); pointer-events:none; font-size:13px; }
 /* Follow the bar even when its translated actions wrap. Flip below a top-stuck bar if needed. */
 .selection-bar { anchor-name: --selection-bar; }
-body[data-page=gallery]:has(.selection-bar:not([hidden])) #toast {
-  bottom: 156px;
-  @supports (position-area: top span-all) {
-    position-anchor: --selection-bar;
-    position-area: top span-all;
-    position-try-fallbacks: flip-block;
-    bottom: auto;
-    margin-block: 12px;
+@media (height > 560px) {
+  body[data-page=gallery]:has(.selection-bar:not([hidden])) #toast {
+    bottom: 156px;
+    @supports (position-area: top span-all) {
+      position-anchor: --selection-bar;
+      position-area: top span-all;
+      position-try-fallbacks: flip-block;
+      bottom: auto;
+      margin-block: 12px;
+    }
   }
+  body[data-page=viewer] #toast { bottom: min(28dvh, 140px); }
 }
-body[data-page=viewer] #toast { bottom: min(28dvh, 140px); }
+@media (max-height: 560px) {
+  #toast { top:58px; bottom:auto; }
+}
+@media (max-width: 720px) {
+  body[data-page=gallery]:has(#images[data-layout=list]) #toast { top:58px; bottom:auto; position-area:none; margin-block:0; }
+}
 body[data-surface=aux_pane] { --pad:14px; }
-body[data-surface=aux_pane] #capture { margin-bottom:18px; }
-@media(width < 930px) {
-  .tools, #sorting { gap:7px; }
+body[data-surface=aux_pane] #capture { margin-bottom:10px; }
+@container gallery (width >= 780px) {
+  .tools { grid-template-columns:auto minmax(0,1fr) auto auto auto; }
+  .tools:has(#layout[hidden]) { grid-template-columns:auto minmax(0,1fr) auto auto; }
 }
-@media(620px <= width < 930px) {
+@container gallery (width < 930px) {
+  .tools, #sorting { gap:7px; }
   .tools .switch button, #filter-toggle, .search { padding-inline:6px; }
   .search svg, .search kbd, .sort svg { display:none; }
   .sort { padding-inline:5px; min-width:0; }
-  .sort select { max-width:clamp(130px, 21vw, 170px); }
-  #layout, #order { flex:none; }
+  .sort select { max-width:170px; }
 }
-@media(640px <= width < 930px) {
-  /* Let the sort group yield space to the input, including an unsubmitted draft. */
-  .tools { grid-template-columns:max-content minmax(var(--search-min, 120px),1fr) auto minmax(0,max-content); }
-  .tools:has(#run-search:not([hidden])) { --search-min:208px; }
-  #sorting { min-width:0; }
-  .tools:has(#run-search:not([hidden])) #sorting { flex-wrap:wrap; justify-content:flex-end; }
+@container gallery (500px <= width < 780px) {
+  /* Scope spans the filter track; sorting can flow under the search. */
+  .tools { grid-template-columns:min-content max-content minmax(0,1fr) auto; }
+  .tools:has(#layout[hidden]) { grid-template-columns:min-content max-content minmax(0,1fr); }
+  #scope { grid-column:1/3; }
+  .search { grid-column:3/-1; }
+  #sorting { grid-column:2/4; }
 }
-@media(620px <= width < 640px) {
-  /* Keep both rows aligned while the filter and sort controls share the second row. */
-  .tools { grid-template-columns:max-content minmax(0,1fr) max-content; }
-  .search { grid-column:2/-1; }
-  #filter-toggle { grid-column:1/3; justify-self:end; }
+@container gallery (width < 500px) {
+  .tools { grid-template-columns:minmax(0,1fr) auto max-content; }
+  #scope { justify-self:start; }
+  #layout { grid-area:1/2/2/4; }
+  .search { grid-area:2/1/3/3; }
+  #filter-toggle { grid-area:2/3; padding:0 10px; }
+  #filter-toggle span:first-child { display:block; font-size:18px; }
+  #filter-toggle.active:after {
+    content:attr(data-count); width:15px; height:15px; line-height:15px;
+    top:0; right:0; font-size:11px; color:var(--on-accent);
+  }
+  #filter-label, #facets { display:none; }
+  #filter-toggle[aria-expanded=true] + #facets {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:12px;
+  }
+  #sorting { flex-wrap:wrap; }
+  #trail { flex-wrap:wrap; gap:0; }
+  #nav { flex-basis:100%; }
+  #address { margin-left:3px; padding-inline:7px 3px; }
+  #crumbs button { padding-inline:4px; }
+  #filters { position:static; padding:0; border:0; box-shadow:none; overflow:visible; max-height:none; }
+}
+@container gallery (width < 420px) {
+  #filters { grid-template-columns:minmax(0,1fr); }
+  #facets { width:min(360px, calc(100cqi - 16px)); max-height:min(70vh, 420px, var(--room)); }
+  #nav > button { width:clamp(21px,7.5cqi,28px); }
+  /* Use the address icon itself as the root target, not a second icon. */
+  #crumbs > button:first-child:not([aria-current]) {
+    position:relative; flex:none; margin-left:-22px; width:22px; height:28px; background:transparent;
+  }
+  #crumbs > button:first-child:not([aria-current]) span {
+    position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden;
+  }
+}
+@container gallery (width < 320px) {
+  #nav { gap:0; }
+  #crumbs:lang(en) { font-size:11px; }
+  #crumbs button { padding-inline:2px; }
 }
 @media(width < 640px) {
   :root { --work-height:calc(100dvh - 82px); --r:10px; }
@@ -291,35 +336,11 @@ body[data-surface=aux_pane] #capture { margin-bottom:18px; }
   #status, kbd { display:none; }
   #pages .btn, .alias-actions .btn { padding-inline:6px; }
 }
-@media(width < 620px) {
-  .tools { grid-template-columns:minmax(0,1fr) auto; }
-  #scope { grid-column:1/-1; }
-  #scope button { flex:1; padding-inline:2px; }
-  #filter-toggle { padding:0 10px; }
-  #filter-toggle span:first-child { display:block; font-size:18px; }
-  #filter-label, #facets { display:none; }
-  #filter-toggle[aria-expanded=true] + #facets {
-    display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:12px;
-  }
-  .sort { min-width:0; padding:0 5px; }
-  .sort select { max-width:108px; }
-  .sort svg { display:none; }
-  #layout { margin-left:auto; }
-  #layout button { padding:4px 6px; }
-  #trail { flex-wrap:wrap; gap:0; }
-  #nav { flex-basis:100%; }
-  #address { margin-left:3px; padding-inline:7px 3px; }
-  #crumbs button { padding-inline:4px; }
-  #filters { position:static; padding:0; border:0; box-shadow:none; overflow:visible; max-height:none; }
-}
 @media(max-width:360px) {
-  #nav > button { width:27px; }
-  #sorting { flex-wrap:wrap; }
   .top-inner .btn { padding:4px 6px; font-size:12px; }
 }
 @media(max-height:599px) {
   body[data-surface=aux_pane] main.wrap { padding-block:8px; }
-  body[data-surface=aux_pane] #capture { margin-bottom:9px; }
   body[data-surface=aux_pane] .tools { gap:6px; }
 }
 @media(prefers-reduced-motion:reduce) {

@@ -7,7 +7,7 @@ import { createCapture } from "../app/capture.mjs";
 import { refreshBindings, setLocale } from "../app/i18n.mjs";
 import { formatLabelTime, formatQueueName, getShowSeconds, setShowSeconds } from "../app/pills.mjs";
 import { createPointer } from "../app/pointer.mjs";
-import { dom, fire, mountApp } from "./app-fixture.mjs";
+import { dom, fire, image as galleryImage, mountApp } from "./app-fixture.mjs";
 import { makeConsumptionWatermark } from "./fixtures/app-protocol-fixtures.mjs";
 
 function setup(t, call, { history = async () => ({}), ...hooks } = {}) {
@@ -25,34 +25,81 @@ function setup(t, call, { history = async () => ({}), ...hooks } = {}) {
   return { root, capture, doc: document };
 }
 
-test("setCompact is opt-in and survives warning tray and queue changes without replacing the drop target", async t => {
+function layout(root, mode, tray, queued = false) {
+  assert.deepEqual([root.dataset.mode, root.dataset.tray, root.dataset.queued], [mode, tray, String(queued)]);
+  assert.equal(root.children[3].hidden, tray === "none");
+}
+
+test("the capture state machine retains the same drop target across compact, status and queued modes", async t => {
   const { root, capture } = setup(t, async () => makeConsumptionWatermark());
   const [, drop, , tray] = root.children;
-  assert.equal(root.dataset.compact, "false");
+  layout(root, "empty", "none");
   capture.setCompact(1);
-  assert.equal(root.dataset.compact, "true");
-  assert.equal(root.dataset.queued, "false");
-  assert.equal(tray.hidden, true);
+  layout(root, "idle", "none");
   assert.equal(drop.children[1].className, "capture-more");
-  assert.ok(drop.children[1].textContent);
+  assert.deepEqual(drop.children[1].children.map(node => node.textContent), ["＋ 继续添加图片", " · 拖入或 Ctrl+V"]);
 
   capture.setConversation(null);
-  assert.equal(tray.hidden, false);
-  assert.equal(root.dataset.compact, "true");
+  layout(root, "idle", "status");
+  assert.equal(byClass(tray, "capture-state").textContent, "无活跃对话");
   capture.setConversation("A");
   const image = { sha256: "a".repeat(64), width: 12, height: 32, pixelOpsSupported: false };
   assert.equal(await capture.attach(image), "attached");
-  assert.equal(root.dataset.queued, "true");
-  assert.equal(root.dataset.compact, "true");
+  layout(root, "queue", "queue", true);
   assert.equal((await capture.setFull([image], false)).removed, 1);
-  assert.equal(root.dataset.queued, "false");
-  assert.equal(tray.hidden, true);
-  assert.equal(root.dataset.compact, "true");
+  layout(root, "idle", "none");
   capture.setCompact(0);
-  assert.equal(root.dataset.compact, "false");
+  layout(root, "empty", "none");
   assert.equal(root.children[1], drop);
 });
 
+test("an empty search cannot reset a populated conversation, but an unfiltered scan in a new conversation can", async t => {
+  let populated = true;
+  const { n, change } = await mountApp(t, { aux: true, server: {
+    version: "0.5.4", replyQuery: true,
+    reply({ name }, result) {
+      if (name === "iris_app_list") Object.assign(result.structuredContent.data, {
+        items: populated ? [galleryImage] : [], total: Number(populated),
+      });
+      return result;
+    },
+  } });
+  layout(n.capture, "idle", "none");
+  populated = false;
+  async function search() {
+    n.query.value = "no matches";
+    n.query.oninput();
+    await n.query.onkeydown({ key: "Enter" });
+    layout(n.capture, "idle", "none");
+    await n.reset.onclick();
+  }
+  await search();
+  layout(n.capture, "idle", "none");
+  change("B");
+  await tick();
+  layout(n.capture, "empty", "none");
+  await search();
+  layout(n.capture, "empty", "none");
+});
+
+test("clearing a queue shows progress and retry within the status tray", async t => {
+  let finish, calls = 0;
+  const { root, capture } = setup(t, watermark, {
+    updateModelContext: () => ++calls === 2 ? new Promise(resolve => { finish = resolve; }) : {},
+  });
+  await capture.attach(full);
+  const clearing = byText(root, "清空").click();
+  await tick();
+  layout(root, "idle", "status");
+  assert.equal(root.dataset.clearing, "true");
+  assert.equal(byClass(root.children[3], "capture-state").textContent, "正在清空…");
+  finish({ isError: true });
+  assert.equal(await clearing, "failed");
+  assert.equal(root.dataset.clearing, "false");
+  layout(root, "idle", "status");
+  await byText(root, "重试清空").click();
+  layout(root, "empty", "none");
+});
 const sent = {
   sha256: "c".repeat(64), width: 640, height: 480, format: "png", pixelOpsSupported: true,
   originalNames: ["screenshot.png"], region: { x: 3, y: 5, w: 160, h: 40 },
@@ -83,8 +130,7 @@ test("empty queue keeps the same compact toggle; Escape from a card or the toggl
     assert.equal(toggle.textContent, "本对话已发 (1) " + (open ? "▴" : "▾"));
     assert.equal(toggle.getAttribute("aria-expanded"), String(open));
     assert.equal(root.children[1], drop);
-    assert.equal(root.dataset.compact, "true");
-    assert.equal(root.dataset.queued, "false");
+    layout(root, open ? "history" : "idle", open ? "history" : "none");
     assert.equal(tray.hidden, !open);
     assert.equal(rail.hidden, !open);
     assert.equal(foot.hidden, !open);
@@ -151,6 +197,7 @@ test("sent history clear requires an open tray, a conversation and capability; s
   assert.equal(calls[0].name, "manage");
   assert.deepEqual(calls[0].args, { action: "clearHistory", scope: "current" });
   assert.equal(calls[0].signal.aborted, false);
+  assert.equal(capture.sentFor(sent.sha256).conversationId, "A");
   finish(currentReceipt);
   await clearing;
   assert.equal(button.disabled, false);
@@ -162,6 +209,7 @@ test("sent history clear requires an open tray, a conversation and capability; s
   await stale;
   assert.equal(toggle.hidden, true);
   assert.equal(tray.querySelector(".capture-history").children.length, 0);
+  assert.equal(capture.sentFor(sent.sha256), null);
 });
 
 test("history clear restores focus after browser-like button disable blur and releases busy before notifying selection", async t => {
@@ -301,7 +349,7 @@ test("aux pane honors the exact historyClear version and sends the current scope
   assert.equal(byClass(n.capture, "capture-history-toggle"), undefined);
 });
 
-test("a lone area opens that selection, but re-adding queues one full image and keeps history active", async t => {
+test("a lone area opens and re-queues that exact selection, pulses the queue tab and keeps history active", async t => {
   const reads = [], opens = [], thumbs = [];
   const previous = getShowSeconds();
   t.after(() => setShowSeconds(previous));
@@ -324,12 +372,15 @@ test("a lone area opens that selection, but re-adding queues one full image and 
   assert.equal(byClass(cover, "queue-region").textContent, "1选区");
   assert.ok(thumbs.some(args => args.sha256 === sent.sha256 && args.tier === "thumb"));
   const name = byClass(rail, "queue-name");
-  const time = byClass(cover, "queue-warm");
-  assert.equal(time.textContent, formatLabelTime(sent.consumedAt));
+  const time = byClass(rail, "history-time");
+  assert.equal(byClass(cover, "queue-warm"), undefined);
+  assert.equal(time.title, formatLabelTime(sent.consumedAt));
+  assert.equal(time.textContent, time.title.slice(0, 5));
   assert.equal(name.textContent, formatQueueName(sent));
   setShowSeconds(false);
   refreshBindings({ body: root });
-  assert.equal(time.textContent, formatLabelTime(sent.consumedAt, { showSeconds: false }));
+  assert.equal(time.title, formatLabelTime(sent.consumedAt));
+  assert.equal(time.textContent, time.title.slice(0, 5));
   assert.equal(name.textContent, formatQueueName(sent));
   const main = byClass(rail, "queue-open");
   assert.equal(main.title, "1 个选区");
@@ -339,29 +390,44 @@ test("a lone area opens that selection, but re-adding queues one full image and 
   assert.equal(toggle.textContent, "Sent (1 img · 1 area) ▴");
   assert.equal(byClass(cover, "queue-region").textContent, "1 area");
   assert.equal(main.title, "1 area");
+  const add = byClass(rail, "history-act");
+  assert.equal(add.textContent, "↺ Area");
+  assert.equal(add.title, "Queue area");
   setLocale("zh");
   main.click();
-  assert.deepEqual(opens, [[sent.sha256, sent.region]]);
-  const add = byText(root, "↺ 再次加入");
+  const context = capture.sentFor(sent.sha256);
+  assert.deepEqual(context, { conversationId: "A", hasFull: false, regions: [sent.region], consumedAt: sent.consumedAt });
+  assert.deepEqual(opens, [[sent.sha256, sent.region, context]]);
+  assert.equal(add.textContent, "↺ 选区");
+  assert.equal(add.getAttribute("aria-label"), "加入选区");
   add.focus();
   assert.equal(await add.click(), "attached");
   assert.equal(doc.activeElement, add);
   assert.deepEqual(capture.queueSnapshot().items.map(({ sha256, region }) => ({ sha256, region })),
-    [{ sha256: sent.sha256, region: null }]);
+    [{ sha256: sent.sha256, region: sent.region }]);
   assert.equal(toggle.hidden, true);
   assert.equal(rail.hidden, false);
   const heading = byClass(root, "capture-heading");
-  const pending = byText(heading, "待发送 (1)"), history = byText(heading, "本对话已发 (1图·1选区)");
+  layout(root, "history", "history", true);
+  const [pending, history] = byClass(heading, "switch").children;
+  assert.equal(pending.getAttribute("aria-label"), "待发送 (1)");
+  assert.equal(history.title, "本对话已发 (1图·1选区)");
+  assert.deepEqual([pending, history].map(b => b.children[1].textContent), ["待发 (1)", "已发 (1)"]);
+  assert.ok(pending.classList.contains("capture-tab-pulse"));
+  pending.onanimationend();
+  assert.ok(!pending.classList.contains("capture-tab-pulse"));
   assert.equal(history.getAttribute("aria-pressed"), "true");
   await history.click();
   assert.equal(reads.length, 2);
   assert.equal(rail.hidden, false);
   pending.focus();
   pending.click();
+  layout(root, "queue", "queue", true);
   assert.ok(byClass(root, "capture-film"));
   assert.equal(rail.hidden, true);
   await history.click();
   assert.equal(rail.hidden, false);
+  assert.equal(capture.sentFor(sent.sha256), context);
 });
 
 test("history groups by newest image and counts distinct coordinates, not deliveries or full images", async t => {
@@ -385,7 +451,7 @@ test("history groups by newest image and counts distinct coordinates, not delive
   assert.equal(rail.children.length, 1);
   const main = byClass(rail, "queue-open");
   assert.equal(byClass(main, "queue-name").textContent, "Newest");
-  assert.equal(byClass(main, "queue-warm").textContent, formatLabelTime(sent.consumedAt));
+  assert.equal(byClass(rail, "history-time").title, formatLabelTime(sent.consumedAt));
   const badge = byClass(main, "queue-region");
   assert.equal(badge.textContent, "3选区");
   assert.equal(main.title, "3 个选区");
@@ -394,33 +460,53 @@ test("history groups by newest image and counts distinct coordinates, not delive
   assert.equal(toggle.textContent, "Sent (1 img · 3 areas) ▴");
   assert.equal(badge.textContent, "3 areas");
   assert.equal(main.title, "3 areas");
+  assert.equal(byClass(rail, "history-act").title, "Pick areas");
   setLocale("zh");
-  await byText(rail, "↺ 再次加入").click();
-  const items = capture.queueSnapshot().items;
-  assert.equal(items.length, 1);
-  assert.equal(items[0].region, null);
-  assert.equal(items[0].title, "Newest");
+  await byText(rail, "选区查看").click();
+  const multi = capture.sentFor(sent.sha256);
+  assert.deepEqual(multi.regions, [sent.region, history[2].region, history[3].region]);
+  assert.equal(multi.hasFull, false);
+  assert.deepEqual(opens, [[sent.sha256, null, multi], [sent.sha256, null, multi]]);
+  assert.deepEqual(capture.queueSnapshot().items, []);
 
-  history = [full, ...history, { ...older, region: null }];
+  const now = Date.now();
+  history = [{ ...full, consumedAt: now }, ...history, { ...older, region: null }];
   await capture.checkConsumption();
+  const complete = capture.sentFor(full.sha256);
+  assert.deepEqual(complete, { conversationId: "A", hasFull: true, regions: [], consumedAt: now });
+  const time = byClass(rail.children[0], "history-time");
+  assert.equal(time.title, formatLabelTime(now));
+  assert.equal(time.textContent, time.title.slice(6, 11));
+  const add = byText(rail.children[0], "↺ 加入");
+  assert.equal(add.title, "再次加入");
+  assert.equal(await add.click(), "attached");
   assert.ok(byText(root, "本对话已发 (2图·3选区)"));
   assert.deepEqual(rail.children.map(card => byClass(card, "queue-name").textContent), ["Full", "Newest"]);
   assert.equal(byClass(rail.children[0], "queue-region"), undefined);
   assert.equal(byClass(rail.children[1], "queue-open").title, "整图 + 3 个选区");
+  assert.equal(byClass(rail.children[1], "queue-region").textContent, "整+3区");
   byClass(rail.children[0], "queue-open").click();
+  assert.deepEqual(opens.at(-1), [full.sha256, null, complete]);
   history = [{ ...full, region: sent.region, consumedAt: sent.consumedAt + 1 }, ...history];
   await capture.checkConsumption();
   assert.ok(byText(root, "本对话已发 (2图·4选区)"), "equal coordinates on another image count separately");
-  await byText(rail.children[0], "↺ 再次加入").click();
-  assert.deepEqual(capture.queueSnapshot().items.map(item => item.region), [null, null]);
-  assert.ok(byText(root, "待发送 (2)"));
+  await byText(rail.children[0], "选区查看").click();
+  assert.deepEqual(opens.at(-1), [full.sha256, null, capture.sentFor(full.sha256)]);
+  assert.deepEqual(capture.queueSnapshot().items.map(item => item.region), [null]);
+  assert.ok(byText(root, "待发送 (1)"));
   assert.equal(rail.hidden, false);
   history = [sent, { ...older, region: null }];
   await capture.checkConsumption();
   const mixed = byClass(rail, "queue-open");
   assert.equal(mixed.title, "整图 + 1 个选区");
+  assert.equal(byClass(rail, "queue-region").textContent, "整+1区");
+  setLocale("en");
+  assert.equal(byClass(rail, "queue-region").textContent, "Full+1");
+  assert.equal(byClass(rail, "history-act").textContent, "Areas");
   mixed.click();
-  assert.deepEqual(opens, [[sent.sha256, null], [full.sha256, null], [sent.sha256, null]]);
+  assert.deepEqual(opens.at(-1), [sent.sha256, null, {
+    conversationId: "A", hasFull: true, regions: [sent.region], consumedAt: sent.consumedAt,
+  }]);
 });
 
 test("history refresh follows the focused SHA and button across reorder, then falls back to a visible control", async t => {
@@ -438,10 +524,10 @@ test("history refresh follows the focused SHA and button across reorder, then fa
   await capture.checkConsumption();
   assert.notEqual(first, rail.children[1]);
   assert.equal(doc.activeElement, byClass(rail.children[1], "queue-open"));
-  byText(rail.children[1], "↺ 再次加入").focus();
+  byText(rail.children[1], "↺ 选区").focus();
   history = [{ ...sent, consumedAt: sent.consumedAt + 2 }, full];
   await capture.checkConsumption();
-  assert.equal(doc.activeElement, byText(rail.children[0], "↺ 再次加入"));
+  assert.equal(doc.activeElement, byText(rail.children[0], "↺ 选区"));
   history = [full];
   await capture.checkConsumption();
   assert.equal(doc.activeElement, toggle);
@@ -456,12 +542,13 @@ test("history refresh follows the focused SHA and button across reorder, then fa
   await capture.checkConsumption();
   assert.equal(doc.activeElement, drop, "a background refresh must not steal focus");
   await toggle.click();
-  const add = byText(rail.children[0], "↺ 再次加入");
+  const add = byText(rail.children[0], "↺ 选区");
   add.focus();
   await add.click();
   history = [full];
   await capture.checkConsumption();
-  assert.equal(doc.activeElement, byText(root, "本对话已发 (1)"));
+  assert.equal(doc.activeElement, byClass(root, "switch").children[1]);
+  assert.equal(doc.activeElement.title, "本对话已发 (1)");
   assert.notEqual(doc.activeElement, doc.body);
 });
 
@@ -515,7 +602,7 @@ test("capture history: one lazy thumbnail per image is released on deletion; sta
   assert.deepEqual(reads, []);
   await byClass(root, "capture-history-toggle").onclick();
   const rail = byClass(root, "capture-history");
-  const add = byText(rail, "↺ 再次加入");
+  const add = byText(rail, "选区查看");
   assert.deepEqual(reads, [{ sha256: sent.sha256, tier: "thumb" }]);
   assert.deepEqual(rail.children.map(card => byClass(card, "queue-cover").children[0].src), ["blob:1"]);
   capture.deleteRecord(sent.sha256);
@@ -542,6 +629,7 @@ test("capture history: manual refresh works without a queue; delete, generation 
     await capture.checkConsumption();
     await tick();
     assert.ok(toggle());
+    assert.equal(capture.sentFor(sent.sha256).conversationId, "A");
     let finish;
     reply = new Promise(resolve => { finish = resolve; });
     const pending = capture.checkConsumption();
@@ -549,26 +637,26 @@ test("capture history: manual refresh works without a queue; delete, generation 
     reply = { conversationId: "A", history: [] };
     invalidate();
     assert.equal(toggle(), undefined);
+    assert.equal(capture.sentFor(sent.sha256), null);
     finish(full);
     await pending;
     await tick();
     assert.equal(toggle(), undefined);
+    assert.equal(capture.sentFor(sent.sha256), null);
   }
 });
 
-test("the 44px unqueued strip stays compact during internal drags, not external file drops", () => {
+test("the capture geometry is driven only by mode/tray, including the short-screen overrides", () => {
   const css = readFileSync(new URL("../app/capture.css", import.meta.url), "utf8");
-  const compact = css.match(/#capture\[data-compact=true\][\s\S]*?^}/m)?.[0] ?? "";
-  assert.ok(compact.includes("[data-queued=false]"));
-  assert.ok(compact.includes(":not([data-clearing=true])"));
-  assert.ok(!compact.includes(".capture-drop-active"));
-  assert.ok(compact.includes(":not(:has(.capture-tray:not([hidden]), .capture-jobs:not(:empty), .capture-drop.is-dragging))"));
-  assert.match(compact, /\.capture-drop\s*\{[^}]*height:\s*44px/);
-  assert.match(compact, /\.capture-invitation\s*\{[^}]*display:\s*none/);
-  assert.match(compact, /\.capture-more\s*\{[^}]*display:\s*block[^}]*white-space:\s*nowrap/);
-  assert.ok(compact.includes("#capture:has(.capture-history-toggle:not([hidden]))"));
+  const queue = readFileSync(new URL("../app/queue.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /:has\(\.capture-history-toggle|data-compact/);
+  assert.match(css, /--drop:\s*44px;[^}]*--tray:\s*164px;[^}]*row-gap:\s*8px/);
+  assert.match(css, /\[data-mode=empty\]\s*\{[^}]*--drop:\s*196px/);
+  assert.match(css, /@media \(max-height: 540px\)[\s\S]*--drop: 38px; --tray: 126px; --head: 30px; --foot: 18px; row-gap: 6px/);
+  assert.match(css, /\.capture-history \{ --frame-h: 44px/);
+  assert.match(queue, /@media \(min-width: 620px\)[\s\S]*@media \(max-height: 540px\)[\s\S]*\.capture-film \{ --frame-h: 62px/);
+  assert.match(css, /prefers-reduced-motion: no-preference[\s\S]*animation: capture-tab-pulse 600ms/);
   assert.match(css, /\.capture-history-toggle\s*\{[^}]*grid-area:\s*1\/2/);
-  assert.match(css, /\.capture-tray small\s*\{[^}]*display:\s*block[^}]*line-height:\s*14px/);
 });
 
 test("P2-01: detail cancels the poll timer and blocks focus checks; returning checks immediately and resumes", async t => {
@@ -639,6 +727,10 @@ test("P2-05: document paste and file drops cannot create invisible upload jobs w
   }
   assert.ok(dispatch("dragover"));
   assert.ok(drop.classList.contains("is-dragging"));
+  layout(root, "empty", "none");
+  capture.setCompact(true);
+  dispatch("dragover");
+  layout(root, "idle", "none");
   capture.setHidden(true);
   assert.equal(dispatch("paste"), false);
   dispatch("dragover");
@@ -861,19 +953,22 @@ test("capture history: multi-region/mixed placeholder cards show full dimensions
   await clear.onclick();
   await tick();
   assert.equal(doc.activeElement, toggle);
-  // While empty-queue upload keeps clear visible, re-rendering must NOT steal focus from clear.
+  // Upload control remains reachable without giving the empty queue a tray.
   picker.files = [new File(["x"], "u.png", { type: "image/png" })];
   picker.onchange();
   await tick();
-  assert.equal(clear.hidden, false);
-  clear.focus();
-  assert.equal(doc.activeElement, clear);
-  capture.setCompact(true); // triggers render() while clear is visible and empty === true
-  assert.equal(doc.activeElement, clear);
+  layout(root, "idle", "none");
+  assert.equal(root.dataset.jobs, "true");
+  const stop = byText(root, "清空可阻止上传后自动添加");
+  stop.focus();
+  capture.setCompact(true);
+  assert.equal(doc.activeElement, stop);
   // Focusing note/retry when hidden restores to fallback rather than body.
   releaseUpload();
   await tick();
-  assert.equal(clear.hidden, true);
+  assert.equal(stop.hidden, true);
   assert.equal(doc.activeElement, toggle);
+  byText(root, "关闭").click();
+  assert.equal(root.dataset.jobs, "false");
   assert.ok(note && retry);
 });

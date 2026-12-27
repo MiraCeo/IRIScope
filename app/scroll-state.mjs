@@ -21,7 +21,7 @@ export function scrollState(get, cards, positionPanel) {
     positionPanel();
   }
   const observer = new ResizeObserver(fit);
-  for (const id of ["top", "capture", "trail", "scan", "gallery-scroll"]) observer.observe(get(id));
+  for (const id of ["top", "capture", "gallery", "trail", "scan", "gallery-scroll"]) observer.observe(get(id));
   window.addEventListener("resize", fit);
 
   const top = () => fixed ? pane.getBoundingClientRect().top : 0;

@@ -31,8 +31,15 @@ test("toolbar: quiet actions retain hover and keyboard feedback without flatteni
   assert.match(idle, /border-color:\s*transparent/);
   assert.match(idle, /background:\s*transparent/);
   assert.match(feedback, /background:\s*var\(--soft\)/);
-  assert.match(css, /@media\(620px <= width < 640px\)[\s\S]*?\.search\s*\{\s*grid-column:2\/-1/);
-  assert.match(css, /@media\(640px <= width < 930px\)[\s\S]*?minmax\(var\(--search-min/);
+  assert.doesNotMatch(css, /--search-min|@media\(620px <= width < 640px\)/);
+  assert.match(css, /#gallery \{ container: gallery \/ inline-size/);
+  assert.match(css, /#gallery-scroll \{ container: rows \/ inline-size/);
+  assert.match(css, /body\.fixed\[data-page=gallery\] #gallery-scroll \{[^}]*container: results rows \/ size/);
+  for (const tier of ["width >= 780px", "500px <= width < 780px", "width < 500px", "width < 420px"]) {
+    assert.ok(css.includes("@container gallery (" + tier + ")"));
+  }
+  assert.match(css, /#sortBy, #groupBy \{ field-sizing: content/);
+  assert.match(css, /#crumbs > button:first-child:not\(\[aria-current\]\) span \{[^}]*clip-path:inset\(50%\)/);
 });
 
 test("visual feedback: dark shadows, selection bar clearance and quieter success indicators", () => {
@@ -1719,7 +1726,7 @@ test("capture: empty queue hides the count, not missing-session guidance or the 
   const tray = root.children[3];
   const [, count, , state, retry, expand, clear] = tray.children[0].children;
   assert.ok(!tray.hidden && count.hidden && expand.hidden);
-  assert.match(state.textContent, /当前无对话/);
+  assert.equal(state.textContent, "无活跃对话");
   assert.equal(await capture.attach(sourcePill), "missing");
   capture.setConversation("A");
   assert.equal(tray.hidden, true);
@@ -1757,7 +1764,9 @@ test("6.3 P1-01: an empty post-prune removal shows progress, then offers a worki
   const removing = rail.children[1].children[1].onclick(); // × on Y
   await tick();
   assert.deepEqual(sent, [1, 2, 0]);
-  assert.equal(root.children[1].children[0].children[2].textContent, "正在清空…");
+  assert.equal(root.dataset.tray, "status");
+  assert.equal(state.textContent, "正在清空…");
+  assert.ok(!tray.hidden && !state.hidden);
   ack.resolve({ isError: true });
   assert.equal(await removing, "failed");
   assert.ok(!tray.hidden && count.hidden && !retry.hidden);
@@ -2000,8 +2009,10 @@ test("P2-R02: receipt recovery UI keeps the exact commit through repeated failur
         capture.setConversation("A");
       }
       if (i === 2 && scenario === "clear") {
-        const clear = tray.children[0].children.at(-1);
-        assert.equal(clear.disabled, false);
+        assert.equal(tray.hidden, true);
+        const clear = root.children.at(-1);
+        assert.equal(clear.hidden, false);
+        assert.equal(clear.textContent, "清空可阻止上传后自动添加");
         await clear.onclick();
       }
       const check = action.onclick();

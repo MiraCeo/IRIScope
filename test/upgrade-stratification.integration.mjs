@@ -6,16 +6,16 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { extractHistoricalFiles, hasHistoricalObject, historicalGit } from "./fixtures/historical-deployment.mjs";
 import { temp } from "./fixtures/upgrade-stratification.mjs";
-import { allUpgradeCases, release059Rev } from "./upgrade-vault.mjs";
+import { allUpgradeCases, release060Rev } from "./upgrade-vault.mjs";
 
 test("batched files match git show byte for byte at the last shipped revision", t => {
   const dest = temp(t);
   const git = historicalGit();
-  if (!hasHistoricalObject(git, release059Rev + ":package.json")) return t.skip("Local source export without history");
+  if (!hasHistoricalObject(git, release060Rev + ":package.json")) return t.skip("Local source export without history");
   const files = ["package.json", "src/diff.mjs", "assets/app.html"];
-  extractHistoricalFiles(git, release059Rev, files, dest);
+  extractHistoricalFiles(git, release060Rev, files, dest);
   for (const file of files) {
-    const result = git(["show", release059Rev + ":" + file], { encoding: null });
+    const result = git(["show", release060Rev + ":" + file], { encoding: null });
     assert.ifError(result.error);
     assert.equal(result.status, 0, file);
     assert.deepEqual(fs.readFileSync(path.join(dest, file)), result.stdout, file);

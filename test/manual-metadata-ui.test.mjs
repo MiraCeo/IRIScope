@@ -20,7 +20,7 @@ function toggleQueue(n) {
   const button = queue(n.images) ?? find(n.images, "tile-open");
   return button.onclick({ detail: 1, preventDefault() {}, stopPropagation() {} });
 }
-const crumbs = n => n.crumbs.children.map(node => node.textContent ?? node).join("");
+const crumbs = n => n.crumbs.children.map(node => node.firstChild?.textContent ?? node.textContent ?? node).join("");
 const text = node => [node.textContent, ...Array.from(node.children ?? [], text)].join(" ");
 function type(n, key, value) {
   const input = field(n, key);

@@ -1,12 +1,16 @@
 #capture {
-  --stage: 216px;
-  --tray: 160px;
+  --drop: 44px;
+  --tray: 164px;
+  --head: 36px;
+  --foot: 20px;
   container: capture / inline-size;
   display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  color: var(--fg); font-size: 13px;
+  row-gap: 8px; color: var(--fg); font-size: 13px;
 }
+#capture[data-mode=empty] { --drop: 196px; }
+#capture[data-mode=history][data-queued=false] { --tray: 124px; }
 .capture-drop {
-  display: grid; place-items: center; width: 100%; height: var(--stage);
+  display: grid; place-items: center; width: 100%; height: var(--drop);
   padding-inline: 12px;
   border: 1.5px dashed color-mix(in srgb, var(--muted) 48%, var(--line));
   border-radius: var(--r); background: var(--panel);
@@ -19,45 +23,52 @@
 .capture-invitation svg { color: var(--accent); margin-bottom: 7px; }
 .capture-invitation strong { font-size: 16px; font-weight: 600; }
 .capture-invitation > span { color: var(--muted); font-size: 12px; }
-.capture-more { color: var(--accent); font-weight: 550; }
-[data-queued=false] .capture-more, [data-queued=true] .capture-invitation { display: none; }
-/* Internal queue drags only highlight the strip. Expand on drop, not on hover. */
-#capture[data-compact=true][data-queued=false]:not([data-clearing=true]):not(:has(.capture-tray:not([hidden]), .capture-jobs:not(:empty), .capture-drop.is-dragging)),
-#capture:has(.capture-history-toggle:not([hidden])) {
-  & .capture-drop { height: 44px; }
-  & .capture-invitation { display: none; }
-  & .capture-more {
-    display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  }
+.capture-more {
+  color: var(--accent); font-weight: 550; max-width: 100%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-/* Keep an empty tray's status (notably "no conversation") inside the same
-   stage as the invitation, rather than pushing the navigator down a row. */
-[data-queued=false]:has(.capture-tray:not([hidden])) .capture-drop { height: calc(var(--stage) - 36px); }
-[data-queued=true] .capture-drop { height: calc(var(--stage) - var(--tray)); }
-.capture-tray, .capture-jobs { grid-column: 1/-1; min-width: 0; }
+[data-mode=empty] .capture-more, #capture:not([data-mode=empty]) .capture-invitation { display: none; }
+.capture-tray, .capture-jobs, #capture > .capture-action { grid-column: 1/-1; min-width: 0; }
+.capture-tray { display: flex; flex-direction: column; }
+:is([data-tray=queue],[data-tray=history]) .capture-tray { height: var(--tray); }
 .capture-history-toggle {
   grid-area: 1/2; align-self: center; margin-left: 6px; padding: 6px 8px;
-  border-radius: 20px; background: var(--soft); color: var(--muted); font-size: 12px;
+  border-radius: 20px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap;
 }
 .capture-history-toggle:hover { color: var(--accent); }
 .capture-history {
-  display: flex; gap: 10px; overflow: auto; scrollbar-width: thin; --frame-h: 54px;
-  /* Keep the same 160px tray when the footer grows from 14px to 20px. */
-  &:has(+ .capture-history-foot .capture-history-clear:not([hidden])) { --frame-h: 48px; }
-  & .queue-cover img.swap { width: var(--frame-h); height: 120px; }
-  & > div { flex: 0 0 120px; min-width: 0; text-align: center; }
+  --frame-w: 132px; --frame-h: 58px;
+  display: flex; flex: 1; gap: 10px; overflow: auto hidden; scrollbar-width: thin;
+  & .queue-cover img.swap { width: var(--frame-h); height: var(--frame-w); }
+  & > div { flex: 0 0 var(--frame-w); min-width: 0; }
+  & .queue-open { gap: 2px; }
+  & .queue-name { line-height: 16px; }
   & .queue-region { top: 4px; bottom: auto; }
 }
-.capture-history-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.capture-history-foot .capture-history-clear { flex: none; min-height: 20px; }
-.capture-tray small { display: block; line-height: 14px; }
-[data-queued=true] .capture-tray { min-height: var(--tray); }
+[data-queued=false] .capture-history { scrollbar-width: none; }
+.history-row, .capture-history-foot {
+  display: flex; justify-content: space-between; gap: 4px; align-items: center;
+}
+.history-row { height: 22px; font-size: 11px; color: var(--muted); }
+.history-act { min-height: 20px; padding: 0 4px; color: var(--accent); }
+.history-act:hover { text-decoration: underline; }
+.history-act:focus-visible { outline-offset: -2px; }
+.capture-history-foot { height: var(--foot); }
+.capture-history-foot .capture-history-clear { flex: none; min-height: var(--foot); }
+.capture-history-foot small, .capture-state, .capture-heading strong {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 .capture-heading {
-  display: flex; gap: 0 6px; align-items: center; min-height: 36px;
-  flex-wrap: wrap; font-size: 12px;
+  display: flex; gap: 6px; align-items: center; height: var(--head); font-size: 12px;
   & > div { display: contents; }
+  & .switch { flex: none; padding: 2px; }
   & .switch button { min-height: 24px; font-size: 12px; padding: 2px 5px; white-space: nowrap; }
-  & strong { font-size: 13px; font-weight: 600; }
+  & strong { font-size: 13px; }
+}
+.capture-heading button span + span { display: none; }
+@keyframes capture-tab-pulse { 50% { color: var(--on-accent); background: var(--accent); } }
+@media (prefers-reduced-motion: no-preference) {
+  .capture-tab-pulse { animation: capture-tab-pulse 600ms; }
 }
 .capture-info, .capture-count, .capture-state, .capture-tray small { color: var(--muted); }
 .capture-count { font-variant-numeric: tabular-nums; }
@@ -67,12 +78,12 @@
 .capture-state[data-status=attached] { color: var(--green); }
 .capture-state[data-status=failed], .capture-job[data-error=true] .capture-message { color: var(--red); }
 .capture-action {
-  color: var(--accent); min-height: 26px; padding: 0 5px; white-space: nowrap;
+  flex: none; color: var(--accent); min-height: 26px; padding: 0 5px; white-space: nowrap;
   border-radius: 6px; font-size: 12px;
 }
 .capture-action:enabled:hover { background: var(--hover); }
 .capture-jobs:empty { display: none; }
-.capture-jobs { order: 1; max-height: 126px; overflow: auto; }
+.capture-jobs { max-height: 126px; overflow: auto; }
 .capture-job {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px;
   align-items: center; font-size: 12px; padding-block: 4px;
@@ -82,33 +93,29 @@
 .capture-job .capture-action { grid-column: 2; grid-row: 1/3; }
 .capture-job progress { grid-column: 1/-1; width: 100%; height: 4px; accent-color: var(--accent); }
 @container capture (max-width: 520px) {
-  [data-queued=true] .capture-state:is([data-status=syncing],[data-status=attached]) {
-    overflow: hidden; width: 0; height: 0;
-  }
-  .capture-heading:has([data-status=pending]):not(:has(.switch:not([hidden]))) {
-    flex-wrap: nowrap; gap: 2px;
-  }
-  .capture-heading:has([data-status=pending]) :is(strong,.capture-state) {
-    min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px;
-  }
-  .capture-heading:has([data-status=pending]) button { flex-shrink: 0; padding-inline: 2px; }
-  [data-queued=true] .capture-state[data-status=failed] { order: 1; flex: 1 0 65%; }
-  .capture-heading:has([data-status=failed]) .capture-info { margin-right: auto; }
-  .capture-state[data-status=failed] + .capture-retry { order: 2; }
+  .capture-heading { gap: 2px; }
+  .capture-heading .switch button, .capture-action { padding-inline: 2px; }
 }
-@container capture (max-width: 380px) {
-  .capture-heading:has(.switch:not([hidden])) {
-    gap: 2px;
-    & button { font-size: 11px; padding-inline: 1px; letter-spacing: -.3px; }
-  }
+@container capture (max-width: 400px) {
+  .capture-more-hint { display: none; }
 }
-@container capture (max-width: 300px) {
-  .capture-heading { gap: 2px; font-size: 11px; }
-  .capture-action { padding: 0 3px; }
-  .capture-more { font-size: 12px; }
+@container capture (max-width: 390px) {
+  .capture-heading button span:first-child { display: none; }
+  .capture-heading button span + span { display: block; }
+  .capture-heading .switch button, .capture-action, .capture-history-toggle { font-size: 11px; }
+  .capture-drop { padding-inline: 4px; }
 }
-@media (max-height: 599px) {
-  #capture { --stage: 194px; }
+@media (min-width: 620px) {
+  .capture-history { --frame-w: 140px; }
+}
+@media (max-height: 540px) {
+  #capture { --drop: 38px; --tray: 126px; --head: 30px; --foot: 18px; row-gap: 6px; }
+  #capture[data-mode=empty] { --drop: 156px; }
+  #capture[data-mode=history][data-queued=false] { --tray: 100px; }
+  .capture-history { --frame-h: 44px; scrollbar-width: none; }
+  .capture-history .queue-name { line-height: 15px; }
+  .history-row { height: 17px; }
+  .history-act { min-height: 17px; }
   .capture-invitation { gap: 4px; }
   .capture-invitation svg { margin-bottom: 0; }
 }

@@ -2,6 +2,15 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] - 2026-12-27
+
+### Changed
+
+- Sent cards distinguish full images, individual regions and mixed reads. Re-adding keeps Sent open; numbered outlines let you revisit regions without queuing them.
+- Empty searches keep the upload strip compact. Queue and Sent share one height. The gallery adapts its toolbar, list columns and default side-pane grid to the space available.
+- Details switches between Canvas and Info & Notes in narrow panes. Model view updates the preview and prompt together, even when you switch back before a request finishes.
+- The single-file App limit is 275 KiB. The upgrade matrix now includes v0.6.0 (89 cases). Tool schemas, runtime dependencies, Vault v1 and settings are unchanged.
+
 ## [0.6.0] - 2026-12-27
 
 ### Changed
@@ -413,6 +422,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.1]: https://github.com/MiraCeo/agy-iris/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/MiraCeo/agy-iris/compare/v0.5.9...v0.6.0
 [0.5.9]: https://github.com/MiraCeo/agy-iris/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/MiraCeo/agy-iris/compare/v0.5.7...v0.5.8

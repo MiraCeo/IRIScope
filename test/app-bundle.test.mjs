@@ -17,14 +17,14 @@ const assets = new URL("../assets/", import.meta.url);
 const file = new URL("app.html", assets);
 const shipped = fs.readFileSync(file);
 
-test("the release regression budget is 270 KiB inclusive, independent of the build ceiling", () => {
-  const fitsRelease = bytes => bytes <= 270 * 1024;
-  assert.equal(RELEASE_VERSION, "0.6.0");
+test("the release regression budget is 275 KiB inclusive, independent of the build ceiling", () => {
+  const fitsRelease = bytes => bytes <= 275 * 1024;
+  assert.equal(RELEASE_VERSION, "0.6.1");
   assert.ok(shipped.includes(RELEASE_VERSION));
   assert.ok(fitsRelease(shipped.length), `App: ${shipped.length} B`);
-  assert.equal(fitsRelease(276480), true);
-  assert.equal(fitsRelease(276481), false);
-  assert.equal(bundleBudget(276481, true), "pass");
+  assert.equal(fitsRelease(281600), true);
+  assert.equal(fitsRelease(281601), false);
+  assert.equal(bundleBudget(281601, true), "pass");
 });
 
 test("attribution groups repository, SDK and Zod inputs by path boundary", () => {

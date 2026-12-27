@@ -74,7 +74,7 @@ async function start() {
 function mount(aux, postNotice = null) {
   const scope = new AbortController();
   let vaultEpoch, initialSettings, aliases = false, metadata = false, canDelete = false;
-  let observedDeleteGen, appliedDeleteGen, firstListEmpty;
+  let observedDeleteGen, appliedDeleteGen, firstListEmpty, everPopulated = false;
   function reload(notice = null) {
     if (disposed) return;
     dispose();
@@ -321,6 +321,12 @@ function mount(aux, postNotice = null) {
     const check = capture?.setDeleteGen(generation, sameHost);
     if (sameHost) return check;
     const first = hostConversationId === undefined;
+    // The mount owns the vault epoch. Within it, only a new host identity
+    // starts a fresh scan; a browse node or an empty search never does.
+    if (current !== hostConversationId) {
+      everPopulated = false;
+      capture?.setCompact(true);
+    }
     hostConversationId = current;
     // The failure already cleared both tabs. Let the navigation that retried
     // open finish its first page rather than resetting it back to CURRENT.
@@ -459,6 +465,9 @@ function mount(aux, postNotice = null) {
     renderTop();
   }
 
+  function openViewer({ sha256, region, sentContext, fromSent }) {
+    return viewer.open(sha256, region, sentContext, fromSent);
+  }
   // Page frames keep only the return target. The owning components retain
   // their DOM, cursors, bitmap and drafts until a true exit or vault reset.
   function renderPage(previous, options = {}) {
@@ -475,8 +484,8 @@ function mount(aux, postNotice = null) {
     let result;
     if (page === "viewer") {
       if (!previous) {
-        active = { sha256: options.sha256, region: options.region };
-        return viewer.open(active.sha256, active.region);
+        active = options;
+        return openViewer(active);
       }
       viewer.resume();
       window.scrollTo(0, previous.scrollY);
@@ -588,6 +597,14 @@ function mount(aux, postNotice = null) {
         onSelection() {
           settings.refresh();
           gallery?.refreshSelection();
+          if (active) {
+            const context = capture.sentFor(active.sha256);
+            if (context !== active.sentContext) {
+              active.sentContext = context;
+              if (!context && active.fromSent) active.region = null;
+              viewer.setSent(context);
+            }
+          }
           viewer?.refreshSelection();
         },
       });
@@ -622,18 +639,23 @@ function mount(aux, postNotice = null) {
       attach: capture?.attach, metadata, canDelete, deletion, onMetadataSaved,
     });
 
-    async function open(sha256, region = null) {
+    async function open(sha256, region = null, sentContext = null) {
       if (disposed || page !== "gallery" || booting) return;
       if (hostUnconfirmed) return notify(msg("无法确认当前对话，请刷新重试"));
       get("toast").hidden = true;
-      const opening = navigate("viewer", { sha256, region });
+      const opening = navigate("viewer", { sha256, region, fromSent: !!region && !!sentContext,
+        sentContext: sentContext ?? capture?.sentFor(sha256) ?? null });
       const revision = pageRevision;
       await opening;
       if (!disposed && pageRevision === revision && page === "viewer") view.scrollIntoView({ block: "start" });
     }
     let hasItems;
     gallery = createGallery({ aux, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, confirmedHost: confirmBrowseHost,
-      onHasItems(has) { hasItems = has; capture?.setCompact?.(has); },
+      onHasItems(has, { filtered, root, stopped, error }) {
+        hasItems = has;
+        everPopulated ||= has;
+        capture?.setCompact(everPopulated || filtered || !root || stopped || error);
+      },
       hostUnconfirmed: () => hostUnconfirmed,
       hasConversation: () => !hostUnconfirmed && !!hostConversationId,
       selection: capture?.selection, toggleFull: capture?.toggleFull, setFull: capture?.setFull });
@@ -649,10 +671,13 @@ function mount(aux, postNotice = null) {
         await syncConversation();
         if (stale()) return;
         if (capture) {
-          await capture.checkConsumption();
+          // Explicit detail refresh also picks up history cleared in a
+          // different pane. Do not restart the hidden draft monitor.
+          if (entry) await capture.refreshHistory();
+          else await capture.checkConsumption();
           if (stale()) return;
         }
-        if (entry && !view.hidden) await viewer.open(entry.sha256, entry.region);
+        if (entry && !view.hidden) await openViewer(entry);
         if (!stale()) await gallery.refresh(true);
       } catch { if (!stale()) notify(msg("刷新失败，请稍后重试")); }
       finally { refreshing = false; if (!disposed) renderTop(); }

@@ -24,7 +24,7 @@ console.log(out);
 // Synthetic MCP host and generated fixtures only. Use the shipped script,
 // CSP, iframe transport, decoders and layout without opening any local file.
 function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true, matrix = false, provenance,
-  historyROI, historyClear, model, metadataOnly, emptyVault, emptyThread }) {
+  historyROI, historyClear, sent, model, metadataOnly, emptyVault, emptyThread }) {
   const frame = document.createElement("iframe");
   frame.style = "position:fixed;inset:0;width:100%;height:100%;border:none";
   const colors = ["#2b628c", "#267e7a", "#df9852", "#9d685f", "#667ac6"];
@@ -52,9 +52,9 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
   if (focus) Object.assign(images[0], { width: 3840, height: 2160 });
   if (model === "unsupported") Object.assign(images[0], { pixelOpsSupported: false, browserPreviewEligible: !metadataOnly });
   // Three reads of one original: two distinct selections and a repeat.
-  const history = historyROI ? [historyROI, { ...historyROI, x: 168 }, historyROI].map((region, i) => ({
+  const history = (sent ?? (historyROI ? [historyROI, { ...historyROI, x: 168 }, historyROI] : [])).map((region, i) => ({
     ...images[0], userTitle: images[0].title, region, consumedAt: Date.now() - i * 1000,
-  })) : [];
+  }));
   if (matrix) {
     const local = year => new Date(year, 11, 26, 0, 19, 49).toISOString(), year = new Date().getFullYear();
     const filename = title => ({ title, originalNames: [title] });
@@ -226,13 +226,16 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
         if (a.tier === "model") {
           window.modelRequests.push(a);
           const rendered = model === "single" || model === "fold" || focus;
-          const base64 = rendered ? thumbs[3] : "", bytes = atob(base64).length;
+          const base64 = rendered ? thumbs[a.focusBoxes ? 2 : 3] : "", bytes = atob(base64).length;
           const renderedSize = rendered ? { width: 320, height: 180 } : { width: 640, height: 360 };
-          return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
+          const deliver = () => ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
             renderedSize, scale: { p: 1, q: model === "single" ? 2 : 1 },
-            modelView: { strategy: model, renderedSize, strips: model === "fold" ? 3 : 1,
+            modelView: { strategy: focus && !a.focusBoxes ? "single" : model, renderedSize, strips: model === "fold" ? 3 : 1,
               ...(focus && { focusCount: a.focusBoxes?.length }),
               pixelExact: model === "direct", cached: model === "fold" } });
+          if (window.holdModel) window.finishModel = deliver;
+          else deliver();
+          return;
         }
         const base64 = thumbs[parseInt(a.sha256, 16) % thumbs.length], bytes = atob(base64).length;
         return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
@@ -399,6 +402,7 @@ async function checkProvenance(aux, locale, dark) {
         await tile.getByRole("button", { name: zh ? "查看详情" : "View details", exact: true }).click();
       } else await openCard(tile);
       await f.waitForSelector(".viewer-stage img");
+      await f.locator(".viewer-tabs [role=tab]").last().click();
     };
     const queue = () => f.locator(".queue-rail .queue-name").allTextContents();
     if (aux) {
@@ -455,7 +459,7 @@ async function checkProvenance(aux, locale, dark) {
     assert.equal(await sessions.locator(".copy-id").count(), 2);
     assert.equal(await sessions.locator(".viewer-folder").count(), 2);
     assert.equal(await f.locator("#viewer button button").count(), 0);
-    const widths = [320, 1280, 1440, 360];
+    const widths = [300, 320, 1280, 1440, 360];
     for (const width of widths) {
       await page.setViewportSize({ width, height: 800 });
       await paint();
@@ -560,11 +564,12 @@ async function checkTouch({ aux, locale, canDelete, tag }) {
 // Reuse the same live page while resizing: this also exercises CSS breakpoints
 // on decoded thumbnails and existing queue cards, not just initial layout.
 const viewports = [
-  [360, 480], [360, 720], [619, 800], [620, 800], [639, 800], [640, 800], [641, 800],
-  [800, 800], [900, 900], [929, 800], [930, 800], [1280, 800], [1440, 900], [1920, 1080],
+  [300, 720], [360, 480], [360, 720], [380, 720], [460, 720],
+  [619, 800], [620, 800], [629, 800], [639, 800], [640, 800], [641, 800],
+  [760, 850], [800, 800], [900, 900], [929, 800], [930, 800], [1280, 800], [1440, 900], [1920, 1080],
 ];
 
-function layoutProbe({ mode, aux, labels }) {
+function layoutProbe({ mode, aux, labels, zh }) {
   const get = selector => document.querySelector(selector);
   const box = (selector, parent = document) => parent.querySelector(selector).getBoundingClientRect();
   const verify = (value, reason) => {
@@ -574,6 +579,8 @@ function layoutProbe({ mode, aux, labels }) {
   const sameRow = (a, b) => close(a.top + a.height / 2, b.top + b.height / 2);
   const scope = box("#scope"), search = box(".search"), filter = box("#filter-toggle"), sort = box("#sorting");
   verify(get("#gallery #scope") && !get("#top #scope"), "misplaced switch");
+  const gallery = box("#gallery"), layout = box("#layout");
+  verify(get(".tools > #layout") && !get("#facets #layout"), "layout belongs outside the filter panel");
   for (const selector of ["html", "#top", "main", "#gallery", ".tools", ".search", "#sorting", "#gallery-scroll", "#images"]) {
     const node = get(selector);
     verify(node.scrollWidth <= node.clientWidth, selector + " overflow: " + (node.scrollWidth - node.clientWidth));
@@ -581,30 +588,46 @@ function layoutProbe({ mode, aux, labels }) {
   const album = mode === "album" || mode === "albumDraft";
   const draft = mode === "deep" || mode === "albumDraft";
   const query = box("#query").width;
-  verify(query >= 98, "query too narrow: " + query);
+  verify(query >= (gallery.width >= 780 ? (zh ? 280 : 220) : 98), "query too narrow: " + query);
   if (draft) verify(box("#run-search").width && box("#run-search").left >= box("#query").right, "Enter hint");
-  if (innerWidth < 620) {
-    verify(scope.bottom < search.top && sameRow(search, filter) && !sort.width, "narrow toolbar");
+  verify(album ? !layout.width : layout.width && close(layout.right, gallery.right), "layout visibility");
+  if (gallery.width < 500) {
+    verify(scope.bottom < search.top && sameRow(search, filter) && !sort.width &&
+      (album || sameRow(layout, scope) && layout.left > scope.right), "narrow toolbar");
+    if (draft) verify(get("#filter-toggle").dataset.count === "1", "filter count");
   } else {
     verify(sameRow(scope, search) && scope.right < search.left && filter.right < sort.left, "search/sort collision");
-    verify(innerWidth < 640 ? filter.top > search.bottom && sameRow(filter, sort) :
-      sameRow(scope, filter) && sameRow(filter, sort) && search.right < filter.left, "toolbar rows");
-    if (!draft || innerWidth >= 930) verify(sort.height <= 40, "sort controls wrapped");
+    verify(sameRow(filter, sort) && (album || sameRow(sort, layout) && sort.right < layout.left), "sort alignment");
+    verify(gallery.width < 780 ? filter.top > search.bottom && close(filter.left, gallery.left) &&
+      close(search.right, gallery.right) : sameRow(scope, filter) && search.right < filter.left, "toolbar rows");
+    verify(sort.height <= 40, "sort controls wrapped");
     if (album) verify(box("#groupBy").width && box("#sortBy").width, "missing album selects");
-    if (innerWidth >= 640 && innerWidth < 930) {
-      verify([6, 7].includes(parseFloat(getComputedStyle(get(".tools")).columnGap)), "compact gap");
-    }
   }
   if (aux) {
-    const queued = !album && mode !== "folders";
+    const queued = !album && mode !== "folders", short = innerHeight <= 540;
     verify(get("#capture").dataset.queued === String(queued), "unexpected queue state");
-    verify(box("#capture").height === (queued ? (innerHeight < 600 ? 194 : 216) : 44), "capture height");
+    verify(box("#capture").height === (queued ? (short ? 170 : 216) : (short ? 38 : 44)), "capture height");
+    if (innerWidth === 360 && short && mode === "grid") {
+      verify(innerHeight - box("#gallery-scroll").top >= 80, "short-pane visibility");
+    }
+  }
+  if (innerHeight <= 560 || mode === "list" && innerWidth <= 720) {
+    verify(getComputedStyle(get("#toast")).top === "58px", "toast overlaps results");
   }
   const cards = Array.from(document.querySelectorAll("#images .tile")), tile = cards[0];
   const rect = tile.getBoundingClientRect(), width = rect.width;
   if (mode === "folders" || mode === "grid") {
     const grid = box("#images"), style = getComputedStyle(get("#images"));
-    verify(cards.every(card => card.getBoundingClientRect().width === (aux ? 184 : 200)), "nonuniform tracks");
+    const w = grid.width;
+    const slot = !aux ? 200 : w < 324 ? 220 : w < 380 ? 156 : w < 452 ? 184 : w < 576 ? 220 :
+      w < 684 ? 184 : w < 772 ? 220 : w < 916 ? 184 : w < 968 ? 220 : 184;
+    verify(cards.every(card => card.getBoundingClientRect().width === slot), "nonuniform tracks: " + w + "/" + width);
+    const columns = Math.floor((w + 12) / (slot + 12));
+    verify(style.gridTemplateColumns.split(" ").length === columns, "slot count");
+    if (aux) {
+      const exact = { 300: [1, 220], 380: [2, 156], 460: [2, 184], 629: [3, 184], 760: [3, 220] }[innerWidth];
+      if (exact) verify(columns === exact[0] && width === exact[1], "wrong aux slots");
+    }
     const last = cards.map(c => c.getBoundingClientRect()).filter(r => r.top === rect.top).at(-1);
     verify(style.gap === "12px" && style.justifyContent === "center" &&
       close(rect.left - grid.left, grid.right - last.right), "grid alignment");
@@ -625,7 +648,8 @@ function layoutProbe({ mode, aux, labels }) {
       close(play.left + play.width / 2, gif.left + gif.width / 2), "GIF off-center");
     const line = parseFloat(getComputedStyle(cards[1].querySelector(".tile-title")).lineHeight);
     verify(close(title.height, line * 2), "two-line clamp " + title.height + " vs " + line);
-    verify(buttons.every(b => b.offsetHeight === 30 && b.offsetWidth === 30), "action size");
+    const size = width === 156 ? 24 : 30;
+    verify(buttons.every(b => b.offsetHeight === size && b.offsetWidth === size), "action size");
     verify(actions.right <= cover.right && actions.top >= cover.top && actions.bottom < badge.top &&
       actions.right > cover.right - 14 && actions.top < cover.top + 14, "top-right actions");
     verify(badge.bottom <= cover.bottom && badge.bottom > cover.bottom - 14 && badge.left < cover.left + 14 &&
@@ -640,7 +664,11 @@ function layoutProbe({ mode, aux, labels }) {
     verify(close(date.left, stats.left) && close(usage.right, stats.right) && date.right < usage.left, "stats layout");
   } else if (mode === "list") {
     const name = cards[1].querySelector(".tile-title");
-    verify(rect.height === 46 && close(name.offsetHeight, parseFloat(getComputedStyle(name).lineHeight)), "list line");
+    const tracks = getComputedStyle(get(".tile-open")).gridTemplateColumns.split(" ");
+    verify(tracks.length === (width < 320 ? 2 : width < 660 ? 3 : width < 860 ? 4 : 5), "list tier");
+    verify((width < 660 ? rect.height >= 46 : rect.height === 46) &&
+      close(name.offsetHeight, parseFloat(getComputedStyle(name).lineHeight)), "list line");
+    if (aux && innerWidth === 629) verify(name.offsetWidth >= 320, "daily filename width: " + name.offsetWidth);
     verify(getComputedStyle(get(".tile-extra"), "::before").content === "none", "duplicate list format");
   } else {
     verify(get(".tile-hit").textContent === "Deep-search match" && box(".tile-hit").height, "missing search hit");
@@ -780,11 +808,49 @@ async function checkMatrix({ aux, locale, canDelete, tag }) {
     const sweep = async mode => {
       for (const row of cases) {
         await resize(row.width, row.height);
-        row[mode] = await f.evaluate(layoutProbe, { mode, aux, labels });
+        row[mode] = await f.evaluate(layoutProbe, { mode, aux, labels, zh });
       }
       await resize();
     };
-    if (aux) await f.click("#up");
+    const boundaries = async (mode, thresholds) => {
+      // Pin content widths on both sides of each breakpoint, allowing for
+      // the real frame's padding and platform-specific scrollbar gutter.
+      const gutter = await f.evaluate(() => innerWidth - document.querySelector("#images").clientWidth);
+      for (const threshold of thresholds) {
+        for (const content of [threshold - 1, threshold]) {
+          await resize(content + gutter);
+          assert.equal((await f.locator("#images").boundingBox()).width, content);
+          await f.evaluate(layoutProbe, { mode, aux, labels, zh });
+        }
+      }
+      await resize();
+    };
+    if (aux) {
+      await resize(300, 720);
+      const root = f.locator("#crumbs > button:first-child");
+      assert.equal(await root.textContent(), zh ? "资料库" : "Vault");
+      assert.equal(await f.locator("#address svg").count(), 1);
+      assert.equal((await root.locator("span").boundingBox()).width, 1);
+      assert.ok(await f.locator("#crumbs [aria-current]").evaluate(el => el.clientWidth >= 50 && el.scrollWidth === el.clientWidth),
+        "current conversation must fit beside the root icon");
+      await f.click("#filter-toggle");
+      const pop = await f.locator("#facets").boundingBox();
+      assert.ok(pop.x >= 0 && pop.x + pop.width <= 300 && pop.y >= 0 && pop.y + pop.height <= 720);
+      assert.equal(await f.locator("#filters").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
+      await noOverflow(f, ["#gallery", "#nav", "#address", "#crumbs", "#facets", "#filters"]);
+      await resize(629, 800);
+      assert.ok(await f.isVisible("#filters") && await f.isVisible("#sorting"));
+      await page.keyboard.press("Escape");
+      await f.fill("#query", "empty");
+      await f.press("#query", "Enter");
+      await f.waitForSelector("#empty");
+      assert.equal((await f.locator('#capture[data-mode="idle"][data-tray="none"]').boundingBox()).height, 44);
+      await f.fill("#query", "");
+      await f.press("#query", "Enter");
+      await first.waitFor();
+      await resize();
+      await f.click("#up");
+    }
     await f.waitForSelector(".folder");
     await sweep("folders");
     await selectCard(page, f.locator(".folder").first());
@@ -880,6 +946,7 @@ async function checkMatrix({ aux, locale, canDelete, tag }) {
       assert.equal(await text(0, ".tile-regions"), zh ? "2区" : "2R");
     }
     await sweep("grid");
+    if (aux && !zh && canDelete) await boundaries("grid", [324, 380, 452, 576, 684, 772, 916, 968]);
     await first.hover();
     await page.screenshot({ path: join(out, tag + "-cards.png") });
     if (aux) {
@@ -892,6 +959,16 @@ async function checkMatrix({ aux, locale, canDelete, tag }) {
     }
     await switchLayout(f);
     await sweep("list");
+    if (aux && !zh && canDelete) {
+      await boundaries("list", [320, 660, 860]);
+      await resize(629, 800);
+      await first.locator('[aria-label="Reveal original"]').click();
+      await f.waitForSelector("#toast:visible");
+      assert.equal((await f.locator("#toast").boundingBox()).y, 58);
+      await resize(360, 480);
+      assert.equal((await f.locator("#toast").boundingBox()).y, 58);
+      await resize();
+    }
     const long = tiles.nth(1);
     await selectCard(page, long, ".tile-title");
     for (const layout of ["list", "grid"]) {
@@ -1039,9 +1116,7 @@ async function check(width, height, aux) {
     await paint();
   };
   const layout = async key => {
-    if (width < 620) await f.click("#filter-toggle");
     await f.click("#" + key);
-    if (width < 620) await page.keyboard.press("Escape");
     await paint();
   };
   const measure = () => f.evaluate(() => {
@@ -1051,7 +1126,7 @@ async function check(width, height, aux) {
     const top = Math.max(0, pane?.getBoundingClientRect().top ?? 0);
     return {
       height: tiles[0].height, visible: tiles.filter(r => r.top >= top && r.bottom <= innerHeight).length,
-      space: innerHeight - tiles[0].top, contentWidth: get("images").getBoundingClientRect().width,
+      space: innerHeight - tiles[0].top, cardWidth: tiles[0].width, contentWidth: get("images").getBoundingClientRect().width,
       in600: tiles.filter(r => r.bottom <= tiles[0].top + 600).length,
       stage: get("capture").offsetHeight, toolbar: get("scope").getBoundingClientRect().y,
       fixed: getComputedStyle(document.body).overflowY === "hidden", top,
@@ -1160,9 +1235,10 @@ async function check(width, height, aux) {
       assert.equal(size.extraReads, 0, "EXIF dwell reuses the existing bitmap");
       await shot("album-preview");
       await page.mouse.move(0, 0);
-      if (width < 620) await f.click("#filter-toggle");
+      const collapsed = !await f.isVisible("#groupBy");
+      if (collapsed) await f.click("#filter-toggle");
       await f.selectOption("#groupBy", "project");
-      if (width < 620) await page.keyboard.press("Escape");
+      if (collapsed) await page.keyboard.press("Escape");
       await f.waitForSelector(".group:text('项目 B')");
       await paint();
       const copies = f.locator(".tile").filter({ has: f.locator('[aria-label*="提案 1 ·"]') });
@@ -1251,7 +1327,10 @@ async function check(width, height, aux) {
       assert.equal(await f.isDisabled("#back"), true);
       assert.equal(await f.isDisabled("#forward"), true);
       await shot(id ? "empty" : "no-host");
-      assert.equal(await f.locator("#capture").evaluate(el => el.offsetHeight), 216);
+      assert.equal(await f.getAttribute("#capture", "data-mode"), id ? "empty" : "idle");
+      assert.equal(await f.getAttribute("#capture", "data-tray"), id ? "none" : "status");
+      assert.equal(await f.locator(".capture-drop").evaluate(el => el.offsetHeight), id ? 196 : 44);
+      if (!id) assert.match(await f.innerText(".capture-tray"), /无活跃对话/);
       if (!id) {
         await f.click("#empty button");
         await f.waitForSelector(".folder");
@@ -1266,7 +1345,11 @@ async function check(width, height, aux) {
   try {
     await start(old);
     if (!aux) await f.click("#all");
+    // Only the historical v0.2.4 baseline hides Layout in its popover.
+    const legacyPopover = !await f.isVisible("#list");
+    if (legacyPopover) await f.click("#filter-toggle");
     await layout("list");
+    if (legacyPopover) await page.keyboard.press("Escape");
     const baseline = await measure();
     await page.close();
 
@@ -1301,7 +1384,7 @@ async function check(width, height, aux) {
     await f.click("#filter-toggle");
     await paint();
     const panel = await f.evaluate(() => {
-      const rect = document.querySelector(innerWidth < 620 ? "#facets" : "#filters").getBoundingClientRect();
+      const rect = document.querySelector(document.getElementById("gallery").clientWidth < 500 ? "#facets" : "#filters").getBoundingClientRect();
       const deep = document.querySelector("#deep");
       return [rect.top >= 0, rect.bottom <= innerHeight, deep.disabled, deep.offsetWidth < 22, deep.offsetWidth > 0];
     });
@@ -1320,7 +1403,7 @@ async function check(width, height, aux) {
     assert.equal(folder.in600, 11);
     // Six 184px columns can beat List. This fixture fits two Grid rows in
     // 600px; only the first row has the taller current-conversation badge.
-    const columns = Math.floor((grid.contentWidth + 12) / ((aux ? 184 : 200) + 12));
+    const columns = Math.floor((grid.contentWidth + 12) / (grid.cardWidth + 12));
     assert.equal(grid.in600, columns * 2);
     assert.equal(grid.visible % columns, 0);
     assert.equal(folder.visible, Math.floor(folder.space / 52));
@@ -1342,10 +1425,10 @@ async function check(width, height, aux) {
     assert.equal(await f.locator('[data-layout=list] .tile-actions button[aria-label="快捷删除"][aria-haspopup=dialog]').count(), 48);
     assert.equal(await f.isVisible("#pages"), false);
     await shot("images");
-    const fullStage = height < 600 ? 194 : 216;
-    const toolbar = rows.toolbar + (aux ? fullStage - 44 : 0);
+    const fullStage = height <= 540 ? 170 : 216, idle = height <= 540 ? 38 : 44;
+    const toolbar = rows.toolbar + (aux ? fullStage - idle : 0);
     if (aux) {
-      assert.equal(rows.stage, 44);
+      assert.equal(rows.stage, idle);
       await toggleQueue(f.locator(".tile").first());
       await f.waitForSelector(".queue-rail img:not([hidden])");
       await paint();
@@ -1378,15 +1461,17 @@ async function check(width, height, aux) {
     await inspect();
     await f.waitForSelector(".viewer-stage img");
     await paint();
+    const tabs = f.locator(".viewer-tabs");
+    const stacked = await f.locator("#viewer").evaluate(el => el.clientWidth <= 800);
+    assert.equal(await tabs.isVisible(), stacked);
+    if (stacked) await tabs.getByRole("tab").last().click();
     const detail = await f.evaluate(() => {
       const info = document.querySelector(".viewer-info");
-      const narrow = getComputedStyle(info).overflowY === "visible";
-      if (narrow) scrollTo(0, document.body.scrollHeight);
-      else info.scrollTop = info.scrollHeight;
+      info.scrollTop = info.scrollHeight;
       const sources = document.querySelector(".viewer-source");
-      return { narrow, offset: narrow ? scrollY : info.scrollTop, bottom: sources.getBoundingClientRect().bottom };
+      return { offset: info.scrollTop, bottom: sources.getBoundingClientRect().bottom };
     });
-    assert.equal(detail.narrow, width < 800);
+    assert.equal(await f.isHidden(".viewer-pane"), stacked);
     assert.ok(detail.offset > 0 && detail.bottom <= height + 1, JSON.stringify(detail));
     await shot("detail");
     if (width === 620) {
@@ -1399,12 +1484,12 @@ async function check(width, height, aux) {
     assert.equal((await measure()).y, 360);
     assert.ok(await f.evaluate(() => document.activeElement.closest(".tile")?.dataset.id.endsWith("09")));
     if (aux && width === 360 && height === 720) {
-      for (const [h, locked] of [[540, false], [552, false], [580, true], [720, true]]) {
+      for (const [h, locked] of [[540, true], [552, false], [580, false], [596, true], [720, true]]) {
         await page.setViewportSize({ width, height: h });
         await paint();
         const m = await measure();
         assert.equal(m.fixed, locked, JSON.stringify(m));
-        assert.equal(m.stage, h < 600 ? 194 : 216);
+        assert.equal(m.stage, h <= 540 ? 170 : 216);
       }
       // The document scroll origin can round a half-pixel toolbar edge.
       assert.ok(Math.abs((await measure()).y - 360) <= 1);
@@ -1423,7 +1508,7 @@ async function check(width, height, aux) {
       assert.equal(pending.toolbar, toolbar);
       assert.equal(await f.textContent(".capture-retry"), "重新添加");
       assert.ok(await f.locator(".capture-heading").evaluate(el =>
-        el.offsetHeight === 36 && el.scrollWidth <= el.clientWidth &&
+        el.offsetHeight === (innerHeight <= 540 ? 30 : 36) && el.scrollWidth <= el.clientWidth &&
         [...el.querySelectorAll("strong,.capture-state")].every(n => n.clientWidth > 0 &&
           getComputedStyle(n).whiteSpace === "nowrap" && getComputedStyle(n).textOverflow === "ellipsis") &&
         [...el.querySelectorAll(".capture-action")].every(n => n.clientWidth >= n.scrollWidth)));
@@ -1709,17 +1794,19 @@ async function checkRelease(tag, options, check) {
   } finally { await closeOffline(context); }
 }
 
-async function checkHistory(page, f) {
+async function checkHistory(page, f, { sent: [region] }) {
   const toggle = f.locator(".capture-history-toggle"), rail = f.locator(".capture-history");
   const tabs = f.locator(".capture-heading .switch button"), queued = f.locator(".queue-rail .queue-card");
-  const sent = "本对话已发 (1图·2选区)";
+  const sent = "本对话已发 (1图·1选区)";
+  const geometry = () => f.locator("#capture").evaluate(el => [el.dataset.mode, el.dataset.tray,
+    el.offsetHeight, el.querySelector(".capture-drop").offsetHeight, el.querySelector(".capture-tray").offsetHeight]);
   await toggle.waitFor();
   const origin = await toggle.boundingBox();
   async function empty(open) {
     assert.equal(await toggle.innerText(), sent + (open ? " ▴" : " ▾"));
     assert.equal(await toggle.getAttribute("aria-expanded"), String(open));
     assert.deepEqual(await toggle.boundingBox(), origin);
-    assert.equal(await f.locator("#capture[data-queued=false] .capture-drop").evaluate(el => el.offsetHeight), 44);
+    assert.deepEqual(await geometry(), open ? ["history", "history", 176, 44, 124] : ["idle", "none", 44, 44, 0]);
     assert.equal(await rail.isVisible(), open);
     assert.equal(await f.isVisible(".capture-tray"), open);
     assert.ok(await f.isVisible(".capture-more") && await f.isHidden(".capture-heading"));
@@ -1732,7 +1819,9 @@ async function checkHistory(page, f) {
   await empty(true);
   assert.ok(await f.isHidden(".capture-history-clear"), "legacy host cannot clear sent history");
   assert.deepEqual(await rail.locator(".queue-name").allTextContents(), ["水岸 · 色彩提案 1"]);
-  assert.equal(await rail.locator(".queue-region").innerText(), "2选区");
+  assert.equal(await rail.locator(".queue-region").innerText(), "1选区");
+  assert.equal(await rail.locator(".queue-cover").evaluate(el => el.offsetHeight), 58);
+  assert.match(await rail.locator(".history-time").innerText(), /^\d\d[:\-]\d\d$/);
   await toggle.click();
   await empty(false);
   await toggle.click();
@@ -1743,27 +1832,48 @@ async function checkHistory(page, f) {
   await page.keyboard.press("Enter");
   await empty(true);
   assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
-  const add = rail.getByRole("button", { name: "↺ 再次加入" });
+  const add = rail.getByRole("button", { name: "加入选区" });
+  assert.equal(await add.innerText(), "↺ 选区");
+  await tabs.first().evaluate(el => el.addEventListener("animationstart", () => {
+    window.pulse = getComputedStyle(el).animationDuration;
+  }, { once: true }));
   await add.click();
   await f.waitForSelector(".capture-state[data-status=attached]", { state: "attached" });
-  assert.deepEqual(await tabs.allTextContents(), ["待发送 (1)", sent]);
+  assert.deepEqual(await tabs.evaluateAll(nodes => nodes.map(n => n.title)), ["待发送 (1)", sent]);
+  assert.equal(await tabs.last().getAttribute("aria-pressed"), "true");
+  await f.waitForFunction(() => window.pulse);
+  assert.equal(await f.evaluate(() => window.pulse), "0.6s");
   assert.ok(await add.evaluate(el => el === document.activeElement));
-  const height = () => f.locator("#capture").evaluate(el => el.offsetHeight);
-  assert.equal(await height(), 216);
+  assert.deepEqual(await geometry(), ["history", "history", 216, 44, 164]);
   await tabs.first().click();
-  assert.equal(await height(), 216);
+  assert.deepEqual(await geometry(), ["queue", "queue", 216, 44, 164]);
   assert.equal(await tabs.first().getAttribute("aria-pressed"), "true");
   assert.ok(await rail.isHidden() && await toggle.isHidden() && await queued.isVisible());
   const sha = "1".padStart(64, "0");
   assert.equal(await queued.getAttribute("data-sha256"), sha);
-  assert.equal(await queued.locator(".queue-region").count(), 0);
-  assert.deepEqual(await page.evaluate(() => window.draft.map(item => item.text)), [
-    '[agy-iris] Original image 640×360.\nref=' + sha + '\nUse iris_inspect; use layout:"pages" for full reading.',
-  ]);
+  assert.equal(await queued.locator(".queue-region").count(), 1);
+  assert.ok(await page.evaluate(({ sha, region }) => window.draft.length === 1 &&
+    window.draft[0].text.endsWith("ref=" + sha + "\niris_crop boxes=" + JSON.stringify([region])), { sha, region }));
   await tabs.last().click();
   assert.equal(await tabs.last().getAttribute("aria-pressed"), "true");
   assert.ok(await rail.isVisible() && await queued.isHidden());
-  assert.equal(await height(), 216);
+  assert.deepEqual(await geometry(), ["history", "history", 216, 44, 164]);
+  for (const [width, height] of [[300, 720], [360, 480], [760, 540], [360, 900]]) {
+    await page.setViewportSize({ width, height });
+    for (const mode of ["history", "queue"]) {
+      const short = height <= 540;
+      assert.deepEqual(await geometry(), [mode, mode, ...short ? [170, 38, 126] : [216, 44, 164]]);
+      await noOverflow(f, ["#capture", ".capture-heading", ".capture-tray"]);
+      if (mode === "history") {
+        assert.deepEqual(await rail.locator(".queue-cover").evaluate(el => [el.offsetWidth, el.offsetHeight]),
+          [width >= 620 ? 140 : 132, short ? 44 : 58]);
+        if (width === 300) assert.deepEqual(await tabs.allInnerTexts(), ["待发 (1)", "已发 (1)"]);
+        assert.ok(await rail.locator(".history-act").evaluate(el =>
+          el.getBoundingClientRect().bottom <= el.closest(".capture-history").getBoundingClientRect().bottom));
+        await tabs.first().click();
+      } else await tabs.last().click();
+    }
+  }
   await tabs.first().click();
   assert.ok(await queued.isVisible());
   assert.equal(await page.evaluate(() => window.calls.updateModelContext), 1, "switching tabs must not resend");
@@ -1771,6 +1881,133 @@ async function checkHistory(page, f) {
   await toggle.waitFor();
   await empty(false);
   assert.ok(await toggle.evaluate(el => el === document.activeElement));
+
+  await page.setViewportSize({ width: 300, height: 480 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({
+    jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { locale: "en-US" },
+  }, "*"));
+  await f.getByRole("button", { name: "Sent (1 img · 1 area)" }).click();
+  assert.deepEqual(await geometry(), ["history", "history", 144, 38, 100]);
+  await noOverflow(f, ["#capture", ".capture-more", ".capture-history-toggle", ".history-row"]);
+  await rail.getByRole("button", { name: "Queue area" }).click();
+  await f.waitForSelector(".capture-state[data-status=attached]", { state: "attached" });
+  assert.deepEqual(await tabs.allInnerTexts(), ["Queued (1)", "Sent (1)"]);
+  assert.equal(await tabs.first().evaluate(el => getComputedStyle(el).animationName), "none");
+  await tabs.first().click();
+  assert.deepEqual(await geometry(), ["queue", "queue", 170, 38, 126]);
+  await noOverflow(f, ["#capture", ".capture-heading", ".capture-tray"]);
+}
+
+async function checkSentViewer(page, f, { sent, locale }) {
+  const en = locale === "en-US", mixed = sent.includes(null), regions = sent.filter(Boolean);
+  const bar = f.locator(".viewer-sent-bar"), tabs = f.locator(".viewer-tabs [role=tab]");
+  const marks = f.locator(".viewer-sent-marks .viewer-sent-mark"), outline = f.locator(".viewer-outline");
+  const rail = f.locator(".capture-history");
+  await f.click(".capture-history-toggle");
+  const badge = mixed ? (en ? "Full+1" : "整+1区") : regions.length + "选区";
+  assert.equal(await rail.locator(".queue-region").innerText(), badge);
+  assert.equal(await rail.locator(".history-act").innerText(), en ? "Areas" : "选区查看");
+  await rail.locator(".history-act").click();
+  await marks.first().waitFor();
+  assert.ok(await outline.isHidden());
+  assert.deepEqual(await marks.allTextContents(), regions.map((_, i) => String(i + 1)));
+  const overview = bar.locator("button").first();
+  assert.deepEqual(await bar.locator("button").allTextContents(),
+    [en ? "Overview" : "总览", ...regions.map((_, i) => String(i + 1))]);
+  assert.equal(await overview.getAttribute("aria-pressed"), "true");
+  assert.equal(await overview.evaluate(el => el.classList.contains("is-full")), mixed);
+  await marks.first().click();
+  await outline.waitFor();
+  assert.equal(await bar.locator("button").nth(1).getAttribute("aria-pressed"), "true");
+  await overview.click();
+  await outline.waitFor({ state: "hidden" });
+  // Container width, not viewport width, is the breakpoint.
+  const resize = async width => {
+    const extra = await f.evaluate(() => innerWidth - document.querySelector("#viewer").clientWidth);
+    await page.setViewportSize({ width: width + extra, height: 800 });
+    assert.equal(await f.locator("#viewer").evaluate(el => el.clientWidth), width);
+  };
+  const picker = bar.locator("select");
+  if (!mixed) {
+    const limit = regions.length > 3 ? 510 : 360;
+    await resize(limit);
+    assert.ok(await picker.isVisible());
+    await resize(limit + 1);
+    assert.ok(await picker.isHidden());
+    if (regions.length > 3) return;
+  }
+  for (const width of [799, 801, 799]) {
+    await resize(width);
+    assert.equal(await tabs.first().isVisible(), width === 799);
+    assert.equal(await f.isVisible(".viewer-info"), width === 801);
+    if (width === 799) {
+      await tabs.last().click();
+      await f.waitForSelector(".viewer-pane", { state: "hidden" });
+      await f.locator(".viewer-card").first().click();
+      await f.waitForSelector(".viewer-stage");
+      assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
+      assert.ok(await f.locator(".viewer-stage img").evaluate(el =>
+        el.getBoundingClientRect().width > 0 && !el.style.transform.includes("NaN")));
+    }
+  }
+  await overview.click();
+  await page.setViewportSize({ width: 300, height: 720 });
+  assert.equal(await picker.isVisible(), !mixed);
+  await noOverflow(f, ["#viewer", ".viewer-tabs", ".viewer-toolbar"]);
+  if (!mixed) {
+    await picker.selectOption({ index: 2 });
+    await outline.waitFor();
+    await picker.selectOption({ index: 0 });
+    await outline.waitFor({ state: "hidden" });
+  }
+  await f.click(".viewer-header button:first-child");
+  await f.waitForSelector("#gallery");
+  await page.setViewportSize({ width: 629, height: 800 });
+  const { image, toggle, strip, prompt, paint } = await openModel(f, en);
+  await marks.first().waitFor();
+  assert.ok(await outline.isHidden(), "gallery starts in overview");
+  if (!mixed) {
+    await toggle.click();
+    const tags = strip.locator(".viewer-tag");
+    await tags.first().waitFor();
+    const snapshot = async () => [await image.getAttribute("src"), await tags.allTextContents(), await prompt.textContent()];
+    const initial = await snapshot();
+    assert.ok(await marks.first().isHidden());
+    await page.evaluate(() => { window.holdModel = true; });
+    await bar.locator("button").nth(1).click();
+    await page.waitForFunction(() => !!window.finishModel);
+    assert.equal(await strip.getAttribute("aria-busy"), "true");
+    assert.deepEqual(await snapshot(), initial);
+    await overview.click();
+    assert.equal(await strip.getAttribute("aria-busy"), null);
+    await page.evaluate(() => { window.holdModel = false; window.finishModel(); });
+    await paint();
+    assert.deepEqual(await snapshot(), initial);
+    assert.equal(await page.evaluate(() => window.modelRequests.length), 2);
+    await bar.locator("button").nth(2).click();
+    await f.waitForSelector(".viewer-model:not([aria-busy])");
+    const changed = await snapshot();
+    assert.notEqual(changed[0], initial[0]);
+    assert.equal(changed[1][0], "概览 + 1 处 1:1");
+    assert.ok(changed[2].endsWith(JSON.stringify([regions[1]])));
+    assert.deepEqual(await page.evaluate(() => window.modelRequests.at(-1).focusBoxes), [regions[1]]);
+    await toggle.click();
+    await outline.waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
+}
+
+async function checkSentFull(page, f) {
+  await f.click(".capture-history-toggle");
+  const card = f.locator(".capture-history");
+  assert.equal(await card.locator(".queue-region").count(), 0);
+  const add = card.getByRole("button", { name: "再次加入" });
+  assert.equal(await add.innerText(), "↺ 加入");
+  await add.click();
+  await f.waitForSelector("#capture[data-mode=history][data-queued=true]");
+  await page.waitForFunction(() => window.draft?.length === 1);
+  assert.match(await page.evaluate(() => window.draft[0].text), /Original image 640×360\.[\s\S]+Use iris_inspect/);
 }
 
 async function checkClearCurrent(page, f) {
@@ -1779,7 +2016,12 @@ async function checkClearCurrent(page, f) {
   await toggle.click();
   await capture.locator(".capture-history .queue-open").waitFor();
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(await capture.locator(".capture-history-foot small:visible").innerText(), "按对话保存在本地资料库，跨重启保留");
+  assert.equal(await capture.locator(".queue-cover:visible").evaluate(el => el.offsetHeight), 58);
+  await page.setViewportSize({ width: 300, height: 480 });
+  const caption = capture.locator(".capture-history-foot small:visible");
+  assert.equal(await caption.innerText(), "按对话保存在本地资料库，跨重启保留");
+  assert.equal(await caption.getAttribute("title"), await caption.innerText());
+  assert.equal(await caption.evaluate(el => getComputedStyle(el).textOverflow), "ellipsis");
   await noOverflow(f, ["#capture", ".capture-history-foot"]);
   const reads = await page.evaluate(() => window.calls.consumption);
   await clear.click();
@@ -1814,10 +2056,10 @@ async function checkClearAll(page, f) {
   assert.equal(await f.innerText(".health-scroll tbody .health-result"), "成功");
 }
 
-async function openModel(f) {
+async function openModel(f, en = false) {
   const tile = f.locator("#images .tile:not(.folder)").first();
   await tile.hover();
-  await tile.getByRole("button", { name: "查看详情", exact: true }).click();
+  await tile.getByRole("button", { name: en ? "View details" : "查看详情", exact: true }).click();
   const stage = f.locator(".viewer-stage"), image = stage.locator("img:visible");
   const button = name => f.getByRole("button", { name, exact: true });
   const toggle = button("模型视角"), strip = f.locator(".viewer-model"), prompt = strip.locator("pre");
@@ -1847,10 +2089,10 @@ async function checkModel(page, f, { model, metadataOnly }) {
   await paint();
   assert.equal(await toggle.getAttribute("aria-pressed"), "true");
   const routes = {
-    direct: ["原图直读 · 模型直接无损查看", "640×360", "1:1"],
-    single: ["单图概览", "320×180", "按需渲染", "仅概览"],
-    fold: ["折叠概览 · 3段", "320×180", "已命中缓存", "仅概览"],
-    unsupported: ["不支持像素裁切 · 仅提供路径与元数据", "640×360", "仅概览"],
+    direct: ["原图直读 · 模型直接无损查看", "640×360"],
+    single: ["单图概览", "320×180"],
+    fold: ["折叠概览 · 3段", "320×180"],
+    unsupported: ["不支持像素裁切 · 仅提供路径与元数据", "640×360"],
   };
   assert.deepEqual(await strip.locator(".viewer-tag").allTextContents(), routes[model]);
   await noOverflow(f, [".viewer-model", ".viewer-model .viewer-anchors"]);
@@ -1920,20 +2162,22 @@ async function checkOverviewFocus(page, f) {
   await f.waitForSelector(".capture-state[data-status=attached]", { state: "attached" });
   await cards.first().click();
   await toggle.click();
-  await strip.waitFor();
+  await strip.locator(".viewer-tag").first().waitFor();
   assert.deepEqual(await strip.locator(".viewer-tag").allTextContents(),
-    ["概览 + 1 处 1:1", "320×180", "按需渲染", "含 1:1 焦点"]);
+    ["概览 + 1 处 1:1", "320×180"]);
   await button("加入选区").click();
   await page.waitForFunction(() => window.draft?.length === 2);
   const [full, part] = await page.evaluate(() => window.draft.map(item => item.text));
   assert.match(full, /Packed overview-focus group 1/);
   assert.ok(full.endsWith("iris_overview ref=" + sha + " focusBoxes=" + JSON.stringify([roi])));
   assert.ok(part.endsWith("ref=" + sha + "\nbox=" + JSON.stringify(roi)));
-  await cards.nth(1).click(); // Changing the selection must not fetch a new bitmap on close.
+  await cards.nth(1).click();
+  await f.waitForSelector(".viewer-model:not([aria-busy=true])");
+  assert.equal(await strip.locator(".viewer-tag").first().innerText(), "单图概览");
   await toggle.click();
   await strip.waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.modelRequests.map(a => [a.sha256, a.tier, a.offset, a.focusBoxes])),
-    [[sha, "model", 0, [roi]]]);
+    [[sha, "model", 0, [roi]], [sha, "model", 0, undefined]]);
 }
 
 async function checkPackedSheet(page, f) {
@@ -1968,7 +2212,7 @@ async function checkModelLayout(page, f) {
   await outline.waitFor();
   const original = await outline.boundingBox(), status = await f.innerText(".viewer-status");
   await toggle.click();
-  await strip.waitFor();
+  await strip.locator(".viewer-tag").first().waitFor();
   await paint();
   assert.ok(await prompt.isHidden());
   assert.equal(await collapse.getAttribute("aria-expanded"), "false");
@@ -2017,7 +2261,9 @@ async function checkModelLayout(page, f) {
   await collapse.click();
   assert.equal(await prompt.evaluate(el => el.scrollLeft), 0);
   await scrollPrompt();
+  await f.locator(".viewer-tabs [role=tab]").last().click();
   await f.locator(".viewer-card").first().click();
+  await f.waitForSelector(".viewer-stage");
   assert.equal(await prompt.evaluate(el => el.scrollLeft), 0);
   assert.ok((await prompt.textContent()).endsWith('iris_crop boxes=[{"x":80,"y":40,"w":120,"h":60}]'));
   await attach(2);
@@ -2103,7 +2349,15 @@ async function checkHealthLogs(page, f) {
 
 try {
   const historyROI = { x: 12, y: 24, w: 120, h: 80 };
-  await checkRelease("capture-history", { aux: true, historyROI }, checkHistory);
+  for (const locale of ["zh-CN", "en-US"]) {
+    await checkRelease("mixed-" + locale, { aux: true, width: 629, locale, sent: [null, historyROI], model: "direct" }, checkSentViewer);
+  }
+  const sent = [historyROI, { ...historyROI, x: 480 }, { ...historyROI, x: 960 }];
+  await checkRelease("sent-model-race", { aux: true, width: 629, model: "overview-focus", sent }, checkSentViewer);
+  await checkRelease("sent-picker", { aux: true, width: 629, model: "overview-focus",
+    sent: [...sent, { ...historyROI, x: 1440 }] }, checkSentViewer);
+  await checkRelease("sent-full", { aux: true, sent: [null] }, checkSentFull);
+  await checkRelease("capture-history", { aux: true, sent: [historyROI, historyROI] }, checkHistory);
   await checkRelease("0.5.2-history-current", { aux: true, historyROI, historyClear: 1 }, checkClearCurrent);
   await checkRelease("0.5.2-history-all", { aux: false, historyClear: 1 }, checkClearAll);
   for (const model of ["direct", "single", "fold", "unsupported"]) {

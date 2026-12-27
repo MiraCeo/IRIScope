@@ -57,10 +57,6 @@
             </label>
             <label id="sort-field" class="sort" data-icon="sort"><select id="sortBy" aria-label="排序方式"></select></label>
             <button class="btn icon-only" id="order"></button>
-            <div class="switch" id="layout" role="group" aria-label="显示方式">
-              <button id="grid" aria-pressed="true" data-icon="grid" aria-label="网格视图" title="网格视图"></button>
-              <button id="list" aria-pressed="false" data-icon="list" aria-label="列表视图" title="列表视图"></button>
-            </div>
           </div>
           <div id="filters" hidden>
             <label class="deep"><input type="checkbox" id="deep" disabled>同时搜索详细笔记</label>
@@ -73,6 +69,10 @@
             </select></label>
             <button class="btn" id="reset">重置筛选</button>
           </div>
+        </div>
+        <div class="switch" id="layout" role="group" aria-label="显示方式">
+          <button id="grid" aria-pressed="true" data-icon="grid" aria-label="网格视图" title="网格视图"></button>
+          <button id="list" aria-pressed="false" data-icon="list" aria-label="列表视图" title="列表视图"></button>
         </div>
       </div>
       <div id="trail">

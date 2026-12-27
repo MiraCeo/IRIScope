@@ -13,6 +13,7 @@ const other = { x: 320, y: 90, w: 88, h: 20 };
 const size = { width: 720, height: 360 };
 const large = { width: 3840, height: 2160 };
 const scale = { p: 1, q: 1 };
+const sentContext = { conversationId: "A", consumedAt: 1000, hasFull: true, regions: [roi, other] };
 
 test("Model tier: only an empty final model response skips Blob creation; normal chunk checks still apply", async () => {
   const request = { sha256: image.sha256, tier: "model" };
@@ -40,11 +41,12 @@ function focusView({ focusBoxes }) {
 }
 
 async function setup(t, strategy, loadModel, decode = async () => {}, {
-  originalSize = strategy === "overview-focus" ? large : size, previewSize,
+  originalSize = strategy === "overview-focus" ? large : size, previewSize, width = 640,
+  sent = null, initialRegion, fromSent, notify = assert.fail,
 } = {}) {
   const { viewer: root } = dom(t);
   const make = document.createElement, calls = [], requests = [], copied = [], added = [], revoked = [], urls = [];
-  document.createElement = tag => Object.assign(make(tag), { clientWidth: 400, decode });
+  document.createElement = tag => Object.assign(make(tag), { clientWidth: width, decode });
   t.mock.method(URL, "createObjectURL", () => "blob:" + urls.push(1));
   t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
   const native = strategy === "unsupported", rendered = ["fold", "single", "overview-focus"].includes(strategy);
@@ -57,7 +59,7 @@ async function setup(t, strategy, loadModel, decode = async () => {}, {
   const viewer = createViewer({
     root, aux: true, call: async () => detail, selection: () => ({ canAttach: true }),
     queued: key => queued?.key === key ? queued : null,
-    copyPath: (...args) => copied.push(args), attach: (...args) => added.push(args), notify: assert.fail,
+    copyPath: (...args) => copied.push(args), attach: (...args) => added.push(args), notify,
     loadImage: async (args, signal) => {
       const { sha256, tier } = args;
       assert.equal(sha256, detail.sha256);
@@ -74,7 +76,7 @@ async function setup(t, strategy, loadModel, decode = async () => {}, {
     },
   });
   t.after(() => viewer.close());
-  await viewer.open(detail.sha256, rendered ? roi : null);
+  await viewer.open(detail.sha256, initialRegion === undefined ? (rendered ? roi : null) : initialRegion, sent, fromSent);
   await tick();
   const get = selector => root.querySelector(selector);
   const btn = title => root.querySelectorAll("button").find(button => button.title === title);
@@ -99,15 +101,17 @@ for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " us
   await toggle.click();
   assert.equal(toggle.getAttribute("aria-pressed"), "true");
   assert.equal(strip.hidden, false);
-  assert.deepEqual(badges(), [strategy === "fold" ? "折叠概览 · 3段" : "单图概览", "940×310",
-    strategy === "fold" ? "已命中缓存" : "按需渲染", "仅概览"]);
+  assert.deepEqual(badges(), [strategy === "fold" ? "折叠概览 · 3段" : "单图概览", "940×310"]);
+  assert.ok(get(".viewer-tag").title.endsWith(strategy === "fold" ? "已命中缓存" : "按需渲染"));
+  assert.equal(prompt.hidden, false);
   assert.ok(marks.hidden && outline.hidden && source.hidden && btn("框选").disabled);
   const preview = get(".viewer-image");
   assert.notEqual(preview, source);
-  assert.equal(preview.style.transform, "matrix(0.4,0,0,0.4,12,138)");
+  const z = (640 - 24) / 940, fitted = "matrix(" + [z, 0, 0, z, 12, (400 - 310 * z) / 2] + ")";
+  assert.equal(preview.style.transform, fitted);
   const p = { button: 0, pointerId: 1, shiftKey: true, target: stage, clientX: 50, clientY: 60, preventDefault() {} };
   stage.onwheel({ ...p, deltaY: -120 });
-  assert.notEqual(preview.style.transform, "matrix(0.4,0,0,0.4,12,138)");
+  assert.notEqual(preview.style.transform, fitted);
   btn("100%").click();
   const oneToOne = preview.style.transform;
   assert.match(oneToOne, /^matrix\(1,0,0,1,/);
@@ -166,9 +170,9 @@ for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " us
   assert.deepEqual(revoked, ["blob:1", "blob:2"]);
 });
 
-test("Model View: focus follows the active ROI on open, never on close, and replaces exactly one Blob", async t => {
+test("Model View: atomic focus change replaces exactly one Blob and recenters the original on exit", async t => {
   let finish;
-  const { requests, badges, root, get, toggle, viewer, revoked, strip, source } = await setup(t, "overview-focus",
+  const { requests, badges, root, get, toggle, viewer, revoked, strip, source, detail, prompt, stage, btn, copied } = await setup(t, "overview-focus",
     (_, args) => args.focusBoxes?.[0].x === other.x
       ? new Promise(resolve => { finish = () => resolve(focusView(args)); }) : focusView(args));
   const [region, full] = root.querySelectorAll(".viewer-card");
@@ -176,74 +180,135 @@ test("Model View: focus follows the active ROI on open, never on close, and repl
   await toggle.click();
   const first = get(".viewer-image");
   assert.deepEqual(requests, [{ ...base, focusBoxes: [roi] }]);
-  assert.deepEqual(badges(), ["概览 + 1 处 1:1", "1972×1200", "按需渲染", "含 1:1 焦点"]);
+  assert.deepEqual(badges(), ["概览 + 1 处 1:1", "1972×1200"]);
   t.after(() => setLocale("zh"));
   setLocale("en");
-  assert.deepEqual(badges(), ["Overview + 1 at 1:1", "1972×1200", "Rendered on demand", "Includes 1:1 focus"]);
+  assert.deepEqual(badges(), ["Overview + 1 at 1:1", "1972×1200"]);
+  assert.match(get(".viewer-tag").title, /Rendered on demand/);
   setLocale("zh");
   await toggle.click();
+  const before = source.style.transform;
   await toggle.click();
   assert.equal(get(".viewer-image"), first);
-  region.click();
-  await toggle.click();
-  assert.ok(strip.hidden && !source.hidden);
-  assert.equal(requests.length, 1);
-  const pending = toggle.click();
+  const pending = region.click();
+  for (const el of [stage, strip]) assert.equal(el.getAttribute("aria-busy"), "true");
   assert.deepEqual(requests[1], { ...base, focusBoxes: [other] });
   assert.deepEqual(revoked, []);
-  assert.ok(first.parentNode && first.hidden);
+  assert.ok(first.parentNode && !first.hidden);
+  assert.ok(prompt.textContent.endsWith(makePill(detail, roi).text));
+  await btn("复制文本").click();
+  assert.deepEqual(copied, [[makePill(detail, roi).text, "modelText"]]);
   finish();
   await pending;
+  for (const el of [stage, strip]) assert.equal(el.getAttribute("aria-busy"), null);
+  assert.ok(prompt.textContent.endsWith(makePill(detail, other).text));
   assert.equal(first.parentNode, null);
   assert.deepEqual(revoked, ["blob:2"]);
   assert.equal(root.querySelectorAll(".viewer-image").length, 2);
-  assert.equal(badges().length, 4);
-  full.click();
+  assert.equal(badges().length, 2);
   await toggle.click();
+  assert.ok(strip.hidden && !source.hidden);
+  assert.notEqual(source.style.transform, before);
   assert.equal(requests.length, 2);
   await toggle.click();
+  await full.click();
   assert.deepEqual(requests[2], base);
-  assert.deepEqual(badges(), ["单图概览", "1972×1108", "按需渲染", "仅概览"]);
+  assert.deepEqual(badges(), ["单图概览", "1972×1108"]);
+  assert.ok(prompt.textContent.endsWith(makePill(detail).text));
   assert.deepEqual(revoked, ["blob:2", "blob:3"]);
   viewer.close();
   assert.deepEqual(revoked.sort(), ["blob:1", "blob:2", "blob:3", "blob:4"]);
 });
 
-test("Model View: an ROI cleared during fetch discards the decoded view without opening the strip", async t => {
+test("Model View: A → B → A cancels B without blanking A, re-fetching or accepting a late completion", async t => {
+  const signals = [];
   let finish;
-  const { viewer, toggle, strip, revoked, source, get, requests } = await setup(t, "overview-focus",
-    (_, args) => new Promise(resolve => { finish = () => resolve(focusView(args)); }));
-  const pending = toggle.click();
-  assert.ok(viewer.clearRegion());
-  finish();
-  await pending;
-  assert.ok(strip.hidden && !source.hidden);
-  assert.equal(get(".viewer-image"), source);
-  assert.deepEqual(revoked, ["blob:2"]);
-  const reopen = toggle.click();
+  const { root, source, requests, toggle, stage, get, revoked, prompt, strip } =
+    await setup(t, "overview-focus", (signal, args) => {
+      signals.push(signal);
+      if (signals.length === 1) return focusView(args);
+      return new Promise(resolve => { finish = () => resolve(focusView(args)); });
+    }, undefined, { sent: sentContext });
+  const [overview, a] = root.querySelectorAll(".viewer-sent-bar button");
+  const original = source.style.transform;
+  await toggle.click();
+  const live = get(".viewer-image"), text = prompt.textContent;
+  assert.equal(get(".viewer-sent-marks").hidden, true);
+  const slow = overview.click();
+  assert.equal(stage.getAttribute("aria-busy"), "true");
   assert.ok(!Object.hasOwn(requests[1], "focusBoxes"));
+  assert.equal(prompt.textContent, text);
+  assert.deepEqual(get(".viewer-tag").textContent, "概览 + 1 处 1:1");
+  await a.click();
+  assert.ok(signals[1].aborted && !signals[0].aborted);
+  assert.ok(!live.hidden && live.parentNode && live.src);
+  assert.equal(requests.length, 2);
+  assert.equal(strip.getAttribute("aria-busy"), null);
   finish();
-  await reopen;
-  assert.ok(!strip.hidden);
+  await slow;
+  assert.equal(get(".viewer-image"), live);
+  assert.deepEqual(revoked, []);
+  assert.equal(prompt.textContent, text);
+  await toggle.click();
+  assert.equal(source.style.transform, original);
+  assert.equal(get(".viewer-sent-marks").hidden, false);
 });
 
-test("Model View: a late same-key completion cannot replace or release the winning request", async t => {
-  const pending = [];
-  const { toggle, revoked, get, strip, viewer } = await setup(t, "overview-focus",
-    (_, args) => new Promise(resolve => pending.push(() => resolve(focusView(args)))));
-  const slow = toggle.click();
-  // Dispatch a second event explicitly; a normal click is suppressed while busy.
-  const fast = fire(toggle, "click").result;
-  pending[1]();
-  await fast;
-  const winner = get(".viewer-image");
-  pending[0]();
-  await slow;
-  assert.deepEqual(revoked, ["blob:3"]);
-  assert.equal(get(".viewer-image"), winner);
-  assert.ok(!strip.hidden && !winner.hidden);
+test("Model View: invalidation during decode releases only the loser and preserves newer busy state", async t => {
+  const decodes = [];
+  const { toggle, requests, strip, viewer, root, revoked, get } = await setup(t, "overview-focus",
+    (_, args) => focusView(args), function () {
+      if (this.src !== "blob:1") return new Promise(resolve => decodes.push(resolve));
+    }, { sent: sentContext });
+  const first = toggle.click();
+  await tick();
+  viewer.clearRegion();
+  await tick();
+  assert.ok(!Object.hasOwn(requests[1], "focusBoxes"));
+  decodes[0]();
+  await first;
+  assert.equal(strip.getAttribute("aria-busy"), "true");
+  assert.deepEqual(revoked, ["blob:2"]);
+  const [, a] = root.querySelectorAll(".viewer-sent-bar button");
+  const last = a.click();
+  await tick();
+  decodes[2]();
+  await last;
+  const live = get(".viewer-image");
+  assert.equal(strip.getAttribute("aria-busy"), null);
+  decodes[1]();
+  await tick();
+  assert.equal(get(".viewer-image"), live);
+  assert.deepEqual(revoked, ["blob:2", "blob:3"]);
   viewer.close();
-  assert.deepEqual(revoked.sort(), ["blob:1", "blob:2", "blob:3"]);
+  assert.deepEqual(revoked.sort(), ["blob:1", "blob:2", "blob:3", "blob:4"]);
+});
+
+test("Model View: exiting mid-replacement restores the new selection; a failed retry clears busy", async t => {
+  const notices = [];
+  let finish, fetchSignal, count = 0;
+  const { strip, stage, root, toggle, source, get, revoked } =
+    await setup(t, "overview-focus", (signal, args) => {
+      if (++count === 1) return focusView(args);
+      if (count === 3) throw new Error("retry failed");
+      fetchSignal = signal;
+      return new Promise(resolve => { finish = () => resolve(focusView(args)); });
+    }, undefined, { sent: sentContext, notify: value => notices.push(value) });
+  const [, , b] = root.querySelectorAll(".viewer-sent-bar button");
+  await toggle.click();
+  const before = source.style.transform;
+  const read = b.click();
+  await toggle.click();
+  assert.ok(strip.hidden && !source.hidden && fetchSignal.aborted);
+  assert.notEqual(source.style.transform, before);
+  assert.equal(stage.getAttribute("aria-busy"), null);
+  finish();
+  await read;
+  await toggle.click();
+  assert.equal(notices.length, 1);
+  assert.equal(strip.getAttribute("aria-busy"), null);
+  assert.ok(strip.hidden && !source.hidden && !get(".viewer-outline").hidden);
+  assert.deepEqual(revoked, []);
 });
 
 for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy + " reuses the existing image", async t => {
@@ -253,14 +318,14 @@ for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy
   assert.equal(urls.length, 1);
   assert.ok(prompt.textContent.endsWith(makePill(detail).text));
   if (strategy === "direct") {
-    assert.deepEqual(badges(), ["原图直读 · 模型直接无损查看", "720×360", "1:1"]);
+    assert.deepEqual(badges(), ["原图直读 · 模型直接无损查看", "720×360"]);
     btn("100%").click();
     const p = { button: 0, pointerId: 1, shiftKey: true, target: stage, clientX: 50, clientY: 60, preventDefault() {} };
     stage.onpointerdown(p);
     stage.onpointerup({ ...p, clientX: 100, clientY: 100 });
-    assert.ok(prompt.textContent.endsWith(makePill(detail, { x: 210, y: 40, w: 50, h: 40 }).text));
+    assert.ok(prompt.textContent.endsWith(makePill(detail, { x: 90, y: 40, w: 50, h: 40 }).text));
   } else {
-    assert.deepEqual(badges(), ["不支持像素裁切 · 仅提供路径与元数据", "720×360", "仅概览"]);
+    assert.deepEqual(badges(), ["不支持像素裁切 · 仅提供路径与元数据", "720×360"]);
     t.after(() => setLocale("zh"));
     setLocale("en");
     assert.equal(toggle.title, "Model view");
@@ -285,7 +350,7 @@ for (const [strategy, originalSize] of [["direct", { width: 2000, height: 1100 }
 }
 
 test("Model View: short screens collapse the prompt and keep a clipped direct ROI visible at the same zoom", async t => {
-  const { stage, strip, prompt, toggle, btn, get } = await setup(t, "direct");
+  const { stage, strip, prompt, toggle, btn, get } = await setup(t, "direct", null, undefined, { width: 400 });
   window.innerHeight = 560;
   Object.defineProperty(stage, "clientHeight", { get: () => strip.hidden ? 400 : prompt.hidden ? 300 : 120 });
   btn("100%").click();
@@ -316,6 +381,140 @@ test("Model View: a tight stage collapses the prompt even on a taller screen", a
   stage.clientHeight = 112;
   await toggle.click();
   assert.ok(prompt.hidden);
+});
+
+test("Viewer: a 520px pane starts collapsed even with ample height", async t => {
+  const { prompt, toggle, stage, btn } = await setup(t, "direct", null, undefined, { width: 520 });
+  assert.ok(stage.clientHeight >= 160 && window.innerHeight > 560);
+  await toggle.click();
+  assert.ok(prompt.hidden);
+  btn("展开或收起提示文本").click();
+  assert.equal(prompt.hidden, false);
+});
+
+test("Viewer: sent marks follow EXIF and pointer capture; dragging never activates a mark or edits a draft", async t => {
+  const { root, stage, source, get, added, viewer, toggle } = await setup(t, "fold", null, undefined,
+    { initialRegion: null, sent: sentContext });
+  const picker = get(".viewer-sent-bar select"), outline = get(".viewer-outline");
+  const [all, a, b] = root.querySelectorAll(".viewer-sent-bar button");
+  const [first, second] = root.querySelectorAll(".viewer-sent-mark");
+  const fitted = source.style.transform;
+  assert.ok(!get(".viewer-sent-marks").hidden && outline.hidden && all.classList.contains("is-full"));
+  assert.equal(all.getAttribute("aria-pressed"), "true");
+  const point = { pointerId: 1, button: 0, clientX: 220, clientY: 80 };
+  fire(first, "pointerdown", point);
+  assert.ok(stage.hasPointerCapture(1));
+  fire(stage, "pointerup", { ...point, clientX: 230 });
+  assert.equal(a.getAttribute("aria-pressed"), "false");
+  fire(first.firstChild, "pointerdown", point);
+  fire(stage, "pointerup", point);
+  assert.equal(picker.selectedIndex, 1);
+  assert.ok(!outline.hidden && first.classList.contains("is-active"));
+  for (const prop of ["transform", "width", "height"]) assert.equal(first.style[prop], outline.style[prop]);
+  assert.notEqual(source.style.transform, fitted);
+  picker.selectedIndex = 2;
+  fire(picker, "change");
+  assert.equal(b.getAttribute("aria-pressed"), "true");
+  assert.equal(second.style.transform, outline.style.transform);
+  await all.click();
+  assert.equal(source.style.transform, fitted);
+  assert.ok(outline.hidden);
+  assert.deepEqual(added, []);
+  await toggle.click();
+  await a.click();
+  assert.ok(get(".viewer-sent-marks").hidden && viewer.clearRegion());
+  assert.equal(picker.selectedIndex, 0);
+  assert.ok(viewer.clearRegion() && get(".viewer-model").hidden);
+  assert.equal(viewer.clearRegion(), false);
+});
+
+test("Viewer: invalidating sent history clears only a sent selection, even while suspended", async t => {
+  const { viewer, get, root } = await setup(t, "single", null, undefined, { sent: sentContext, fromSent: false });
+  const outline = get(".viewer-outline");
+  assert.ok(!outline.hidden);
+  viewer.setSent(null);
+  assert.ok(!outline.hidden && get(".viewer-sent-bar").hidden);
+  viewer.setSent(sentContext);
+  await root.querySelectorAll(".viewer-sent-bar button")[2].click();
+  viewer.suspend();
+  viewer.setSent(null);
+  viewer.resume();
+  assert.ok(outline.hidden && get(".viewer-sent-marks").hidden);
+  assert.equal(root.querySelectorAll(".viewer-sent-mark").length, 0);
+});
+
+test("Viewer: a detail retry and a late response both honor sent history invalidation", async t => {
+  const { viewer: root } = dom(t);
+  const make = document.createElement;
+  document.createElement = tag => Object.assign(make(tag), { clientWidth: 640, decode: async () => {} });
+  let resume, calls = 0;
+  const detail = { ...image, image: { ...image, ...size }, pixelOpsSupported: true, sources: [], observations: [], obsTotal: 0 };
+  const viewer = createViewer({
+    root, call: async () => {
+      if (++calls === 1) throw new Error("retry");
+      if (calls === 3) await new Promise(resolve => { resume = resolve; });
+      return detail;
+    },
+    loadImage: async () => ({ blob: new Blob(["view"]), renderedSize: size, scale }),
+  });
+  t.after(() => viewer.close());
+  await viewer.open(detail.sha256, roi, sentContext);
+  viewer.setSent(null);
+  await root.querySelector(".viewer-body button").click();
+  await tick();
+  assert.ok(root.querySelector(".viewer-sent-bar").hidden && root.querySelector(".viewer-outline").hidden);
+  const opening = viewer.open(detail.sha256, roi, sentContext);
+  viewer.setSent(null);
+  resume();
+  await opening;
+  await tick();
+  assert.ok(root.querySelector(".viewer-sent-bar").hidden && root.querySelector(".viewer-outline").hidden);
+});
+
+test("Model View: exiting without selection changes preserves a deliberately panned original", async t => {
+  const { stage, toggle, source } = await setup(t, "single");
+  const p = { button: 0, pointerId: 1, clientX: 300, clientY: 200 };
+  fire(stage, "pointerdown", p);
+  fire(stage, "pointerup", { ...p, clientX: -500 });
+  const before = source.style.transform;
+  await toggle.click();
+  await toggle.click();
+  assert.equal(source.style.transform, before);
+});
+
+test("Viewer tabs: keyboard, pre-layout observation focus, hidden scroll protection and live localization", async t => {
+  const { viewer, root, stage, source, get } = await setup(t, "direct");
+  const [header, tabs, body] = root.children, [canvas, info] = tabs.children;
+  const aside = get(".viewer-info"), pane = get(".viewer-pane");
+  assert.equal(header.className, "viewer-header");
+  assert.equal(tabs.getAttribute("role"), "tablist");
+  assert.equal(canvas.getAttribute("role"), "tab");
+  assert.equal(info.textContent, "信息与记录 (2)");
+  assert.equal(body.dataset.tab, "canvas");
+  assert.equal(canvas.getAttribute("aria-selected"), "true");
+  fire(canvas, "keydown", { key: "ArrowRight" });
+  assert.equal(body.dataset.tab, "info");
+  assert.equal(document.activeElement, info);
+  assert.ok(!pane.hidden && !aside.hidden);
+  const before = source.style.transform;
+  aside.scrollTop = 290;
+  stage.clientWidth = 0;
+  get(".viewer-card").click();
+  assert.equal(body.dataset.tab, "canvas");
+  assert.equal(source.style.transform, before);
+  assert.ok(!pane.hidden && !aside.hidden);
+  aside.offsetHeight = aside.scrollTop = 0;
+  viewer.suspend();
+  stage.clientWidth = 640;
+  viewer.resume();
+  assert.notEqual(source.style.transform, before);
+  assert.doesNotMatch(source.style.transform, /NaN|Infinity/);
+  info.click();
+  assert.equal(aside.scrollTop, 290);
+  t.after(() => setLocale("zh"));
+  setLocale("en");
+  assert.equal(canvas.textContent, "Canvas");
+  assert.equal(info.textContent, "Info & Notes (2)");
 });
 
 test("Model View: preview stays single-box while the host groups attached regions with their own labels", async t => {

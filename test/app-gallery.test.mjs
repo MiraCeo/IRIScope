@@ -339,6 +339,13 @@ test("gallery layout: centered fixed-width tiers, bottom selection and clickable
     }
   }
   assert.ok(css.includes("body[data-surface=aux_pane] #images { --card-w: 184px;"));
+  const auto = css.split("body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]) #images[data-layout=grid]")[1];
+  const large = ["width < 324px", "452px <= width < 576px", "684px <= width < 772px", "916px <= width < 968px"];
+  assert.ok(auto.includes("@container rows (" + large.join(") or (") + ") { --card-w: 220px;"));
+  assert.ok(auto.includes("@container rows (324px <= width < 380px) { --card-w: 156px;"));
+  const compact = css.split("@container style(--card-w: 156px)")[1].split("@media")[0];
+  assert.match(compact, /\.tile-actions \{ right: 5px; gap: 2px;/);
+  assert.match(compact, /min-width: 24px; min-height: 24px; padding: 3px;/);
   const bar = css.match(/\.selection-bar \{([^}]*)\}/)[1];
   for (const rule of ["position: sticky", "order: 1", "top: auto", "bottom: 0", "align-self: center"]) {
     assert.ok(bar.includes(rule), rule);
@@ -355,9 +362,11 @@ test("List layout: compact rows reserve a title track, wide rows budget for a cr
   for (const item of [".tile-badge", ".tile-extra", ".tile-actions .btn:not(:first-child)"]) {
     assert.ok(narrow.split(item)[1].split("}")[0].includes("display: none"), item);
   }
-  assert.match(rows("width < 520px"), /\.tile-stats \{[^}]*flex-wrap: wrap/);
-  assert.ok(rows("min-width:520px").includes("minmax(0,1fr) 192px"));
-  assert.ok(rows("min-width:760px").includes("minmax(0,1fr) 200px"));
+  assert.doesNotMatch(css, /#images\[data-layout=list\] \{[^}]*container:/);
+  assert.match(rows("width < 660px"), /\.tile-stats \{[^}]*flex-wrap: wrap/);
+  assert.ok(rows("320px <= width < 660px").includes(".tile-hit"));
+  assert.ok(rows("660px <= width < 860px").includes("36px minmax(200px,1.4fr) minmax(132px,auto) 64px"));
+  assert.ok(rows("width >= 860px").includes("36px minmax(220px,1.5fr) minmax(150px,200px) 104px 70px"));
 });
 
 test("compact gallery and album distinguish placeholder sources from literal titles, even after a locale switch", t => {

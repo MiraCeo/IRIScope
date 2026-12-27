@@ -24,7 +24,7 @@ function type(nodes, value) {
   return nodes.query.onkeydown({ key: "Enter" });
 }
 
-const pathText = n => n.crumbs.children.map(el => el.textContent ?? el).join("");
+const pathText = n => n.crumbs.children.map(el => el.firstChild?.textContent ?? el.textContent ?? el).join("");
 const alt = async key => {
   const event = Object.assign(new Event("keydown", { cancelable: true }), { altKey: true, key });
   document.dispatchEvent(event);
@@ -47,6 +47,8 @@ test("aux opens virtual CURRENT, never infers a project and keeps the issued cur
   assert.equal(n.overview.attributes["aria-pressed"], "false");
   assert.equal(n.conversation, undefined);
   assert.equal(pathText(n), "资料库›当前对话");
+  assert.equal(n.crumbs.firstChild.firstChild.tagName, "SPAN");
+  assert.equal(n.crumbs.firstChild.title, "资料库");
   assert.equal(n.home.hidden, false);
   assert.equal(n.home.disabled, true);
   assert.equal(n.up.disabled, false);
@@ -425,6 +427,36 @@ test("UX-P1-01: metadata replaces a live page without losing its anchor, survivi
   await n.previous.onclick();
   assert.equal(calls.at(-1).snapshotId, "new");
   assert.equal(gallery.pointer.getSelectedIds().size, 0);
+});
+
+test("capture receives scoped scan metadata only for the active read, including failures and stopped scans", async t => {
+  const seen = [];
+  let resolve;
+  const { gallery, nodes: n } = setup(t, args => {
+    if (args.query === "fail") throw new Error("offline");
+    if (args.searchIn) return new Promise(done => { resolve = done; });
+    return rows(args.query || args.tag || args.nodeId ? [] : [project]);
+  }, { onHasItems: (has, meta) => seen.push([has, meta]) });
+  const scan = { root: true, filtered: false, stopped: false, error: false };
+  await gallery.refresh();
+  assert.deepEqual(seen.pop(), [true, scan]);
+  await openCard(n.images);
+  assert.deepEqual(seen.pop(), [false, { ...scan, root: false }]);
+  await n.up.onclick();
+  await type(n, "fail");
+  assert.deepEqual(seen.pop(), [false, { ...scan, filtered: true, error: true }]);
+  n.tag.value = "unmatched";
+  await type(n, "");
+  assert.deepEqual(seen.pop(), [false, { ...scan, filtered: true }]);
+  await type(n, "look");
+  n.deep.checked = true;
+  const pending = n.deep.onchange();
+  n.stop.onclick();
+  assert.deepEqual(seen.pop(), [false, { ...scan, filtered: true, stopped: true }]);
+  const count = seen.length;
+  resolve(rows([image]));
+  await pending;
+  assert.equal(seen.length, count, "late scan cannot report rows after stop");
 });
 
 test("UX-P1-01: superseded metadata cannot restore selection or compact state into a different folder", async t => {

@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# agy-iris v0.6.0
+# agy-iris v0.6.1
 
 Keep original images on disk and send Antigravity a reference to the exact image or region you want it to read. **IRIS** (Immutable Raw Image Store) deduplicates originals by SHA-256, builds overviews and multi-column fold canvases for navigation, and stores pixel-coordinated observations so you can reuse verified facts across conversations.
 
@@ -59,8 +59,8 @@ Restart Antigravity Desktop, enable **agy-iris**, and open **IRIS Vault** from t
 - **Compare whole images at 1:1.** Pass existing `refs` with `grid:"pack"` to preserve order and scale. In a connected chat, confirmed lossless MCP deliveries count toward Sent and clear matching queue entries, even for originals returned separately.
 - **Follow a crop across sheets.** `iris_crop` keeps tiles in reading order when doing so needs no more outputs or distinct files than compact packing. Match the printed ID to `readId` in the [crop receipt](docs/guide.md#reading-a-crop-receipt), not the sheet-local `slot`. If box 2 splits into `#2.1` and `#2.2`, box 3 stays `#3` even when compact packing rearranges the tiles.
 - **Check a note before reusing it.** Single-image `iris_inspect` and `iris_note` report [`verifiedScope`](docs/guide.md#checking-note-coverage) for `verified-1:1` observations. Coverage describes what the note claims, not whether the model received those pixels. Request an overview or a 1:1 crop for gaps.
-- **Preview what the model can read.** Draw a selection before opening [Model view in Details](docs/guide.md#model-view-in-details) to check whether it fits alongside the overview. Wide images and long strips can fold into 2–6 rows or columns for navigation. **Copy text** copies the prompt without queuing the image.
-- **Reuse images after a restart.** [Sent](docs/guide.md#reuse-sent-items) groups up to 64 recent reads by image in the same vault and conversation. IRIS saves references in `conversation-history.json`, not images or chat messages. **↺ Queue again** adds the whole image, even if the model read only one region.
+- **Preview what the model can read.** Draw a selection or choose a numbered amber outline, then open [Model view in Details](docs/guide.md#model-view-in-details) to check whether it fits alongside the overview. The preview and prompt update together. Wide images and long strips can fold into 2–6 rows or columns for navigation. **Copy text** copies the prompt without queuing the image.
+- **Reuse images after a restart.** [Sent](docs/guide.md#reuse-sent-items) groups up to 64 recent reads by image in the same vault and conversation. IRIS saves references in `conversation-history.json`, not images or chat messages. **↺ Add** queues a whole image; **↺ Area** restores the exact region. For multiple regions or a mix of whole and partial reads, **Areas** opens a picker without changing the queue.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -68,8 +68,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ### Gallery and queue
 
-- **Upload and attach:** Drop, paste (`Ctrl+V`), or pick images up to 100 MiB each. In the side pane, click **＋** for a whole image or draw a box and click **Attach selection**. Drag to reorder up to 8 items per conversation. Click a card’s queue number to remove the whole image without removing queued regions.
-- **Browse:** Use Folders or group Overview by date, project or size. Pan, zoom or check EXIF orientation in Details. **Back** restores the gallery page and scroll position; returning from Settings or Health & Log restores the viewer, selection and unsaved edits. Refresh beside the address bar reloads just the current view.
+- **Upload and attach:** Drop, paste (`Ctrl+V`), or pick images up to 100 MiB each. In the side pane, click **＋** for a whole image or draw a box and click **Queue area**. Drag to reorder up to 8 items per conversation. Click a card’s queue number to remove the whole image without removing queued regions.
+- **Browse:** Use Folders or group Overview by date, project or size. Grid/List stays on the toolbar. The default side-pane grid adapts to available width. In narrow Details, switch between **Canvas** and **Info & Notes**. **Back** restores the gallery page and scroll position; returning from Settings or Health & Log restores the viewer, selection and unsaved edits. Refresh beside the address bar reloads just the current view.
 - **[Desktop shortcuts](docs/guide.md#selecting-and-opening-cards):** Click to select, double-click or press Enter to open. Ctrl/Cmd-click toggles cards; Shift-click selects a range. Use F2 to rename, Ctrl/Cmd+F to select the query and Delete or Cmd+Backspace to preview deletion. In Folders, use Alt+←/→/↑ or `Cmd+[` / `Cmd+]` / `Cmd+↑` for back, forward and up.
 - **Search:** The App and `iris_index` match **all** whitespace-separated terms (try `invoice April`) and rank results by relevance. `iris_index` is lock-free and never writes to disk.
 - **[Trace an image](docs/guide.md#finding-related-images-from-details):** Open a source or review conversation’s IRIS folder or copy its exact ID. **Unlinked local images** appears only if no source or observation links the image to a conversation. **Copy short ID** copies the first 12 SHA-256 characters (`shortId`); **Copy ref=** copies `ref=` plus the full hash.
@@ -102,7 +102,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 - **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Log → Clear all sent history** for the whole vault. Neither affects the queue, originals or notes.
 - **[Deletion](docs/guide.md#vault-controls-and-deletion):** **Quick delete** and **Delete record** open the same preview. Observations, a review level, a custom title or multiple conversations or projects require a second confirmation. Batch deletion skips replaced records and stops if the deletion count changes unexpectedly. Deletion affects **every conversation in this vault**, not the external source file.
 - **[Offline recovery](docs/guide.md#recovery-and-troubleshooting):** `node src/cli.mjs verify` checks the vault without writing and returns a JSON report. On `lockReleased:false`, keep the receipt and recover the lock offline. On `HARDLINK_REPAIR_REQUIRED`, stop all access, back up and inspect the vault before running `rebuild-index --repair-links`, then verify again.
-- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.5.9 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
+- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.6.0 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
 
 ## Platform Support
 
@@ -110,13 +110,13 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 From a full Git clone, use `npm test` for fast checks, `npm run test:integration` for integration tests, or `npm run test:upgrade` for historical upgrades. `npm run test:all` runs all three in order. [Offline Edge tests](docs/guide.md#offline-browser-tests) run separately.
 
-Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 85 historical cases cover 29 installer versions, 18 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
+Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 89 historical cases cover 30 installer versions, 19 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
 
 ## Guardrails & Non-Goals
 
 ### Architectural guardrails
 - **Minimal runtime footprint:** Pure JavaScript with only `jpeg-js@0.4.4` and `pngjs@^7.0.0` at runtime; self-contained `assets/app.html` with no external URLs/CDN, source maps, `localStorage`, or `IndexedDB`.
-- **Bundle budget:** The App uses a dependency-free MCP Apps client. The build accepts only `app/` and `src/` inputs. `npm test` caps the HTML at **270 KiB** and checks `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. The read-only `--check` build requires a byte-exact match and `< 480 KiB`. Local builds warn at 480 KiB and fail above 512 KiB.
+- **Bundle budget:** The App uses a dependency-free MCP Apps client. The build accepts only `app/` and `src/` inputs. `npm test` caps the HTML at **275 KiB** and checks `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. The read-only `--check` build requires a byte-exact match and `< 480 KiB`. Local builds warn at 480 KiB and fail above 512 KiB.
 - **Strictly local & non-invasive:** No HTTP server, open ports, background daemon, clipboard watcher, binary/DOM patching, per-step blocking hooks, cloud sync, or external OCR/billing APIs.
 - **Immutable originals:** Archived blobs are never modified, re-encoded, or silently moved; damaged vaults or configs are reported for explicit recovery rather than overwritten.
 

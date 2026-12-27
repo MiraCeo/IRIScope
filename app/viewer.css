@@ -1,5 +1,6 @@
 #viewer {
-  container-type: inline-size;
+  container: viewer / inline-size;
+  --sent: light-dark(#c26d00, #ffb84d);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--r);
@@ -11,6 +12,7 @@
 .viewer-section h3, .viewer-tags, .viewer-anchors, .viewer-session,
 .delete-dialog header, .delete-dialog footer { display: flex; align-items: center; gap: 7px; }
 .viewer-header { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.viewer-tabs { display: none; }
 .viewer-header h2 {
   flex: 1; min-width: 0; margin: 0 3px;
   font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -23,10 +25,22 @@
 }
 .viewer-pane {
   min-width: 0; min-height: 0;
-  display: grid; grid-template-rows: auto minmax(112px, 1fr) auto; overflow: auto;
+  display: grid; grid-template-rows: auto minmax(160px, 1fr) auto auto; overflow: auto;
 }
 .viewer-toolbar, .viewer-footer, .viewer-dialog-head { padding: 9px 12px; flex-wrap: wrap; }
-.viewer-toolbar { gap: 5px; }
+.viewer-toolbar { gap: 5px; flex-wrap: nowrap; overflow-x: auto; }
+.viewer-toolbar .btn { flex: none; }
+.viewer-sent-bar {
+  display: flex; align-items: center; gap: 2px; flex: none; font-size: 12px; white-space: nowrap;
+}
+.viewer-sent-bar button, .viewer-tabs button {
+  padding: 4px; min-width: 22px; border-radius: 6px; background: var(--soft);
+}
+.viewer-sent-bar [aria-pressed=true], .viewer-tabs [aria-selected=true] {
+  background: var(--tint); color: var(--accent); font-weight: 600;
+}
+.viewer-sent-bar .is-full::before { content: "• "; color: var(--sent); }
+.viewer-sent-bar select { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; }
 .viewer-toolbar .btn:not([aria-pressed=true]):not(:hover) { border-color: transparent; }
 .viewer-toolbar .btn[aria-pressed="true"], .viewer-card.is-active {
   background: color-mix(in srgb, var(--ink, var(--accent)) 9%, var(--panel));
@@ -53,7 +67,16 @@
 }
 .viewer-stage > .viewer-image, .viewer-outline, .viewer-mark, .viewer-mark > span { position: absolute; top: 0; left: 0; }
 .viewer-stage > .viewer-image:not([style]) { visibility: hidden; }
-.viewer-marks { position: absolute; inset: 0; pointer-events: none; }
+.viewer-marks, .viewer-sent-marks { position: absolute; inset: 0; pointer-events: none; }
+.viewer-sent-mark {
+  position: absolute; inset: 0 auto auto 0; pointer-events: auto;
+  outline: 2px dashed var(--sent); outline-offset: -1px;
+}
+.viewer-sent-mark.is-active { background: color-mix(in srgb, var(--sent) 20%, transparent); }
+.viewer-sent-mark span {
+  position: absolute; top: 0; right: 0; padding: 1px 5px;
+  background: var(--sent); color: var(--panel); font-size: 11px;
+}
 .viewer-mark, .viewer-card, .viewer-outline { --ink: var(--accent); }
 :is(.viewer-mark, .viewer-card)[data-level="verified-1:1"] { --ink: var(--green); }
 :is(.viewer-mark, .viewer-card)[data-evidence="unverified"] {
@@ -122,6 +145,9 @@
   font-size: 12px; border-radius: 6px; max-width: 100%;
 }
 .viewer-model { min-width: 0; padding-inline: 10px; }
+.viewer-model .viewer-anchors { flex-wrap: nowrap; white-space: nowrap; gap: 4px; }
+.viewer-model .viewer-tag { padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; }
+.viewer-model .btn, .viewer-model .viewer-tag + .viewer-tag { flex: none; white-space: nowrap; }
 .viewer-model [aria-expanded=true] svg { transform: rotate(180deg); }
 .viewer-model pre { margin: 4px 0 0; font: 12px/1.4 monospace; max-height: calc(5.6em + 15px); overflow: auto; }
 .viewer-sub, .metadata-ai, .metadata-owner, .metadata-form small, .metadata-status {
@@ -228,26 +254,41 @@ small.metadata-current { white-space: pre-wrap; color: var(--accent); }
   padding: 8px; min-height: 88px;
 }
 .viewer-pixels .viewer-image { margin: auto; width: auto; height: auto; }
-@container (max-width: 800px) {
-  .viewer-body { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .viewer-pane {
-    min-height: calc(var(--work-height) - 56px);
-    grid-template-rows: auto minmax(210px, 1fr) auto;
-  }
-  .viewer-info { overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
+@container viewer (max-width: 800px) {
+  .viewer-tabs:not(:empty) { display: flex; padding: 4px 8px; gap: 4px; }
+  .viewer-tabs button { flex: 1; font-size: 12px; }
+  .viewer-body { grid-template-columns: minmax(0, 1fr); height: max(300px, calc(var(--work-height) - 88px)); }
+  .viewer-body[data-tab=canvas] .viewer-info, .viewer-body[data-tab=info] .viewer-pane { display: none; }
+  .viewer-info { border-left: 0; }
   .viewer-section { padding: 14px; }
   .viewer-header, .viewer-toolbar, .viewer-footer { padding: 8px; gap: 5px; }
 }
-@container (max-width: 510px) {
-  .viewer-toolbar .btn:has(svg):not(.icon-only) { width: 31px; padding-inline: 0; }
+@container viewer (max-width: 740px) or (800px < width < 1050px) {
+  .viewer-toolbar .btn { padding-inline: 3px; }
+  .viewer-toolbar .btn:has(svg) { min-width: 24px; padding-inline: 0; }
   .viewer-toolbar .btn:has(svg) > span { display: none; }
+}
+@container viewer (max-width: 510px) {
+  .viewer-toolbar { padding: 4px 6px; gap: 3px; }
+  .viewer-sent-bar > span { display: none; }
+  .viewer-sent-bar button { min-width: 17px; padding-inline: 2px; }
+  .viewer-sent-bar:has(button:nth-of-type(5)) { & button { display: none; } & select { display: block; } }
   .viewer-footer .btn { flex-grow: 1; padding-inline: 5px; }
   .viewer-footer .btn.icon-only { flex-grow: 0; }
   .viewer-footer .viewer-status { flex-basis: calc(100% - 105px); }
   .viewer-footer .btn:not(.icon-only) svg { display: none; }
 }
-@container (max-width: 325px) {
-  .viewer-toolbar { gap: 3px; }
-  .viewer-toolbar .btn { padding-inline: 5px; }
-  .viewer-toolbar .btn:has(svg) { min-width: 28px; width: 28px; }
+@container viewer (max-width: 410px) {
+  .viewer-toolbar .btn { padding-inline: 1px; font-size: 11px; }
+  .viewer-toolbar .btn:has(svg) { min-width: 18px; }
+  .viewer-toggle:lang(en) span { display: none; }
+  .viewer-toggle:lang(en)::after { content: "Model"; }
+  .viewer-sent-bar { font-size: 11px; }
+  .viewer-model .btn:not(.icon-only) svg { display: none; }
+}
+@container viewer (max-width: 360px) {
+  .viewer-sent-bar:has(button:nth-of-type(4)) { & button { display: none; } & select { display: block; } }
+}
+@container viewer (max-width: 325px) {
+  .viewer-toolbar:has(.viewer-sent-bar:not([hidden])) { zoom: .8; }
 }

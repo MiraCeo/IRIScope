@@ -246,10 +246,13 @@ async function check(width, height, aux, locale) {
       await f.locator(".queue-open").first().click();
     } else await openCard(tile(sha256));
     await f.locator(".viewer-stage img").waitFor();
+    const infoTab = f.locator(".viewer-tabs [role=tab]").last();
+    if (narrow) await infoTab.click();
     if (aux) {
       await f.locator(".viewer-card").click();
       await f.locator(".viewer-footer .primary").click();
       await updates(keep ? 3 : 2);
+      if (narrow) await infoTab.click();
     }
     assert.equal(await entry.innerText(), zh ? "删除记录" : "Delete record");
     await entry.scrollIntoViewIfNeeded();
