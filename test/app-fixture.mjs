@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App } from "../app/mcp-client.mjs";
 import { makeConsumptionReply, makeLegacyOpenReply } from "./fixtures/app-protocol-fixtures.mjs";
 
 const root = { kind: "root", name: "图片资料库", nodeId: "root" };
@@ -192,7 +192,7 @@ export function clipboard(t, writeText) {
   t.after(() => nav ? Object.defineProperty(globalThis, "navigator", nav) : delete globalThis.navigator);
 }
 
-// Exercise the actual entry point and SDK. Delay responses independently of
+// Exercise the actual entry point and client. Delay responses independently of
 // dispatch so each open samples the host at request time, not at release.
 let session = 0;
 async function mountApp(t, { aux = false, initial = "A", server = { version: "0.2.5" } } = {}) {

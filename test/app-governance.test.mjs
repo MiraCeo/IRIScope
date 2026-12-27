@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { File } from "node:buffer";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App } from "../app/mcp-client.mjs";
 import { createCaller } from "../app/bridge.mjs";
 import { createCapture } from "../app/capture.mjs";
 import { createDeleteCoordinator } from "../app/delete.mjs";
@@ -370,7 +370,7 @@ for (const action of ["confirmDelete", "patchMetadata"]) {
   });
 }
 
-// Run the actual entry point through the SDK transport, not a second UI
+// Run the actual entry point through the App client, not a second UI
 // implementation. Vary generation and immutable identity independently.
 async function mount(t, aux = true) {
   const commands = [];
@@ -462,7 +462,7 @@ async function preview(opener) {
   return dialog;
 }
 
-// Hold only the SDK response. The request has reached the server and its
+// Hold only the client response. The request has reached the server and its
 // real transport signal must still be cancelled for reads, never for commits.
 function holdReply(t, action) {
   const held = gate();
@@ -554,7 +554,7 @@ for (const remount of [false, true]) {
   });
 }
 
-test("aux SDK: A3 committed receipt closes viewer, expires cards and sends a single empty replacement", async t => {
+test("aux App: committed receipt closes viewer, expires cards and sends a single empty replacement", async t => {
   const { n, updates, lists, erase } = await mount(t);
   const stale = queueButton(n);
   await toggleQueue(n, stale);
@@ -567,7 +567,7 @@ test("aux SDK: A3 committed receipt closes viewer, expires cards and sends a sin
   assert.ok(lists.length > 1 && !lists.at(-1).snapshotId);
 });
 
-test("global SDK: return to nearest surviving ancestor after delete and retain recovery advice", async t => {
+test("global App: return to nearest surviving ancestor after delete and retain recovery advice", async t => {
   const { n, lists, state, erase } = await mount(t, false);
   await openCard(n);
   await openCard(n);
@@ -578,7 +578,7 @@ test("global SDK: return to nearest surviving ancestor after delete and retain r
   assert.match(n.toast.textContent, /rebuild-index/);
 });
 
-test("aux SDK: Gallery and Viewer share one modal and the same committed deletion path", async t => {
+test("aux App: Gallery and Viewer share one modal and the same committed deletion path", async t => {
   const { n, commands, updates, erase } = await mount(t);
   const opener = quick(n);
   await toggleQueue(n);
@@ -596,7 +596,7 @@ test("aux SDK: Gallery and Viewer share one modal and the same committed deletio
 });
 
 for (const reason of ["card retirement", "host switch", "vault switch", "capability loss"]) {
-  test("aux SDK: " + reason + " cancels an outstanding quick-delete preview", async t => {
+  test("aux App: " + reason + " cancels an outstanding quick-delete preview", async t => {
     const { n, commands, server, state, change, lists } = await mount(t);
     const held = holdReply(t, "previewDelete");
     const opener = quick(n), count = lists.length;
@@ -632,7 +632,7 @@ for (const reason of ["card retirement", "host switch", "vault switch", "capabil
   });
 }
 
-test("aux SDK: a late commit retires a suspended Viewer without interrupting Settings", async t => {
+test("aux App: a late commit retires a suspended Viewer without interrupting Settings", async t => {
   const { n, commands, updates, lists } = await mount(t);
   await toggleQueue(n);
   await find(n.capture, "queue-open").onclick();
@@ -659,7 +659,7 @@ test("aux SDK: a late commit retires a suspended Viewer without interrupting Set
   assert.equal(lists.at(-1).snapshotId, undefined);
 });
 
-test("real SDK: older servers or nonnumeric capabilities retire every open governance editor", async t => {
+test("App client: older servers or nonnumeric capabilities retire every open governance editor", async t => {
   const { n, change, state, commands } = await mount(t, false);
   await openCard(n);
   assert.ok(find(n.images, "btn icon-only alias-rename"));

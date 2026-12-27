@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.5.9 — User Guide, CLI & Recovery
+# agy-iris v0.6.0 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -150,7 +150,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.5.9 reads v0.4.6 through v0.5.8 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.6.0 reads v0.4.6 through v0.5.9 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -293,8 +293,8 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 - The App targets 8 cached vault catalogs (32 MiB estimated total) and 4,096 navigation nodes per vault. It keeps up to 32 browsing snapshots (24 MiB estimated total) for 5 minutes of inactivity. A snapshot too large to retain still returns the current page. On `SNAPSHOT_EXPIRED`, refresh or narrow the search.
 - Stdio MCP (`src/mcp-entry.mjs`) exposes 6 model tools; a negotiated MCP Apps (`2025-11-25`) session adds 15 App-only tools (21 total, including `iris_app_manage`) and `ui://iris/app.html`. The App calls `iris_app_prewarm` only if `iris_app_open` advertises `_meta["agy-iris/prewarm"]: 1`, and requests terminal per-item status only if `_meta["agy-iris/prewarm-result"]: 1` is also advertised. Older v0.3.0/v0.3.1 servers degrade cleanly.
 - `npm run build:app` compiles `app/` into a self-contained `assets/app.html` with one inline script and one inline stylesheet. No remote assets, CDN, CSS `@import`, source maps, `localStorage` or `IndexedDB`. Override locally only when debugging via `IRIS_APP_HTML`.
-- Build-time pruning removes SDK schema descriptions, the unused MCP `2026-07-28` schema builder and Zod’s JSON Schema export code. Runtime validation stays in place. The build checks the expected dependency shapes and never edits `node_modules`.
-- Both `npm run build:app` and `npm run build:app -- --check` report byte attribution for application, shared and vendor code, CSS, bundler overhead, HTML and inline transformations, plus the five largest JS and three largest CSS inputs. `npm test` requires **≤ 436 KiB** and `Other vendor: 0 B`. CI’s zero-write check requires a byte-exact match and **< 480 KiB**. Local builds warn at 480 KiB (491,520 bytes) and fail above 512 KiB (524,288 bytes).
+- The browser uses `app/mcp-client.mjs`, a dependency-free JSON-RPC 2.0 client. It requests MCP Apps protocol `2026-01-26` from the host. Fast tests compare its messages with the pinned official SDK. The SDK and Zod are development dependencies only: the browser build rejects bare imports and `node_modules/` inputs even if they contribute no bytes.
+- Both `npm run build:app` and `npm run build:app -- --check` report byte totals by component and the five largest JS and three largest CSS inputs. `npm test` requires **≤ 270 KiB (276,480 bytes)**, `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. CI’s zero-write check requires a byte-exact match and **< 480 KiB**. Local builds warn at 480 KiB (491,520 bytes) and fail above 512 KiB (524,288 bytes).
 - Vault v1 layout: `blobs/` (immutable originals), `notes/` (authoritative JSON), `index.json` (rebuildable projection), `thumbs/` (default 500 items / 128 MiB via `AGY_IRIS_MAX_THUMBS`, `AGY_IRIS_MAX_THUMB_BYTES`), and `crops/` (default 120 items via `AGY_IRIS_MAX_CROPS` and **256 MiB** via `AGY_IRIS_MAX_CROP_BYTES`). Separate files hold conversation aliases (`conversation-aliases.json`), sent history (`conversation-history.json`) and cache/deletion counters (`.iris-generations.json`).
 
 **Cache budgets.** Set `AGY_IRIS_MAX_CROP_BYTES` to a positive integer in bytes (default `268435456`) in the server environment and restart. Settings and Health & Log show the file and byte limits and their sources, not editable preferences. Foreground rendering releases the vault lock during image processing. Each managed overview, page, crop or sheet uses one slot; its PNG and checksum both count toward the byte budget. Eviction starts with the oldest eligible files and protects recent results for five seconds. The current foreground batch alone can exceed a very small byte budget after all eligible evictions. A thumbnail hit skips the writer lock and directory scan; the next cold write enforces changed thumbnail limits.
@@ -307,7 +307,7 @@ After `npm ci`, choose a command from the repository root:
 | --- | --- |
 | `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
 | `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
-| `npm run test:upgrade` | Four parallel suites: 28 installer versions and 17 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (81 cases). |
+| `npm run test:upgrade` | Four parallel suites: 29 installer versions and 18 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (85 cases). |
 | `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
 
 Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
@@ -344,7 +344,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.8`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

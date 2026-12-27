@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { deployRuntime } from "../scripts/deployment.mjs";
 import { historicalInstaller } from "./fixtures/historical-deployment.mjs";
 import { RELEASE_VERSION, makeCurrentOpenReply, makeLegacyOpenReply, makeConsumptionReply } from "./fixtures/app-protocol-fixtures.mjs";
@@ -65,7 +65,7 @@ test("the shipped rename pencil is hover-only on grid folders and reachable by k
   }
 });
 
-// Test the shipped bytes (including the real bundled SDK) with a tiny iframe
+// Test the shipped bytes (including the bundled App client) with a tiny iframe
 // host. No browser storage, network APIs, npm runtime imports or eval.
 test("self-contained app opens Folders at the current conversation in aux and the library root in global", async () => {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
@@ -118,7 +118,9 @@ test("self-contained app opens Folders at the current conversation in aux and th
               : { nodeId: "p", kind: "project", group: "projects", name: "<unsafe>", count: 1, covers: [cover] }],
           } },
         };
-        queueMicrotask(() => listener({ source: parent, data: { jsonrpc: "2.0", id, result } }));
+        // postMessage creates records in the receiver's realm, not the host's.
+        const data = parseFrame(JSON.stringify({ jsonrpc: "2.0", id, result }));
+        queueMicrotask(() => listener({ source: parent, data }));
       },
     };
     const element = () => ({
@@ -137,11 +139,13 @@ test("self-contained app opens Folders at the current conversation in aux and th
     local.setAttribute = (key, value) => { local[key] = value; };
     document.body.append(local);
     class Observer { observe() {} disconnect() {} }
-    runInNewContext(scripts[0][1], {
+    const context = createContext({
       window: { parent, addEventListener(name, fn) { if (name === "message") listener = fn; }, removeEventListener() {} },
       document, IntersectionObserver: Observer, ResizeObserver: Observer, requestAnimationFrame() {},
       URL, AbortController, AbortSignal, TextEncoder, TextDecoder, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
-    }, { contextCodeGeneration: { strings: false, wasm: false } });
+    }, { codeGeneration: { strings: false, wasm: false } });
+    const parseFrame = runInContext("JSON.parse", context);
+    runInContext(scripts[0][1], context);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls.map(m => m.method), ["ui/initialize", "ui/notifications/initialized",
       "tools/call", ...(settings ? ["tools/call"] : []), ...(aux ? ["tools/call"] : []), "tools/call"]);

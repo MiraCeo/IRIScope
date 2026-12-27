@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App } from "../app/mcp-client.mjs";
 import { createDeleteCoordinator } from "../app/delete.mjs";
 import { setLocale } from "../app/i18n.mjs";
 import { dom, find, image, mountApp, selectCard } from "./app-fixture.mjs";

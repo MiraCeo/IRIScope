@@ -162,14 +162,14 @@ test("only an unset matrix defaults to core; invalid settings fail closed", () =
   }
 });
 
-test("independent release oracle covers exactly 28 manifest releases, 17 writers and all 81 axis/version pairs", () => {
+test("independent release oracle covers exactly 29 manifest releases, 18 writers and all 85 axis/version pairs", () => {
   const patches = (minor, first, last) => Array.from({ length: last - first + 1 }, (_, i) => "0." + minor + "." + (first + i));
-  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 8)];
-  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8), ...patches(5, 0, 8)];
-  const coreWriters = ["0.3.2", "0.4.2", "0.5.6", "0.5.7", "0.5.8"];
-  const coreInstallers = ["0.1.3", "0.2.0", "0.3.2", "0.4.0", "0.5.6", "0.5.7", "0.5.8"];
-  assert.equal(installers.length, 28);
-  assert.equal(writers.length, 17);
+  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 9)];
+  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8), ...patches(5, 0, 9)];
+  const coreWriters = ["0.3.2", "0.4.2", "0.5.7", "0.5.8", "0.5.9"];
+  const coreInstallers = ["0.1.3", "0.2.0", "0.3.2", "0.4.0", "0.5.7", "0.5.8", "0.5.9"];
+  assert.equal(installers.length, 29);
+  assert.equal(writers.length, 18);
   const expected = [
     ...["0.1.2", ...installers].map(version => ["deployment", version]),
     ...["governance", "recovery", "rollback"].flatMap(axis => writers.map(version => [axis, version])),
@@ -177,7 +177,7 @@ test("independent release oracle covers exactly 28 manifest releases, 17 writers
   ];
   const actual = Object.entries(historicalMatrix).flatMap(([axis, cases]) =>
     cases.map(({ version }) => [axis, version]));
-  assert.equal(actual.length, 81);
+  assert.equal(actual.length, 85);
   assert.deepEqual(actual.sort(), expected.sort());
   assert.deepEqual(versions(allUpgradeCases), writers);
   assert.deepEqual(versions(allDeploymentUpgradeCases), installers);
@@ -187,7 +187,8 @@ test("independent release oracle covers exactly 28 manifest releases, 17 writers
   assert.deepEqual(versions(upgradeCases), full ? writers : coreWriters);
   assert.deepEqual(versions(deploymentUpgradeCases), full ? installers : coreInstallers);
   const revs = new Map(allDeploymentUpgradeCases.map(({ version, rev }) => [version, rev]));
-  assert.equal(new Set(revs.values()).size, 28);
+  assert.equal(new Set(revs.values()).size, 29);
+  assert.equal(revs.get("0.5.9"), "29b53d04d8a31f6dd74d81ac894d285c268eee89");
   assert.equal(revs.get("0.5.8"), "78c44c5ae8590d06b50ac8c592e5e3a1d56c2aba");
   assert.equal(revs.get("0.5.7"), "37c318d8cf1e268e096def65a8bd2085d43c2c67");
   for (const { version, rev, load } of allUpgradeCases) {

@@ -370,7 +370,7 @@ async function check(width, height, aux, locale) {
 }
 
 // Full toolbar path: only the outer host is synthetic. The iframe runs the
-// release HTML, including selection, the queue, the coordinator and the SDK.
+// release HTML, including selection, the queue, the coordinator and the client.
 async function checkShippedBatch(batch, confirmations, survivor, result) {
   const tag = "batch-shipped-" + batch;
   const context = await offlineContext(1080, 900, "en-US");
@@ -452,12 +452,10 @@ async function checkShippedBatch(batch, confirmations, survivor, result) {
 // Retain the isolated, in-memory coordinator check for duplicate targets
 // and an explicitly held receipt in a real narrow-screen dialog.
 async function checkBatch() {
-  const sdk = "@modelcontextprotocol/ext-apps";
   const { outputFiles } = await build({
-    alias: { [sdk]: fileURLToPath(import.meta.resolve(sdk)) },
     stdin: { resolveDir: fileURLToPath(new URL("../../", import.meta.url)), contents: `
       import "./app/style.css";
-      import { App } from "@modelcontextprotocol/ext-apps";
+      import { App } from "./app/mcp-client.mjs";
       import { createCaller } from "./app/bridge.mjs";
       import { createDeleteCoordinator } from "./app/delete.mjs";
       window.fixture = { App, createCaller, createDeleteCoordinator };` },

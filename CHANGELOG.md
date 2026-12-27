@@ -2,6 +2,14 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-27
+
+### Changed
+
+- The single-file App now uses a dependency-free MCP Apps client. The browser build excludes the SDK, Zod and all other vendor code instead of rewriting dependencies. The release size limit drops from 436 KiB to **270 KiB**.
+- Fast tests compare JSON-RPC messages with the pinned official SDK and cover reconnection, progress, cancellation and asynchronous result validation.
+- The 85 historical upgrade cases now include v0.5.9. The UI, Vault v1, settings, runtime dependencies and all 6 model and 15 App tools are unchanged.
+
 ## [0.5.9] - 2026-12-27
 
 ### Fixed
@@ -405,6 +413,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.0]: https://github.com/MiraCeo/agy-iris/compare/v0.5.9...v0.6.0
 [0.5.9]: https://github.com/MiraCeo/agy-iris/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/MiraCeo/agy-iris/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/MiraCeo/agy-iris/compare/v0.5.6...v0.5.7

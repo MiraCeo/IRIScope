@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import * as source from "../app/i18n.mjs";
-import { appPlugin, bundleBudget, checkCSS, compactHTML, compileMessages, jsGroup, pruneBuildSchemas2026,
-  stripDescribeCalls, stubJSONSchemaProcessors, stubToJSONSchema, verifyExtAppsProtocol } from "../scripts/build-app.mjs";
+import { appPlugin, attribution, bundleBudget, checkCSS, compactHTML, compileMessages, inlineApp,
+  jsGroup } from "../scripts/build-app.mjs";
 import { runNode } from "./run-node.mjs";
 import { RELEASE_VERSION } from "./fixtures/app-protocol-fixtures.mjs";
 
@@ -17,13 +17,17 @@ const assets = new URL("../assets/", import.meta.url);
 const file = new URL("app.html", assets);
 const shipped = fs.readFileSync(file);
 
-test("the released App stays within the 436 KiB regression budget", () => {
-  assert.equal(RELEASE_VERSION, "0.5.9");
+test("the release regression budget is 270 KiB inclusive, independent of the build ceiling", () => {
+  const fitsRelease = bytes => bytes <= 270 * 1024;
+  assert.equal(RELEASE_VERSION, "0.6.0");
   assert.ok(shipped.includes(RELEASE_VERSION));
-  assert.ok(shipped.length <= 436 * 1024, `App: ${shipped.length} B`);
+  assert.ok(fitsRelease(shipped.length), `App: ${shipped.length} B`);
+  assert.equal(fitsRelease(276480), true);
+  assert.equal(fitsRelease(276481), false);
+  assert.equal(bundleBudget(276481, true), "pass");
 });
 
-test("T-P2-09: attribution groups repository, SDK and Zod inputs by path boundary", () => {
+test("attribution groups repository, SDK and Zod inputs by path boundary", () => {
   for (const [path, group] of [
     ["app/i18n.mjs", "App JS"], ["src/shared.mjs", "Shared JS"],
     ["node_modules/@modelcontextprotocol/ext-apps/dist/src/app.js", "MCP Apps SDK"],
@@ -94,7 +98,7 @@ test("only static message keys and error fallbacks compile, not titles or substi
   assert.equal(html.split("原件校验通过 · 有诊断提醒").length, 2, "stored once, not repeated at the call site");
   assert.equal(html.split("请按 Ctrl+C 复制模型提示文本").length, 2, "indirect keys are stored only in the catalog");
   assert.doesNotMatch(html, /console\.(debug|log|warn)\(/);
-  assert.match(html, /console\.error\("Failed to parse message"/);
+  assert.match(html, /console\?\.error\?\.\("Failed to parse message"/);
   assert.match(html, /DELETE_TOKEN_EXPIRED:\d+/);
 });
 
@@ -112,75 +116,53 @@ test("message compilation distinguishes control-header regexes, division and nes
   const calls = 'f() / msg("设置") / 2; obj.if() / t("设置"); errorLabel(err?.cause.code, "设置", x); key("设置")';
   const expected = `f() / msg(${index}) / 2; obj.if() / t(${index}); errorLabel(err?.cause.code, ${index}, x); ${index}`;
   assert.equal(compileMessages(raw + "\n" + calls), raw + "\n" + expected);
+  assert.throws(() => compileMessages('msg("unfinished'), /Unterminated string literal/);
+  assert.throws(() => compileMessages("return /unfinished"), /Unexpected regex literal/);
+  assert.throws(() => compileMessages("`${unfinished"), /Unbalanced braces/);
 });
 
-test("ext-apps descriptions must be pure literals and match the pinned count and protocol", () => {
-  const untouched = '/* x.describe("ignored") */ const text = ".describe(bad)"; // .describe(1)\n';
-  const source = String.raw`a.describe("a ) \"(\\").b.describe('it\'s (ok)').c` +
-    '.describe(`a\nmulti-line ) \\` literal`).optional()';
-  assert.equal(stripDescribeCalls(untouched + source, 3), untouched + "a.b.c.optional()");
-  for (const arg of ["", "compute()", '"a" + "b"', '"a", 1', '`hello ${fn({})}`', '"unterminated']) {
-    assert.throws(() => stripDescribeCalls("a.describe(" + arg + ")", 1), /literal/);
-  }
-  assert.throws(() => stripDescribeCalls(source), /117/);
-  const sdk = 'var X="2026-01-26";export{X as LATEST_PROTOCOL_VERSION}';
-  assert.equal(verifyExtAppsProtocol(sdk), true);
-  assert.throws(() => verifyExtAppsProtocol(sdk.replace("01-26", "07-28")), /LATEST_PROTOCOL_VERSION/);
-  assert.throws(() => verifyExtAppsProtocol(sdk.replace("X as", "Y as")), /LATEST_PROTOCOL_VERSION/);
-  assert.throws(() => verifyExtAppsProtocol("// " + sdk), /LATEST_PROTOCOL_VERSION/);
-});
-
-test("ext-apps protocol requires one locally declared, pinned and unreassigned export", () => {
-  const binding = 'P="2026-01-26"';
-  const expose = 'export { /* X as LATEST_PROTOCOL_VERSION */ P as LATEST_PROTOCOL_VERSION, }';
-  const sdk = 'var ' + binding + ', WQ="ui/open-link";';
-  const reject = code => assert.throws(() => verifyExtAppsProtocol(code), /LATEST_PROTOCOL_VERSION/, code);
-  for (const keyword of ["var", "let", "const"]) {
-    assert.equal(verifyExtAppsProtocol(`${keyword} X=f(1,2), /* pin */ ${binding}, Y=[1,2];${expose}`), true);
-  }
-  assert.equal(verifyExtAppsProtocol('const LATEST_PROTOCOL_VERSION="2026-01-26";export{LATEST_PROTOCOL_VERSION}'), true);
-  assert.equal(verifyExtAppsProtocol(sdk + 'function f(){let P="x"; P++;} obj.P = 1; ++obj.P;' +
-    'P == y; P === y; P != y; P !== y; P <= y; P >= y; const f2 = P => P;' + expose), true);
-  reject('var X="2026-01-26", P="changed";' + expose);
-  reject(sdk + expose + ' /* indirect */ from "./other.js"');
-  reject(sdk + expose + ";" + expose);
-  reject(sdk + "export {P as LATEST_PROTOCOL_VERSION, WQ as LATEST_PROTOCOL_VERSION}");
-  reject("function f(){" + sdk + "}" + expose);
-  reject(sdk + sdk + expose);
-  reject('const ' + binding + ' + "suffix";' + expose);
-  for (const write of ["P = other", "P += 1", "P /= 2", "P >>>= 2", "P **= 2", "P ??= x",
-    "P &&= x", "P ||= x", "P++", "++P", "P--", "--P", "(P) = x", "++(P)"]) reject(sdk + write + ";" + expose);
-});
-
-test("only a unique, balanced 2026 schema builder can be pruned", () => {
-  const prefix = 'const text = "function buildSchemas2026() {}"; function buildSchemas2025(){return 1}\n';
-  const body = 'function buildSchemas2026() { /* } */ if (ok && /}/.test(x) || /"/.test(x)) { return { s: "}", r: /}/ }; } return `${{x: "}"}.x}`; }';
-  assert.equal(pruneBuildSchemas2026(prefix + body + "after()"),
-    prefix + 'function buildSchemas2026(){throw new Error("MCP 2026-07-28 disabled")}after()');
-  for (const bad of [prefix, body + body, body.slice(0, -1)]) {
-    assert.throws(() => pruneBuildSchemas2026(bad), /buildSchemas2026|Unbalanced/);
+test("browser graph rejects bare and relative vendor imports before resolution", async () => {
+  const resolveDir = fileURLToPath(new URL("../app/", import.meta.url));
+  for (const specifier of ["@modelcontextprotocol/ext-apps", "zod", "../node_modules/zod/index.js",
+    "../node_modules", "..\\node_modules\\zod\\index.js"]) {
+    await assert.rejects(build({
+      stdin: { resolveDir, contents: "import " + JSON.stringify(specifier) },
+      plugins: [appPlugin()], bundle: true, write: false, logLevel: "silent",
+    }), /Browser App forbids vendor\/external imports/);
   }
 });
 
-test("Zod stubs reject missing, extra or renamed exports before tree shaking", () => {
-  const read = name => fs.readFileSync(new URL("../node_modules/zod/v4/core/" + name + ".js", import.meta.url), "utf8");
-  const toJSON = read("to-json-schema"), processors = read("json-schema-processors");
-  for (const [stub, input] of [[stubToJSONSchema, toJSON], [stubJSONSchemaProcessors, processors]]) {
-    assert.throws(() => stub(""), /Missing Zod exports/);
-    assert.throws(() => stub(input + "\nexport const added = 1;"), /Unexpected Zod export/);
+test("both resolved-path and attribution guards reject a fully tree-shaken vendor input", async () => {
+  // A resolver can redirect an innocuous relative path. Simulate it entirely
+  // in memory, without writing a fixture into the dependency tree.
+  const vendor = "node_modules/unused.mjs";
+  const redirect = {
+    name: "redirect",
+    setup({ onResolve, onLoad }) {
+      onResolve({ filter: /^\.\/unused\.mjs$/ }, () => ({ path: path.resolve(vendor) }));
+      onLoad({ filter: /unused\.mjs$/ }, () => ({ contents: "export const unused = 42" }));
+    },
+  };
+  const options = {
+    stdin: { sourcefile: "app/fixture.mjs", contents: 'import { unused } from "./unused.mjs"; export const kept = 1' },
+    plugins: [redirect], bundle: true, format: "esm", metafile: true, write: false, logLevel: "silent",
+  };
+  const { metafile } = await build(options);
+  assert.ok(Object.hasOwn(metafile.inputs, vendor));
+  for (const output of Object.values(metafile.outputs)) {
+    assert.equal(output.inputs[vendor]?.bytesInOutput ?? 0, 0);
   }
-  assert.throws(() => stubToJSONSchema(toJSON.replace("as process }", "as other }")), /Zod export/);
-  assert.throws(() => stubToJSONSchema(toJSON.trimEnd().slice(0, -1) + ", extra = 1;"), /Unexpected Zod export/);
-  assert.throws(() => stubJSONSchemaProcessors(processors.replace("stringProcessor", "otherProcessor")), /Zod export/);
-  assert.throws(() => stubJSONSchemaProcessors(processors.replace("aggregateChecks(schema)", "aggregateChecks()")), /aggregateChecks/);
-  const stub = stubJSONSchemaProcessors(processors);
-  assert.match(stub, /export const allProcessors = \{\}/);
-  assert.equal(stub.match(/export const \w+Processor = disabled;/g).length, 39);
+  assert.throws(() => attribution(metafile, 0, 0), /repository-relative App inputs.*node_modules/);
+  await assert.rejects(build({ ...options, plugins: [appPlugin(), redirect] }), /Browser App forbids node_modules input/);
 });
 
-test("a skipped vendor filter fails even if esbuild itself has no errors", async () => {
-  await assert.rejects(build({ stdin: { contents: "export const ok = true" }, plugins: [appPlugin()],
-    bundle: true, write: false, logLevel: "silent" }), /Unexpected App vendor transform counts/);
+test("inline escaping preserves only the exact SVG namespace, not URLs sharing its prefix", () => {
+  const template = "/* IRIS_APP */";
+  const svg = "http://www.w3.org/2000/svg";
+  const { html, inlineDelta } = inlineApp(template, "", JSON.stringify(svg));
+  assert.equal(inlineDelta, 4);
+  assert.equal(JSON.parse(html), svg);
+  assert.throws(() => inlineApp(template, "", JSON.stringify(svg + "/icons.svg")), /inline-only App/);
 });
 
 async function bundleFixture() {
@@ -189,8 +171,7 @@ async function bundleFixture() {
     stdin: { resolveDir: fileURLToPath(new URL("../", import.meta.url)),
       contents: `export * from "./app/i18n.mjs";
         export { auditStatus } from "./app/health.mjs";
-        export { App } from "@modelcontextprotocol/ext-apps";
-        export { string, number, bigint, object, boolean } from "zod";` },
+        export { App } from "./app/mcp-client.mjs";` },
     plugins: [appPlugin()], bundle: true, minify: true, write: false, format: "esm", target: "es2022",
     legalComments: "none", drop: ["debugger"], pure: ["console.debug", "console.log", "console.warn"],
   });
@@ -246,24 +227,8 @@ test("source and minified App share every bilingual key, error, placeholder and 
   }
 });
 
-test("pruned Zod retains Standard Schema validation and string, number and bigint checks", async () => {
-  const z = await bundled();
-  const text = z.string().email().min(4).max(31);
-  const number = z.number().int().min(-2).max(33);
-  const bigint = z.bigint().min(-3n).max(13n);
-  assert.deepEqual([text.format, text.minLength, text.maxLength], ["email", 4, 31]);
-  assert.deepEqual([number.isInt, number.minValue, number.maxValue], [true, -2, 33]);
-  assert.deepEqual([bigint.minValue, bigint.maxValue], [-3n, 13n]);
-  const standard = number["~standard"];
-  assert.deepEqual(await standard.validate(2), { value: 2 });
-  assert.ok((await standard.validate(2.5)).issues.length);
-  assert.throws(() => number.toJSONSchema(), /zod json-schema disabled/);
-  assert.throws(() => standard.jsonSchema.input(), /zod json-schema disabled/);
-  assert.throws(() => standard.jsonSchema.output(), /zod json-schema disabled/);
-});
-
-test("pruned App negotiates, receives host notifications and validates tool and extension results", { timeout: 10000 }, async t => {
-  const { App, object, boolean } = await bundled();
+test("minified App negotiates, receives host notifications and validates tool and extension results", { timeout: 10000 }, async t => {
+  const { App } = await bundled();
   const createApp = () => new App({ name: "IRIS Vault", version: "test" }, {}, { autoResize: false, webMcpBridge: false });
   const app = createApp();
   const context = { theme: "light", locale: "zh-CN" }, capabilities = { updateModelContext: { text: {} } };
@@ -308,7 +273,11 @@ test("pruned App negotiates, receives host notifications and validates tool and 
   assert.equal(sent.at(-1).method, "ui/update-model-context");
   assert.deepEqual(sent.at(-1).params.content, content);
   const request = { method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView" } };
-  const acknowledgement = object({ isError: boolean() });
+  const acknowledgement = {
+    "~standard": {
+      validate: value => typeof value.isError === "boolean" ? { value } : { issues: [{ message: "Expected isError" }] },
+    },
+  };
   assert.deepEqual(await app.request(request, acknowledgement), { isError: false });
   responses[request.method] = { isError: "no" };
   await assert.rejects(app.request(request, acknowledgement), /invalid result/i);
@@ -355,8 +324,9 @@ test("--check twice is read-only and reports deterministic, fully attributed App
     "Bundler overhead", "HTML shell", "Inline transformation delta"]) {
     const [, name, bytes] = lines.shift().match(/^(.+): (-?\d+) B$/);
     assert.equal(name, group);
-    if (group === "Other vendor") assert.equal(Number(bytes), 0, "the bundled App permits no other vendor code");
-    if (group !== "Inline transformation delta") assert.ok(Number(bytes) >= 0);
+    if (["MCP Apps SDK", "Zod", "Other vendor"].includes(group)) assert.equal(Number(bytes), 0, group);
+    if (group === "Inline transformation delta") assert.equal(Number(bytes), 4);
+    else assert.ok(Number(bytes) >= 0);
     sum += Number(bytes);
   }
   assert.equal(sum, shipped.length);
@@ -366,7 +336,7 @@ test("--check twice is read-only and reports deterministic, fully attributed App
     for (let i = 0; i < n; i++) {
       const [, size, input] = lines.shift().match(/^  (\d+) B  (.+)$/);
       const bytes = Number(size);
-      assert.match(input, /^(?:app|src|node_modules)\//);
+      assert.match(input, /^(?:app|src)\//);
       assert.doesNotMatch(input, /\\|\.\.\//);
       assert.match(input, type === "JS" ? /\.[cm]?js$/ : /\.css$/);
       if (previous) assert.ok(previous.bytes > bytes || (previous.bytes === bytes && previous.input < input));

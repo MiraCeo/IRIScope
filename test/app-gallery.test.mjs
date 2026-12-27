@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App } from "../app/mcp-client.mjs";
 import { createCaller, openFileView, applyTheme, readImage } from "../app/bridge.mjs";
 import { albumGroup, createGallery, createThumbnails, imageCard, previewTier, UrlCache } from "../app/gallery.mjs";
 import { createAliasEditor } from "../app/governance.mjs";
@@ -13,7 +13,7 @@ import { dom, openCard, selectCard, toggleQueue } from "./app-fixture.mjs";
 
 const { PillSet } = pillSettings;
 
-test("fileView: the installed SDK accepts the lightweight extension schema, validates replies and handles -32601", async t => {
+test("fileView: the App client accepts the lightweight extension schema, validates replies and handles -32601", async t => {
   const app = new App({ name: "IRIS test", version: "1" }, {}, { autoResize: false, webMcpBridge: false });
   const requests = [];
   const replies = [{ result: {} }, { result: { isError: true } }, { result: { isError: "invalid" } },
@@ -1037,7 +1037,7 @@ test("P2-10: old PNG probe switches a visible thumbnail to a bounded native read
   }
 });
 
-test("P2-11: the installed SDK sends cancellation for all four offscreen requests before unrelated calls need their slots", async t => {
+test("the App client cancels all four offscreen requests before unrelated calls need their slots", async t => {
   const app = new App({ name: "iris", version: "1" }, {}, { autoResize: false, webMcpBridge: false });
   const images = [], cancelled = [];
   const ok = data => ({ content: [], structuredContent: { ok: true, data } });

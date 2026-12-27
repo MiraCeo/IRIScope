@@ -3,7 +3,7 @@ import { createSettings, versionNotice } from "./settings.mjs";
 import { dismissPreview, suppressPreview } from "./hover-preview.mjs";
 import { createPointer } from "./pointer.mjs";
 import { createEdits } from "./edits.mjs";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App } from "./mcp-client.mjs";
 import { applyTheme, canRename, createCaller, isCommit, openFileView, readImage } from "./bridge.mjs";
 import { createCapture } from "./capture.mjs";
 import { createDeleteCoordinator } from "./delete.mjs";
