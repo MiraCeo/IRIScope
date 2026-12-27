@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import { IrisVault } from "../src/vault.mjs";
+import { fixture, ref } from "./index-fixture.mjs";
+import { deep, rows, noTimeout, note } from "./fixtures/index-query-fixtures.mjs";
+
+test("128-note cutoff returns a resumable empty page; time and limit also stop before the next read", t => {
+  const ctx = fixture(t, rows(129), noTimeout);
+  for (let n = 1; n <= 129; n++) note(ctx, n, [n === 129 ? "needle" : "miss"]);
+  const read = t.mock.method(IrisVault.prototype, "loadNoteDoc");
+  const first = ctx.query(deep);
+  assert.ok(first.nextCursor);
+  assert.deepEqual(first, { items: [], scanned: 128, nextCursor: first.nextCursor });
+  assert.equal(read.mock.callCount(), 128);
+  const last = ctx.query({ cursor: first.nextCursor });
+  assert.equal(last.matched, 1);
+  assert.equal(last.scanned, 129);
+  assert.equal(last.items[0].ref, ref(129));
+  assert.equal(last.nextCursor, null);
+  let clock = 0;
+  ctx.queries.scan.now = () => clock++ * 50;
+  const timed = ctx.query({ conversationId: "absent" });
+  assert.deepEqual(timed, { items: [], scanned: 2, nextCursor: timed.nextCursor });
+  assert.ok(timed.nextCursor);
+  assert.equal(read.mock.callCount(), 131);
+  const one = ctx.query({ conversationId: "c", limit: 1 });
+  assert.equal(one.scanned, 1);
+  assert.equal(one.matched, undefined);
+  assert.equal(one.items.length, 1);
+  assert.equal(read.mock.callCount(), 132);
+});
+
+test("4 MiB budget charges actual reads, defers a valid non-fitting note, and reports oversize/missing/broken notes", t => {
+  const ctx = fixture(t, rows(6), noTimeout);
+  const cap = 4 * 1024 * 1024;
+  const first = note(ctx, 1);
+  const pad = (file, length) => fs.appendFileSync(file, " ".repeat(length - fs.statSync(file).size));
+  pad(first, cap - 10);
+  note(ctx, 2, ["needle"]);
+  const oversized = note(ctx, 3);
+  fs.truncateSync(oversized, cap + 1);
+  fs.writeFileSync(note(ctx, 4), "{");
+  // 5 is missing altogether.
+  note(ctx, 6, ["needle"]);
+  const initial = ctx.query(deep);
+  assert.ok(initial.nextCursor);
+  assert.deepEqual(initial, { scanned: 1, items: [], nextCursor: initial.nextCursor });
+  const last = ctx.query({ cursor: initial.nextCursor });
+  assert.deepEqual(last.items.map(item => item.ref), [ref(2), ref(6)]);
+  assert.equal(last.skipped, 3);
+  assert.equal(last.scanned, 6);
+  assert.equal(last.matched, 2);
+  assert.equal(last.nextCursor, null);
+  pad(first, cap);
+  const read = t.mock.method(IrisVault.prototype, "loadNoteDoc");
+  const exact = ctx.query({ conversationId: "C" });
+  assert.equal(exact.scanned, 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.ok(exact.nextCursor);
+});

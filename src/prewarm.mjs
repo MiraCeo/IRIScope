@@ -464,12 +464,22 @@ function startArtifacts(intent, vault, {
   const wanted = key => flight.computeJoined.has(key) ||
     [...flight.subscribers].some(s => s.expectedKeys.has(key) && performance.now() < s.deadline);
   const live = () => !controller.signal.aborted && current(intent);
+  // Stop accepting joins immediately, even if finally must wait for an unlock.
+  function releaseRemaining(fromIndex) {
+    for (let i = fromIndex; i < job.artifacts.length; i++) {
+      const key = artifactKey(job.artifacts[i]);
+      if (flights.get(key) === flight) flights.delete(key);
+    }
+  }
   subscribe(intent, flight);
   for (const key of flight.keys) flights.set(key, flight);
   const scheduled = enqueuePrewarm(job, controller.signal, {
     beforeStart() {
       if (!live() || !vault.canPrewarm({ requireSlot: false }) ||
-          !allSourcesMatch() || !unchanged()) return false;
+          !allSourcesMatch() || !unchanged()) {
+        releaseRemaining(0);
+        return false;
+      }
       job.artifacts = job.artifacts.filter(a => {
         const key = artifactKey(a);
         if (wanted(key)) {
@@ -483,6 +493,7 @@ function startArtifacts(intent, vault, {
       });
       if (job.artifacts.length > 0 && !vault.canPrewarm()) {
         flight.slotFull = true;
+        releaseRemaining(0);
         return false;
       }
       return job.artifacts.length > 0;
@@ -517,7 +528,10 @@ function startArtifacts(intent, vault, {
       }
     },
     nextIndex(fromIndex) {
-      if (!live()) return -1;
+      if (!live()) {
+        releaseRemaining(fromIndex);
+        return -1;
+      }
       for (let i = fromIndex; i < job.artifacts.length; i++) {
         const key = artifactKey(job.artifacts[i]);
         if (!wanted(key)) {
@@ -526,6 +540,7 @@ function startArtifacts(intent, vault, {
         }
         if (!flight.computeJoined.size && !vault.canPrewarm()) {
           flight.slotFull = true;
+          releaseRemaining(fromIndex);
           return -1;
         }
         return i;

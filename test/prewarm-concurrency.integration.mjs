@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,6 +15,7 @@ import { consumption, conversationField } from "../src/consumption.mjs";
 import { createMcpHandler, executeTool, startStdioServer } from "../src/mcp-server.mjs";
 import { PrewarmSession, getPrewarmDiagnostics, hasForegroundForSha, resetPrewarmDiagnostics } from "../src/prewarm.mjs";
 import { IrisVault } from "../src/vault.mjs";
+import { injectUnlockFailure } from "./fixtures/prewarm-fixtures.mjs";
 
 const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: {
   protocolVersion: "2025-11-25", clientInfo: { name: "test", version: "1" },
@@ -61,7 +62,13 @@ function gate(t, type = "prewarm") {
 }
 
 function fixture(t, maxCrops = 120, bytes = smallPng) {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-join-")));
+  let handler;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-join-"));
+  t.after(() => {
+    try { handler?.closePrewarm(); }
+    finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+  const home = fs.realpathSync.native(tmp);
   const a = path.join(home, "A"), b = path.join(home, "B"), file = path.join(home, "in.png");
   const configPath = path.join(home, "prefs", "config.json");
   const options = { home, configPath, legacyDir: path.join(home, "legacy"), env: {} };
@@ -77,11 +84,8 @@ function fixture(t, maxCrops = 120, bytes = smallPng) {
   fs.mkdirSync(path.dirname(configPath));
   fs.writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, vaultDir: a, revision: 1, locale: "auto", hoverDwellMs: 400 }));
   const prewarm = new PrewarmSession(), paneId = randomUUID();
-  const { handlePayload: run, closePrewarm } = createMcpHandler({ configOptions: options, prewarm });
-  t.after(() => {
-    closePrewarm();
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-  });
+  handler = createMcpHandler({ configOptions: options, prewarm });
+  const { handlePayload: run } = handler;
   run(init); run(ready);
   const item = (region = null) => ({ sha256, region });
   const app = async (name, args) => {
@@ -279,6 +283,59 @@ test("revoking a tiled ROI retains only the independently subscribed second slic
   assert.equal(posts.filter(p => p.artifacts).length, 1);
   assert.deepEqual(f.files(), [f.sha256 + "_c_v4_990_0_1050x980.png"]);
 });
+
+for (const stage of ["beforeStart", "nextIndex"]) {
+  for (const reason of ["disabled", "capacity"]) {
+    test(stage + " abort (" + reason + ") frees the remaining tile before unlock and preserves its new owner",
+      { timeout: 10_000 }, async t => {
+        const f = fixture(t, 120, twoTilePng), { entered } = gate(t);
+        // The remaining tile is either a queued flight or the next tile of the running one.
+        const first = f.watch([f.item(stage === "beforeStart" ? firstTile : twoTiles)]);
+        const held = await entered;
+        Worker.prototype.postMessage.mock.restore();
+        const old = stage === "beforeStart" ? f.watch([f.item(secondTile)], 1, randomUUID()) : first;
+        await tick();
+        const published = barrier(), unlock = barrier();
+        const { publishCold, canPrewarm } = IrisVault.prototype;
+        let full = false, settled = false;
+        old.then(() => { settled = true; });
+        t.mock.method(IrisVault.prototype, "canPrewarm", function(options) {
+          if (full && options?.requireSlot !== false) return false;
+          return canPrewarm.call(this, options);
+        });
+        t.mock.method(IrisVault.prototype, "publishCold", function(...args) {
+          const result = publishCold.apply(this, args);
+          // Stop dispatch after the first publish but keep the old flight's finally pending.
+          if (reason === "disabled") process.env.AGY_IRIS_PREWARM = "0";
+          else full = true;
+          published.release(result.published);
+          return { ...result, pendingUnlock: unlock.promise, lockPath: this.lockPath };
+        }, { times: 1 });
+        held.resume();
+        let replacement;
+        try {
+          assert.equal(await published.promise, true);
+          process.env.AGY_IRIS_PREWARM = "1";
+          full = false;
+          const next = gate(t);
+          await f.replace([f.item(secondTile)], 1, randomUUID());
+          await tick();
+          assert.equal(settled, false);
+          assert.equal(next.posts.length, 1, "new pane must not subscribe to the aborted flight");
+          replacement = await next.entered;
+        } finally {
+          unlock.release({ released: true });
+        }
+        assert.deepEqual((await old).states, ["cold"]);
+        await first;
+        const model = f.run(rpc("crop", { ref: f.sha256, boxes: [secondTile] }));
+        replacement.resume();
+        assert.ok(model instanceof Promise, "old finally must not remove the replacement's key");
+        assert.equal(JSON.parse((await model).result.content[0].text).crops[0].cached, true);
+        await f.idle();
+      });
+  }
+}
 
 test("a delivered first tile does not wait for or promote the unfinished remainder", { timeout: 10_000 }, async t => {
   const f = fixture(t, 120, twoTilePng);
@@ -695,24 +752,14 @@ for (const lockTarget of ["vault", "config"]) {
     resetPrewarmDiagnostics();
     const f = fixture(t);
     delete process.env.AGY_IRIS_VAULT;
-    const matchTarget = lockTarget === "vault"
-      ? p => path.resolve(String(p)) === path.resolve(f.vault.lockPath)
-      : p => path.resolve(String(p)) === path.resolve(f.options.configPath + ".lock");
-    const realRmdir = fs.rmdirSync;
-    let remaining = 7;
-    const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-      if (remaining > 0 && matchTarget(p)) {
-        remaining--;
-        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-      }
-      return realRmdir(p, ...rest);
-    });
+    const target = lockTarget === "vault" ? f.vault.lockPath : f.configPath + ".lock";
+    const injected = injectUnlockFailure(t, target, 7);
     const result = await f.watch([f.item()]);
     assert.deepEqual(result, { accepted: true, revision: 1, states: ["ready"] });
     assert.equal(fs.existsSync(f.vault.lockPath) || fs.existsSync(f.options.configPath + ".lock"), false);
     await f.idle();
-    mock.mock.restore();
-    assert.equal(remaining, 0);
+    injected.restore();
+    assert.equal(injected.remaining, 0);
     assert.equal(fs.existsSync(f.vault.lockPath), false);
     assert.equal(fs.existsSync(f.options.configPath + ".lock"), false);
     assert.deepEqual(getPrewarmDiagnostics(), []);
@@ -812,95 +859,85 @@ for (const failOn of [".sha256", ".png"]) {
   });
 }
 
-test("P2-03: cross-pane ingest_begin immediately preempts running pure-prewarm on the same vault", async t => {
+test("cross-pane ingest_begin immediately preempts running pure-prewarm on the same vault", { timeout: 10_000 }, async t => {
   const f = fixture(t, 120, twoTilePng);
   const { entered, posts } = gate(t);
   const paneB = randomUUID();
-  await f.replace([f.item(twoTiles)]);
+  const peer = createMcpHandler({ configOptions: f.options });
+  t.after(peer.close);
+  peer.handlePayload(init); peer.handlePayload(ready);
+  const items = [f.item(twoTiles)];
+  const waitingA = f.watch(items);
   const held = await entered;
   assert.equal(held.job.artifacts.length, 2);
   const exit = once(held.thread, "exit");
-  const began = await f.app("ingest_begin", { originalName: "new.png", bytes: 128, via: "app-drop", vaultEpoch: 1 });
-  assert.ok(began.uploadId);
+  // ingest_begin has no paneId: send it from B's own initialized MCP
+  // session, with B subscribed to A's flight through that same session.
+  const waitingB = peer.handlePayload(rpc("app_prewarm", {
+    vaultEpoch: 1, paneId: paneB, revision: 1, items, waitForResult: true,
+  }));
+  await tick();
+  const began = await peer.handlePayload(rpc("app_ingest_begin", {
+    originalName: "new.png", bytes: 128, via: "app-drop", vaultEpoch: 1,
+  }));
+  assert.equal(began.result.structuredContent.ok, true);
+  assert.ok(began.result.structuredContent.data.uploadId);
+  assert.deepEqual(await waitingA, { accepted: true });
+  assert.deepEqual((await waitingB).result.structuredContent.data, { accepted: true });
   await exit;
   await f.idle();
   assert.deepEqual(f.files(), []);
   assert.equal(posts.filter(p => p.jobType === "prewarm" && p.next !== undefined).length, 0);
-  void paneB;
 });
 
-test("R2-P1-01: P0 joined model waits for async unlock before entering foreground lock (no 10s Atomics.wait deadlock)", async t => {
+for (const replacement of [false, true]) {
+  test("unlock retries transient lstat and readdir failures " +
+    (replacement ? "without deleting a replacement owner's lock" : "until the original lock is removed"), async t => {
+    resetPrewarmDiagnostics();
+    const f = fixture(t);
+    const lock = f.vault.lockPath;
+    const injected = injectUnlockFailure(t, lock, 7);
+    const lstat = fs.lstatSync, readdir = fs.readdirSync;
+    const owner = "owner-" + randomUUID();
+    let lstatFail = 2, readdirFail = 2;
+    t.mock.method(fs, "lstatSync", (p, ...rest) => {
+      if (injected.remaining === 0 && lstatFail && p === lock) {
+        lstatFail--;
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      }
+      return lstat(p, ...rest);
+    });
+    t.mock.method(fs, "readdirSync", (p, ...rest) => {
+      if (injected.remaining === 0 && readdirFail && p === lock) {
+        if (--readdirFail === 0 && replacement) {
+          // Retain the old directory so the new owner's inode cannot be reused.
+          fs.renameSync(lock, lock + ".retired");
+          fs.mkdirSync(path.join(lock, owner), { recursive: true });
+        }
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      }
+      return readdir(p, ...rest);
+    });
+    await f.replace([f.item()]);
+    await f.idle();
+    injected.restore();
+    assert.equal(injected.remaining, 0);
+    assert.equal(lstatFail, 0);
+    assert.equal(readdirFail, 0);
+    if (replacement) {
+      assert.deepEqual(fs.readdirSync(lock), [owner]);
+      assert.ok(fs.statSync(path.join(lock, owner)).isDirectory());
+    } else assert.equal(fs.existsSync(lock), false);
+    assert.deepEqual(getPrewarmDiagnostics(), []);
+  });
+}
+
+test("stdio EOF drains pending async unlock before completing", async t => {
   resetPrewarmDiagnostics();
   const f = fixture(t);
   const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const modelCall = f.run(rpc("overview", { ref: f.sha256 }));
-  assert.ok(modelCall instanceof Promise);
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  const started = performance.now();
-  held.resume();
-  const reply = await modelCall;
-  const elapsed = performance.now() - started;
-  mock.mock.restore();
-  assert.equal(reply.result.isError, false, reply.result.content[0].text);
-  assert.equal(JSON.parse(reply.result.content[0].text).cached, true);
-  assert.equal(remaining, 0);
-  assert.equal(fs.existsSync(f.vault.lockPath), false);
-  assert.ok(elapsed < 3000, `expected fast async unlock + cache hit, took ${elapsed}ms`);
-});
-
-test("R2-P1-02: transient lstat/readdir errors during unlock retry never misreport released or delete replacement lock", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  const realRmdir = fs.rmdirSync;
-  const realLstat = fs.lstatSync;
-  let rmdirFail = 7, lstatFail = 2;
-  const m1 = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (rmdirFail > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      rmdirFail--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  const m2 = t.mock.method(fs, "lstatSync", (p, ...rest) => {
-    if (rmdirFail === 0 && lstatFail > 0 && typeof p === "string" && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      lstatFail--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realLstat(p, ...rest);
-  });
-  await f.replace([f.item()]);
-  await f.idle();
-  m1.mock.restore();
-  m2.mock.restore();
-  assert.equal(rmdirFail, 0);
-  assert.equal(lstatFail, 0);
-  assert.equal(fs.existsSync(f.vault.lockPath), false);
-  assert.deepEqual(getPrewarmDiagnostics(), []);
-});
-
-test("R2-P1-03: stdio EOF drains pending async unlock before completing", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  const { entered } = gate(t);
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
+  const unlocking = barrier();
+  const injected = injectUnlockFailure(t, f.vault.lockPath, 7, unlocking);
   const published = barrier();
   const realRename = fs.renameSync;
   const mRen = t.mock.method(fs, "renameSync", (from, to) => {
@@ -911,12 +948,13 @@ test("R2-P1-03: stdio EOF drains pending async unlock before completing", async 
   const server = stdio(f, (_, cb) => { queueMicrotask(cb); return true; });
   const held = await entered;
   held.resume();
-  await published.promise;
+  await Promise.all([published.promise, unlocking.promise]);
+  assert.equal(fs.existsSync(f.vault.lockPath), true);
   server.input.end();
   await server.finished;
-  mock.mock.restore();
+  injected.restore();
   mRen.mock.restore();
-  assert.equal(remaining, 0);
+  assert.equal(injected.remaining, 0);
   assert.equal(fs.existsSync(f.vault.lockPath), false);
   assert.deepEqual(getPrewarmDiagnostics(), []);
 });
@@ -965,39 +1003,6 @@ test("R2-P2-06: vault async unlock recovery does not mask permanent config lock 
     mock.mock.restore();
     fs.rmSync(f.options.configPath + ".lock", { recursive: true, force: true });
   }
-});
-
-test("R3-P1-01: two independent flights and Settings share the async unlock barrier (zero 10s starvation)", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  delete process.env.AGY_IRIS_VAULT;
-  const { entered } = gate(t);
-  const boxes = [box(1, 5), box(11, 7)];
-  await f.replace([f.item(boxes[0])]);
-  await f.replace([f.item(boxes[1])], 1, randomUUID());
-  const held = await entered;
-  await tick();
-  const modelA = f.run(rpc("crop", { ref: f.sha256, boxes: [boxes[0]] }));
-  const modelB = f.run(rpc("crop", { ref: f.sha256, boxes: [boxes[1]] }));
-  assert.ok(modelA instanceof Promise && modelB instanceof Promise);
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  const started = performance.now();
-  held.resume();
-  const [resA, resB] = await Promise.all([modelA, modelB]);
-  mock.mock.restore();
-  assert.equal(resA.result.isError, false, resA.result.content[0].text);
-  assert.equal(resB.result.isError, false, resB.result.content[0].text);
-  assert.equal(remaining, 0);
-  assert.equal(fs.existsSync(f.vault.lockPath), false);
-  assert.ok(performance.now() - started < 3000);
 });
 
 test("R3-P1-02: single transient EBUSY on initial lock identity lstat or pre-release owner check recovers cleanly", async t => {
@@ -1050,75 +1055,6 @@ test("R3-P2-01: extra file inside same-inode lock dir reports ENOTEMPTY diagnost
   assert.ok(diags.some(d => d.code === "ENOTEMPTY" && d.lockReleased === false));
 });
 
-test("R3-P2-03: calling whenIdle() early still waits for async unlock spawned during pane revocation", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const earlyIdle = f.idle();
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  held.resume();
-  await earlyIdle;
-  mock.mock.restore();
-  assert.equal(remaining, 0);
-  assert.equal(fs.existsSync(f.vault.lockPath), false);
-});
-
-test("R4-P1-02: unrelated Vault A async unlock never delays Session B default inspect into a switched Vault C", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  const home2 = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-r4-p1-02-")));
-  t.after(() => fs.rmSync(home2, { recursive: true, force: true, maxRetries: 5 }));
-  const vB = path.join(home2, "B"), vC = path.join(home2, "C");
-  fs.mkdirSync(vB); fs.mkdirSync(vC);
-  const cfg2 = path.join(home2, "prefs", "config.json");
-  fs.mkdirSync(path.dirname(cfg2));
-  fs.writeFileSync(cfg2, JSON.stringify({ schemaVersion: 1, vaultDir: vB, revision: 1, locale: "auto", hoverDwellMs: 400 }));
-  const opts2 = { home: home2, configPath: cfg2, legacyDir: path.join(home2, "legacy"), env: {} };
-  const h2 = createMcpHandler({ configOptions: opts2 });
-  t.after(h2.close);
-  h2.handlePayload(init); h2.handlePayload(ready);
-  const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const published = barrier();
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      if (remaining === 0) published.release();
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  held.resume();
-  await published.promise;
-  // Vault A is now in async unlock retry; Session B has no unlock barrier and must inspect synchronously into B!
-  const resp = h2.handlePayload(rpc("inspect", { paths: [f.file], overview: false }));
-  // Switch before the next turn: an incorrect global barrier could redirect
-  // the in-flight request to C when the unrelated async unlock finishes.
-  assert.equal(fs.existsSync(f.vault.lockPath), true);
-  const switched = updateConfig({ expectedRevision: 1, vaultDir: vC }, opts2);
-  assert.equal(switched.reloadRequired, true);
-  assert.equal(JSON.parse(fs.readFileSync(cfg2, "utf8")).vaultDir, vC);
-  assert.equal(resp instanceof Promise, false, "Session B must not wait on unrelated Vault A unlock");
-  assert.equal(resp.result.isError, false);
-  await f.idle();
-  mock.mock.restore();
-  assert.equal(Object.keys(new IrisVault(vB).loadIndexRaw().items).length, 1);
-  assert.equal(Object.keys(new IrisVault(vC).loadIndexRaw().items).length, 0);
-});
-
 test("R4-P2-04: disappearing owner subdir during async retry still verifies and removes parent vault lock", async t => {
   resetPrewarmDiagnostics();
   const f = fixture(t);
@@ -1143,110 +1079,176 @@ test("R4-P2-04: disappearing owner subdir during async retry still verifies and 
   assert.deepEqual(getPrewarmDiagnostics(), []);
 });
 
-test("R5-P1-01: configured default vault binds read-only during config.json.lock async unlock and never redirects to a switched vault", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  delete process.env.AGY_IRIS_VAULT;
-  const freshFile = path.join(path.dirname(f.file), "r5-p1-01.png");
-  const png = new PNG({ width: 120, height: 80 });
-  png.data.fill(77);
-  fs.writeFileSync(freshFile, PNG.sync.write(png));
-  const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const unlockedConfig = barrier();
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.options.configPath + ".lock")) {
-      remaining--;
-      if (remaining === 0) unlockedConfig.release();
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-    }
-    return realRmdir(p, ...rest);
-  });
-  held.resume();
-  await unlockedConfig.promise;
-  // config.json.lock is now in async unlock; default inspect without vaultDir must bind A synchronously.
-  const resp = f.run(rpc("inspect", { paths: [freshFile], overview: false }));
-  assert.equal(resp instanceof Promise, false);
-  assert.equal(resp.result.isError, false);
-  await f.idle();
-  mock.mock.restore();
-  assert.equal(Object.keys(new IrisVault(f.a).loadIndexRaw().items).length, 2);
-});
+// One independent worker, session, filesystem and retry hook per case. Each
+// resume() resolves inside the outstanding unlock, not merely after dispatch.
+const unlockScenarios = [
+  ["R2-P1-01: P0 joined model waits for async unlock before entering foreground lock (no 10s Atomics.wait deadlock)", async (t, f, hold) => {
+    const resume = await hold();
+    const modelCall = f.run(rpc("overview", { ref: f.sha256 }));
+    assert.ok(modelCall instanceof Promise);
+    const started = performance.now();
+    await resume();
+    const reply = await modelCall;
+    const elapsed = performance.now() - started;
+    assert.equal(reply.result.isError, false, reply.result.content[0].text);
+    assert.equal(JSON.parse(reply.result.content[0].text).cached, true);
+    assert.ok(elapsed < 3000, `expected fast async unlock + cache hit, took ${elapsed}ms`);
+  }],
+  ["R3-P1-01: two independent flights and Settings share the async unlock barrier (zero 10s starvation)", async (t, f, hold) => {
+    delete process.env.AGY_IRIS_VAULT;
+    const boxes = [box(1, 5), box(11, 7)];
+    const resume = await hold(boxes[0]);
+    await f.replace([f.item(boxes[1])], 1, randomUUID());
+    await tick();
+    const modelA = f.run(rpc("crop", { ref: f.sha256, boxes: [boxes[0]] }));
+    const modelB = f.run(rpc("crop", { ref: f.sha256, boxes: [boxes[1]] }));
+    assert.ok(modelA instanceof Promise && modelB instanceof Promise);
+    const started = performance.now();
+    await resume();
+    const settings = f.app("settings", { action: "update", expectedRevision: 1, locale: "en", vaultEpoch: 1 });
+    // The lock is outstanding: a Settings update must not commit synchronously.
+    assert.equal(JSON.parse(fs.readFileSync(f.configPath)).revision, 1);
+    const [resA, resB, updated] = await Promise.all([modelA, modelB, settings]);
+    assert.equal(resA.result.isError, false, resA.result.content[0].text);
+    assert.equal(resB.result.isError, false, resB.result.content[0].text);
+    assert.equal(updated.revision, 2);
+    assert.equal(updated.locale, "en");
+    assert.equal(updated.reloadRequired, false);
+    assert.ok(performance.now() - started < 3000);
+  }],
+  ["R3-P2-03: calling whenIdle() early still waits for async unlock spawned during pane revocation", async (t, f, hold) => {
+    const resume = await hold();
+    let settled = false;
+    const earlyIdle = f.idle().then(() => { settled = true; });
+    await resume();
+    assert.deepEqual(await f.replace([], 2, f.paneId), { accepted: true });
+    assert.equal(fs.existsSync(f.vault.lockPath), true);
+    assert.equal(settled, false);
+    await earlyIdle;
+  }],
+  ["R4-P1-02: unrelated Vault A async unlock never delays Session B default inspect into a switched Vault C", async (t, f, hold) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-peer-"));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+    const home2 = fs.realpathSync.native(tmp);
+    const vB = path.join(home2, "B"), vC = path.join(home2, "C");
+    fs.mkdirSync(vB); fs.mkdirSync(vC);
+    const cfg2 = path.join(home2, "prefs", "config.json");
+    fs.mkdirSync(path.dirname(cfg2));
+    fs.writeFileSync(cfg2, JSON.stringify({ schemaVersion: 1, vaultDir: vB, revision: 1, locale: "auto", hoverDwellMs: 400 }));
+    const opts2 = { home: home2, configPath: cfg2, legacyDir: path.join(home2, "legacy"), env: {} };
+    const h2 = createMcpHandler({ configOptions: opts2 });
+    t.after(h2.close);
+    h2.handlePayload(init); h2.handlePayload(ready);
+    const resume = await hold();
+    await resume();
+    // Vault A is now in async unlock retry; Session B has no unlock barrier and must inspect synchronously into B!
+    const resp = h2.handlePayload(rpc("inspect", { paths: [f.file], overview: false }));
+    // Switch before the next turn: an incorrect global barrier could redirect
+    // the in-flight request to C when the unrelated async unlock finishes.
+    assert.equal(fs.existsSync(f.vault.lockPath), true);
+    const switched = updateConfig({ expectedRevision: 1, vaultDir: vC }, opts2);
+    assert.equal(switched.reloadRequired, true);
+    assert.equal(JSON.parse(fs.readFileSync(cfg2, "utf8")).vaultDir, vC);
+    assert.equal(resp instanceof Promise, false, "Session B must not wait on unrelated Vault A unlock");
+    assert.equal(resp.result.isError, false);
+    await f.idle();
+    assert.equal(Object.keys(new IrisVault(vB).loadIndexRaw().items).length, 1);
+    assert.equal(Object.keys(new IrisVault(vC).loadIndexRaw().items).length, 0);
+  }],
+  ["R5-P1-01: configured default vault binds read-only during config.json.lock async unlock and never redirects to a switched vault", async (t, f, hold) => {
+    delete process.env.AGY_IRIS_VAULT;
+    const freshFile = path.join(path.dirname(f.file), "r5-p1-01.png");
+    const png = new PNG({ width: 120, height: 80 });
+    png.data.fill(77);
+    fs.writeFileSync(freshFile, PNG.sync.write(png));
+    const resume = await hold(null, f.configPath + ".lock");
+    await resume();
+    // Queue a real switch first. An inspect accepted while the config lock
+    // is still held must bind A synchronously, not drift into B after release.
+    const switching = f.app("settings", { action: "update", vaultDir: f.b, expectedRevision: 1, createIfMissing: true });
+    assert.equal(JSON.parse(fs.readFileSync(f.configPath)).vaultDir, f.a);
+    const resp = f.run(rpc("inspect", { paths: [freshFile], overview: false }));
+    assert.equal(resp instanceof Promise, false);
+    assert.equal(resp.result.isError, false);
+    const switched = await switching;
+    assert.equal(switched.reloadRequired, true);
+    assert.equal(switched.vaultEpoch, 2);
+    assert.equal(switched.vaultDir, f.b);
+    assert.equal(JSON.parse(fs.readFileSync(f.configPath)).vaultDir, f.b);
+    await f.idle();
+    const old = new IrisVault(f.a).loadIndexRaw().items;
+    assert.equal(Object.keys(old).length, 2);
+    assert.ok(old[createHash("sha256").update(fs.readFileSync(freshFile)).digest("hex")]);
+    assert.deepEqual(Object.keys(new IrisVault(f.b).loadIndexRaw().items), []);
+  }],
+  ["R5-P2-02: duplicate iris_index one-time cursor during vault async unlock returns CURSOR_EXPIRED on second call", async (t, f, hold) => {
+    const f2 = path.join(path.dirname(f.file), "r5-p2-02.png");
+    const png = new PNG({ width: 100, height: 100 });
+    png.data.fill(55);
+    fs.writeFileSync(f2, PNG.sync.write(png));
+    f.vault.ingestFile(f2);
+    const firstPage = f.run(rpc("index", { limit: 1 }));
+    assert.equal(firstPage.result.isError, false, firstPage.result.content[0].text);
+    const cursor = JSON.parse(firstPage.result.content[0].text).nextCursor;
+    assert.ok(cursor);
+    const resume = await hold();
+    await resume();
+    // Neither a fresh query nor a frozen continuation needs the writer's
+    // pending unlock. A deferred continuation would race cursor consumption.
+    const fresh = f.run(rpc("index", { stats: true }));
+    const r1 = f.run(rpc("index", { cursor }));
+    const r2 = f.run(rpc("index", { cursor }));
+    await f.idle();
+    for (const reply of [fresh, r1, r2]) assert.equal(reply instanceof Promise, false);
+    assert.equal(fresh.result.isError, false, fresh.result.content[0].text);
+    assert.equal(r1.result.isError, false);
+    assert.equal(r2.result.isError, true);
+    assert.match(r2.result.content[0].text, /CURSOR_EXPIRED/);
+  }],
+  ["R6-P1-02: ingest_begin omitting optional vaultEpoch during vault unlock is rejected with VAULT_CHANGED if vault switches", async (t, f, hold) => {
+    delete process.env.AGY_IRIS_VAULT;
+    const resume = await hold();
+    await resume();
+    // Submit ingest_begin WITHOUT vaultEpoch while Vault A's lock is asynchronously unlocking,
+    // then switch default vault to B before the barrier clears.
+    const beginPromise = f.run(rpc("app_ingest_begin", { originalName: "late.png", bytes: 128, via: "app-drop" }));
+    const switched = updateConfig({ expectedRevision: 1, vaultDir: f.b, createIfMissing: true }, f.options);
+    assert.equal(switched.reloadRequired, true);
+    await f.idle();
+    const began = await beginPromise;
+    assert.equal(began.result.structuredContent.ok, false);
+    assert.equal(began.result.structuredContent.error.code, "VAULT_CHANGED");
+    assert.equal(fs.existsSync(path.join(f.a, ".uploads")), false);
+    assert.equal(fs.existsSync(path.join(f.b, ".uploads")), false);
+  }],
+];
 
-test("R5-P2-02: duplicate iris_index one-time cursor during vault async unlock returns CURSOR_EXPIRED on second call", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  const f2 = path.join(path.dirname(f.file), "r5-p2-02.png");
-  const png = new PNG({ width: 100, height: 100 });
-  png.data.fill(55);
-  fs.writeFileSync(f2, PNG.sync.write(png));
-  f.vault.ingestFile(f2);
-  const firstPage = f.run(rpc("index", { limit: 1 }));
-  assert.equal(firstPage.result.isError, false, firstPage.result.content[0].text);
-  const cursor = JSON.parse(firstPage.result.content[0].text).nextCursor;
-  assert.ok(cursor);
-  const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const unlocking = barrier();
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      if (remaining === 0) unlocking.release();
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+for (const [name, exercise] of unlockScenarios) {
+  test(name, { timeout: 15_000 }, async t => {
+    resetPrewarmDiagnostics();
+    const f = fixture(t);
+    let injected, target;
+    async function hold(region = null, lockPath = f.vault.lockPath) {
+      const { entered } = gate(t);
+      await f.replace([f.item(region)]);
+      const held = await entered;
+      return async () => {
+        const unlocking = barrier();
+        target = lockPath;
+        injected = injectUnlockFailure(t, target, 7, unlocking);
+        held.resume();
+        await unlocking.promise;
+        assert.equal(fs.existsSync(target), true);
+      };
     }
-    return realRmdir(p, ...rest);
-  });
-  held.resume();
-  await unlocking.promise;
-  // Neither a fresh query nor a frozen continuation needs the writer's
-  // pending unlock. A deferred continuation would race cursor consumption.
-  const fresh = f.run(rpc("index", { stats: true }));
-  const r1 = f.run(rpc("index", { cursor }));
-  const r2 = f.run(rpc("index", { cursor }));
-  await f.idle();
-  mock.mock.restore();
-  for (const reply of [fresh, r1, r2]) assert.equal(reply instanceof Promise, false);
-  assert.equal(fresh.result.isError, false, fresh.result.content[0].text);
-  assert.equal(r1.result.isError, false);
-  assert.equal(r2.result.isError, true);
-  assert.match(r2.result.content[0].text, /CURSOR_EXPIRED/);
-});
-
-test("R6-P1-02: ingest_begin omitting optional vaultEpoch during vault unlock is rejected with VAULT_CHANGED if vault switches", async t => {
-  resetPrewarmDiagnostics();
-  const f = fixture(t);
-  delete process.env.AGY_IRIS_VAULT;
-  const { entered } = gate(t);
-  await f.replace([f.item()]);
-  const held = await entered;
-  const realRmdir = fs.rmdirSync;
-  let remaining = 7;
-  const unlocking = barrier();
-  const mock = t.mock.method(fs, "rmdirSync", (p, ...rest) => {
-    if (remaining > 0 && path.resolve(String(p)) === path.resolve(f.vault.lockPath)) {
-      remaining--;
-      if (remaining === 0) unlocking.release();
-      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+    try {
+      await exercise(t, f, hold);
+      assert.equal(injected.remaining, 0);
+      assert.equal(fs.existsSync(target), false);
+      await f.idle();
+      assert.deepEqual(getPrewarmDiagnostics(), []);
+    } finally {
+      injected?.restore();
     }
-    return realRmdir(p, ...rest);
   });
-  held.resume();
-  await unlocking.promise;
-  // Submit ingest_begin WITHOUT vaultEpoch while Vault A's lock is asynchronously unlocking,
-  // then switch default vault to B before the barrier clears.
-  const beginPromise = f.run(rpc("app_ingest_begin", { originalName: "late.png", bytes: 128, via: "app-drop" }));
-  updateConfig({ expectedRevision: 1, vaultDir: f.b, createIfMissing: true }, f.options);
-  await f.idle();
-  mock.mock.restore();
-  const began = await beginPromise;
-  assert.equal(began.result.structuredContent.ok, false);
-  assert.equal(began.result.structuredContent.error.code, "VAULT_CHANGED");
-  assert.equal(fs.existsSync(path.join(f.a, ".uploads")), false);
-  assert.equal(fs.existsSync(path.join(f.b, ".uploads")), false);
-});
+}

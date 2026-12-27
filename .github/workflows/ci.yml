@@ -44,9 +44,11 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        id: deps
         run: npm ci
 
       - name: Verify deterministic App bundle
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: bash
         run: |
           report=$(node scripts/build-app.mjs --check)
@@ -60,17 +62,26 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Run core suite
+      - name: Run fast suite
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           CI: "true"
         run: npm test
 
+      - name: Run integration suite
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          CI: "true"
+        run: npm run test:integration
+
       - name: Run full historical upgrade matrix
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           CI: "true"
         run: npm run test:upgrade
 
       - name: Verify simulated --target deployment
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: bash
         run: |
           node --input-type=module <<'EOF'
@@ -91,7 +102,7 @@ jobs:
           const run = (args) => {
             const res = spawnSync(process.execPath, args, { env, stdio: "inherit" });
             if (res.error) throw res.error;
-            if (res.status !== 0) process.exit(res.status ?? 1);
+            if (res.status !== 0) throw new Error(`${args[0]} failed: ${res.signal ?? res.status}`);
           };
           try {
             run(["scripts/install.mjs", "--target", target]);

@@ -13,6 +13,7 @@ import { createCapture as mountCapture, monitorConsumption } from "../app/captur
 import { createViewer } from "../app/viewer.mjs";
 import { msg, setLocale, setText } from "../app/i18n.mjs";
 import { dom } from "./app-fixture.mjs";
+import { makeConsumptionWatermark } from "./fixtures/app-protocol-fixtures.mjs";
 import { createSettings } from "../app/settings.mjs";
 import { setImmediate as tick } from "node:timers/promises";
 
@@ -1968,7 +1969,7 @@ test("P2-R02: receipt recovery UI keeps the exact commit through repeated failur
         if (name === "ingest_begin") return { uploadId: "retained-id" };
         if (name === "ingest_chunk") return { nextOffset: 3 };
         if (name === "detail") return sourcePill;
-        if (name === "consumption") return { conversationId: "A", vaultKey: "V", epoch: "E", seq: 1, consumed: [] };
+        if (name === "consumption") return makeConsumptionWatermark();
         if (name === "ingest_commit") {
           ready();
           commits.push({ ...args });
@@ -2102,46 +2103,59 @@ test("P1-01: shared session sendQueue serializes host context updates across vau
   assert.deepEqual(events, ["start:a", "finish:a", "start:b", "finish:b"]);
 });
 
-test("P1-06: commit transport timeout without details never cancels and keeps busy receipt-check affordance", async t => {
-  const element = captureFixture(t);
-  const root = element(), calls = [], sent = [];
-  let attempts = 0, firstDone;
-  const waited = new Promise(resolve => { firstDone = resolve; });
-  const capture = createCapture({
-    root, notify() {}, refresh() {}, syncConversation: async () => "A",
-    updateModelContext: ({ content }) => sent.push(content),
-    async call(name) {
-      calls.push(name);
-      if (name === "ingest_begin") return { uploadId: "lost-ack-id" };
-      if (name === "ingest_chunk") return { nextOffset: 3 };
-      if (name === "detail") return sourcePill;
-      if (name === "consumption") return { conversationId: "A", vaultKey: "V", epoch: "E", seq: 1, consumed: [] };
-      if (name === "ingest_commit") {
-        attempts++;
-        if (attempts === 1) {
-          firstDone();
-          throw new Error("transport timeout");
+for (const [uploadId, result] of [
+  ["lost-ack-id", "attach once after a successful receipt check"],
+  ["retry-mismatch", "cancel on a terminal digest mismatch"],
+]) {
+  test("commit timeout keeps the upload busy until receipt check: " + result, async t => {
+    const root = captureFixture(t)(), calls = [], sent = [], commits = [];
+    const timedOut = deferred();
+    const mismatch = uploadId === "retry-mismatch";
+    const capture = createCapture({
+      root, notify() {}, refresh() {}, syncConversation: async () => "A",
+      updateModelContext: ({ content }) => sent.push(content),
+      async call(name, args) {
+        calls.push(name);
+        if (name === "ingest_begin") return { uploadId };
+        if (name === "ingest_chunk") return { nextOffset: 3 };
+        if (name === "ingest_cancel") return { cancelled: true };
+        if (name === "detail") return sourcePill;
+        if (name === "consumption") return makeConsumptionWatermark();
+        if (name === "ingest_commit") {
+          commits.push({ ...args });
+          if (commits.length === 1) {
+            timedOut.resolve();
+            throw new Error("transport timeout");
+          }
+          if (mismatch) throw Object.assign(new Error("SHA256_MISMATCH"), { code: "SHA256_MISMATCH" });
+          return { sha256: sourcePill.sha256, attachAllowed: true, beginConversationId: "A" };
         }
-        return { sha256: sourcePill.sha256, attachAllowed: true, beginConversationId: "A" };
-      }
-      throw new Error("unexpected " + name);
-    },
+        throw new Error("unexpected " + name);
+      },
+    });
+    t.after(capture.destroy);
+    capture.setConversation("A");
+    const [input, , jobs] = root.children;
+    input.files = [new File(["raw"], "sample.png")];
+    input.onchange();
+    await timedOut.promise;
+    await tick();
+    assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit"]);
+    assert.equal(capture.busy, true);
+    const action = jobs.children[0].children[2];
+    assert.equal(action.textContent, "核对入库状态");
+    await action.onclick();
+    assert.deepEqual(commits, Array.from({ length: 2 }, () => ({ uploadId, expectedSha256: digestBytes("raw") })));
+    if (mismatch) {
+      assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit", "ingest_commit", "ingest_cancel"]);
+      assert.equal(capture.busy, false);
+      assert.deepEqual(sent, []);
+    } else {
+      assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit", "ingest_commit", "detail", "consumption"]);
+      assert.equal(sent.length, 1);
+    }
   });
-  capture.setConversation("A");
-  const [input, , jobs] = root.children;
-  input.files = [new File(["raw"], "sample.png")];
-  input.onchange();
-  await waited;
-  await tick();
-  assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit"]);
-  assert.equal(capture.busy, true);
-  const action = jobs.children[0].children[2];
-  assert.equal(action.textContent, "核对入库状态");
-  await action.onclick();
-  assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit", "ingest_commit", "detail", "consumption"]);
-  assert.equal(sent.length, 1);
-  capture.destroy();
-});
+}
 
 test("P2-03: empty-queue pendingHost click marks busy, clear ACK releases busy before render, and busy blocks preview", async t => {
   const hostWait = deferred();
@@ -2216,44 +2230,7 @@ test("P2-06: setText clears stale parent empty binding so switching language pre
   assert.equal(badge.textContent, "1R");
 });
 
-test("P1-R02 & P2-N02: terminal commit errors cancel on initial or retry check; aborted commit never cancels; begin offline lock stops transfer", async t => {
-  // 1. Initial timeout -> retry check gets SHA256_MISMATCH -> cancels and clears busy.
-  const element = captureFixture(t);
-  const root = element(), calls = [];
-  let attempts = 0, firstDone;
-  const waited = new Promise(resolve => { firstDone = resolve; });
-  const capture = createCapture({
-    root, notify() {}, refresh() {}, syncConversation: async () => "A",
-    updateModelContext: () => ({}),
-    async call(name) {
-      calls.push(name);
-      if (name === "ingest_begin") return { uploadId: "retry-mismatch" };
-      if (name === "ingest_chunk") return { nextOffset: 3 };
-      if (name === "ingest_cancel") return { cancelled: true };
-      if (name === "ingest_commit") {
-        attempts++;
-        if (attempts === 1) {
-          firstDone();
-          throw new Error("timeout");
-        }
-        throw Object.assign(new Error("SHA256_MISMATCH"), { code: "SHA256_MISMATCH" });
-      }
-      throw new Error("unexpected " + name);
-    },
-  });
-  capture.setConversation("A");
-  const [input, , jobs] = root.children;
-  input.files = [new File(["raw"], "sample.png")];
-  input.onchange();
-  await waited;
-  await tick();
-  assert.equal(capture.busy, true);
-  await jobs.children[0].children[2].onclick();
-  assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit", "ingest_commit", "ingest_cancel"]);
-  assert.equal(capture.busy, false);
-  capture.destroy();
-
-  // 2. Deterministic INVALID_IMAGE / CHUNK_SHA256_MISMATCH / UPLOAD_INCOMPLETE cancel immediately.
+test("terminal commit errors cancel immediately; abort and offline lock never cancel", async () => {
   for (const code of ["INVALID_IMAGE", "CHUNK_SHA256_MISMATCH", "UPLOAD_INCOMPLETE"]) {
     const seq = [];
     await assert.rejects(uploadFile(new File(["raw"], "bad.png", { type: "image/png" }), "app-picker", {
@@ -2269,7 +2246,7 @@ test("P1-R02 & P2-N02: terminal commit errors cancel on initial or retry check; 
     assert.deepEqual(seq, ["ingest_begin", "ingest_chunk", "ingest_commit", "ingest_cancel"]);
   }
 
-  // 3. Aborted signal after commit dispatch must never send ingest_cancel and must preserve commitArgs.
+  // Aborted signal after commit dispatch must never send ingest_cancel and must preserve commitArgs.
   const aborted = new AbortController(), abortSeq = [];
   let abortErr;
   await assert.rejects(uploadFile(new File(["raw"], "a.png", { type: "image/png" }), "app-picker", {
@@ -2292,7 +2269,7 @@ test("P1-R02 & P2-N02: terminal commit errors cancel on initial or retry check; 
   assert.equal(abortErr?.commitArgs?.uploadId, "u-abort");
   assert.match(abortErr?.commitArgs?.expectedSha256 ?? "", /^[0-9a-f]{64}$/);
 
-  // 4. ingest_begin with lockReleased:false stops immediately without sending chunk/commit/cancel.
+  // ingest_begin with lockReleased:false stops immediately without sending chunk/commit/cancel.
   const beginSeq = [];
   await assert.rejects(uploadFile(new File(["raw"], "a.png", { type: "image/png" }), "app-picker", {
     signal: new AbortController().signal,

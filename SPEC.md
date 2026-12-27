@@ -1,10 +1,10 @@
-# agy-iris v0.5.8 规格说明（SPEC）
+# agy-iris v0.5.9 规格说明（SPEC）
 
 **IRIS = Immutable Raw Image Store**（不可变原始图像资料库）。
 
 `agy-iris` 是一个面向 **Antigravity（`agy`）** 的本地优先图像资料库与视觉路由插件。运行时为纯 JavaScript，提供 **CLI** 与 **标准 Stdio MCP** 两套入口，后者按客户端能力启用 MCP Apps。
 
-## 当前基线（v0.5.8）
+## 当前基线（v0.5.9）
 
 * **工具**：6 个模型工具 + 15 个 App 专用工具 = 21 个工具。`iris_sheet` 支持 `grid:"diff"` 和可选 `threshold`，对比两张原图的像素变化（§3.6、§4.0.1）。
 * **概览与焦点**：宽图和长条图按填充率与倍率增益选择单图或 2–6 段折叠。大图与同图选区可在一张画布中同时展示概览和 1:1 细节（§3.1、§3.2）。辅栏按可行布局推荐调用并按组预热（§4.1.4、§4.4）。
@@ -51,10 +51,10 @@
 | `showSeconds`（可选） | 布尔值，控制图库时间与自动占位名的秒数 | `true` |
 | `onboardingDismissed`（可选） | 布尔值，是否已关闭自动弹出的首次使用引导 | `false` |
 
-v0.5.8 可直接读 v0.4.6 至 v0.5.7 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。
+v0.5.9 可直接读 v0.4.6 至 v0.5.8 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。
 
 * 仅 Windows、无显式或环境覆盖、无已存 vaultDir 时，在运行期只读探测 `D:\agy-iris-vault`。仅有界面偏好仍需探测。按 `loadIndexRaw()` 语义识别有效 v1 数据，不调用 `loadIndex()`、不取库锁、不恢复或搬移档案。有效则保存旧库路径；无盘、目录不存在、空目录或与 IRIS 无关则保存跨平台默认值，以后挂载卷不触发切库。可识别但损坏或不可访问时要求恢复，不静默切库。部署只检查路径，不触发探测或保存。
-* **只读例外**：MCP `iris_index`（`adopt:false`）与 CLI `verify`（`forVerify:true`）按相同优先级只读解析，不保存首次选择，不创建配置目录、配置锁、epoch 或资料库。游标续页沿用原快照绑定的物理库，不因默认目录变化而改查新库。
+* **只读例外**：MCP `iris_index` 和 CLI `index`、`note --read`、`verify`（均 `adopt:false`，仅 `verify` 另设 `forVerify:true`）按相同优先级只读解析，不保存首次选择，不创建配置目录、配置锁、epoch 或资料库。游标续页沿用原快照绑定的物理库，不因默认目录变化而改查新库。
 * 旧库候选的目录安全检查成功后，即使内容损坏或不可读，也须在创建配置目录前检查边界。配置路径或其附属文件与候选库重叠时报 `CONFIG_INVALID`，不在库内创建目录。仅自动探测且根目录只有 `logs/` 时，空目录或只含无关普通文件的目录视为无关；`iris.jsonl`、`iris.1.jsonl`、`.writer.lock` 仍走严格诊断。零字节日志不算有效证据；坏日志、混入额外文件、异常节点或读取失败不静默降级。手动选库规则不变。
 * 解析结果携带规范 `root`、`physicalKey`、`source`（explicit/env/config/legacy/default）、`overridden`、`revision`、`configPath`、`locale`、`hoverDwellMs`、`gridSizeGlobal`、`gridSizeAux`、`showSeconds`、`onboardingDismissed` 和 `vaultEpoch`。配置写入以同目录 `<configPath>.lock/` 互斥，不使用 `.vault.lock`。在锁内重新读取并核对 expectedRevision；冲突报 `CONFIG_CONFLICT`。同目录临时文件 fsync 后原子替换，支持时同步父目录。独立的 `<configPath>.vault-epoch` 记录跨进程代数；配置文件为提交点。只改界面偏好不切库，不增加 `vaultEpoch`。
 
@@ -93,7 +93,7 @@ v0.5.8 可直接读 v0.4.6 至 v0.5.7 的配置，按字段补足默认值；读
 ### 2.1 不可变性、并发锁与权威源边界
 * **物理边界**：解析根目录已有祖先，补接缺失路径，Windows 物理键忽略大小写。锁与批次按同一物理根识别。根内对目录、分片和读写叶节点逐级 `lstat`，拒绝符号链接、联接和特殊节点，建目录后再复核真实位置。只从校验后的 SHA 和格式推导归档路径。
 * **原件只发布一次**：首次建档回读同卷暂存文件核验 SHA 和图像头，再以硬链接发布。`EEXIST` 必须重新计算目标 SHA，不回退到覆盖式 rename。首次 note 也以不覆盖的链接提交；已有 note 的编辑及索引通过同目录临时文件原子替换。新原件、意图、note、index 在发布前均须 `fsync(fd)` 再关闭；支持时同步目录。可重建的 PNG 和伴生摘要不强制刷盘。
-* **意外硬链接**：发布时暂存文件与正式文件可短暂指向同一 inode；归档后若仍有额外硬链接（`nlink > 1`），同一内容就可能经其他路径改写。遇 `HARDLINK_REPAIR_REQUIRED`，先停止其他访问进程、备份并核对现场。普通重建不自动修复链接，须显式运行 CLI `rebuild-index --repair-links`，再对同库 `verify`。修复只解除意外共享，不沿其他路径写入，不放宽 SHA、头部、笔记与规范路径的核验，不修复已损坏的图像字节。
+* **意外硬链接**：发布时暂存文件与正式文件可短暂指向同一 inode；归档后若仍有额外硬链接（`nlink > 1`），同一内容就可能经其他路径改写。发布原件后立即尝试解除暂存链接。笔记已提交但新建的原件或笔记链接清理失败时，保留待恢复意图并优先报告 `HARDLINK_REPAIR_REQUIRED`，不更新索引、不自动重试。仅目录同步失败也需恢复，但不报链接修复；复用已有原件不视为新建链接。遇 `HARDLINK_REPAIR_REQUIRED`，先停止其他访问进程、备份并核对现场。普通重建不自动修复链接，须显式运行 CLI `rebuild-index --repair-links`，再对同库 `verify`。修复只解除意外共享，不沿其他路径写入，不放宽 SHA、头部、笔记与规范路径的核验，不修复已损坏的图像字节。
 * **跨进程互斥**：原子创建 `.vault.lock/`，持有者使用唯一子目录标识。同步写入、重建及 `crops/` 的预检和发布受同一把锁保护；前台像素处理不持此锁（§3.5）。CLI 与 App 校验均不创建锁。等待采用单调时钟、退避及默认 10 秒超时；不根据 mtime 或 PID 自动删锁。正常释放仅删除自己的标记和空锁目录。崩溃遗留锁须在所有访问程序停止后离线处理，不得在线抢锁。
 * **权威源与恢复**：建档和更新先写权威 note，再写 index 投影；这不是跨文件事务。索引提交失败后应重建，不要重复追加。非空库缺索引禁止按空库写入。`verify` 与 `rebuild-index` 同步比对旧索引键、物理原件和权威笔记，分块计算 SHA，核对规范路径、扩展名、格式、MIME、宽高、字节数、位深与方向。重建可以修复索引漂移或补录完整配对；遇到缺档、孤儿、重复、头部矛盾或不可解析的旧索引则中止，不覆盖原索引。
 * **旧版迁移**：全库校验通过后才回填旧 note 缺失的位深、方向和统计。图像字段来自真实原件；统计优先保留同 SHA 的有效旧索引值，否则按现存来源和观察时间估算，不声称还原无法推知的历史。源文件修改时间不是归档副本的修改时间。
@@ -114,7 +114,7 @@ v0.5.8 可直接读 v0.4.6 至 v0.5.7 的配置，按字段补足默认值；读
 | 111 | 验证投影一致后进入目录同步步骤，不因文件可见就直接清意图 |
 | 其余 | 停止，保留现场 |
 
-文件名 SHA、意图 SHA、草案 SHA 和已发布原件的 SHA 必须一致，草案摘要、schema 及图像头必须有效。`reindex` 仅凭校验通过的 B+N 重投影。不覆盖已有笔记、不重放观察、标题、ID 或 `seenCount`，不自动收养无有效意图的孤立原件。无删除意图且整个索引缺失时须先补齐配对，再全库校验重建。`loadIndexRaw` 不写盘，`loadIndex` 平时无写锁，发现建档或更新意图则拿锁重查；`verify` 仅报告意图，`rebuild-index` 在锁内恢复并审计。
+文件名 SHA、意图 SHA、草案 SHA 和已发布原件的 SHA 必须一致，草案摘要、schema 及图像头必须有效。`reindex` 仅凭校验通过的 B+N 重投影。不覆盖已有笔记、不重放观察、标题、ID 或 `seenCount`，不自动收养无有效意图的孤立原件。无删除意图且整个索引缺失时须先补齐配对，再全库校验重建。`loadIndexRaw` 不写盘，`loadIndex` 平时无写锁，发现建档或更新意图则拿锁重查；`verify` 仅报告意图，`rebuild-index` 在锁内恢复并审计。 CLI `index` 和 `note --read` 不加锁、不写入，遇未决写入返回 `PENDING_RECOVERY`，不代为恢复。
 
 自动恢复与显式重建都必须在清理第一份意图之前，重新同步全部已发布配对涉及的 blob 分片目录、note 分片目录和索引所在目录。任一目录同步失败时停止并保留意图，下次从实际状态重新核验，不重放操作。目录同步只在平台支持时执行；Windows 上 Node 不提供普通目录文件描述符，文件本身的 `fsync` 不省略。
 
@@ -284,7 +284,7 @@ Antigravity 内置 `read_file` 经实测遵循统一阈值：
    * 文件打开后先 `fstat`，明确需要解码且超 100 MiB 时立即拒绝。本地文件 ≤4 MiB 时默认一次读入；超过 4 MiB 或强制流式读取时，按 256 KiB 分块计算 SHA-256。入库时同步写入同卷暂存文件，去重或失败时清理；只读查摘要不暂存。读取前后都对同一 fd 调用 `fstatSync(fd,{bigint:true})`，`size/mtimeNs/ctimeNs` 任一变化即拒绝不稳定快照。实际解码前对同一 Buffer 复验 SHA、格式、尺寸和预算。
    * 无标尺且能直返原件的 single 规划为 `directBlob:true`，不解码、不重复入库；返回前分块核验规范路径下的普通原件、SHA、格式、尺寸及元数据。缺失、链接或不符时拒绝返回。规划与渲染按同一尺寸和格式判定 `pixelExact`，直返 BMP/GIF 也只限 `overview`。
    * PNG：仅 8 位非交错。`interlace !== 0` 仅归档，原因 `PNG_INTERLACED`。解码前检查唯一首部 IHDR、颜色/位深、调色板、块边界、连续 IDAT 及完整 IEND，高度 ≤1,000,000、块数 ≤100,000。
-   * JPEG：按段长跳过 APP/COM，识别扫描内的 FF00、重启、填充与渐进多扫描，须有合法 SOF、SOS 和主图 EOI。仅支持 8 位 SOF0/1/2、唯一分量 ID、1–4 采样因子、1 或 3 分量（4 分量要求能识别的 Adobe APP14）。合法但不支持的 JPEG 仅归档。
+   * JPEG：按段长跳过 APP/COM，识别扫描内的 FF00、重启、填充与渐进多扫描，须有合法 SOF、SOS 和主图 EOI。仅支持 8 位 SOF0/1/2、唯一分量 ID、1–4 采样因子、1 或 3 分量（4 分量要求能识别的 Adobe APP14）。SOF0/1 要求每个分量恰好出现一次，可分次扫描；SOF2 最多解码 64 次扫描。合法但不支持的 JPEG（含 65–1024 次扫描的渐进图）仅归档，超过 1024 次扫描或无扫描则拒绝入库。
    * **EXIF Orientation 坐标口径**：解析 JPEG 时仅读取 `0x0112` Orientation 标签（绝不读取 GPS/设备隐私字段）；所有尺寸、标尺与切图坐标统一使用**原始解码像素矩阵坐标系**，当 `exifOrientation !== 1` 时在 `inspect`/`overview` 中显式标注。
    * **解码预算**：`pixelOpsSupported` 要求上述格式准入、≤64,000,000 像素、≤100 MiB。JPEG 另须 `estimatedDecoderBytes ≤ 2³⁰`；精确锁定 `jpeg-js@0.4.4`。设 C 为分量数，Hmax/Vmax 为各轴最大采样因子，X=ceil(W/(8Hmax))，Y=ceil(H/(8Vmax))。基础记账 WH(C+4)；每个分量 (h,v) 加 `256XYhv + 64×ceil(ceil(W/8)h/Hmax)×ceil(ceil(H/8)v/Vmax)`，每张 DQT 加 256，每张 DHT 加 16 和符号数。schema v1 无需升级；PNG 缺 `interlace`、JPEG 缺 `supportedJPEG` 或估算字节时从真实原件惰性探测，不默认放行。
 2. **单矩形概览（v4）**：
@@ -502,7 +502,7 @@ App 工具都使用 `iris_app_` 前缀。参数不继承模型工具的路径、
 
 | 后缀 | 约定 |
 | --- | --- |
-| `open` | APP_TOOLS 首项。输入声明为 type:object、properties:{}，不接受额外参数。data 仅含 version、appProtocol:1、surfaceHints、conversationId、vaultEpoch、settingsRevision、capabilities:{settings:true}，不返回路径。structuredContent ≤512 B，结果另带 `_meta` 中的 `agy-iris/prewarm:1`、`agy-iris/prewarm-result:1`、`agy-iris/governance`（§4.1.5）、可读时的 `agy-iris/delete-gen`（含 0）及非零的 `agy-iris/crop-gen`，合法请求 id 按原值回传。 |
+| `open` | APP_TOOLS 首项。输入声明为 type:object、properties:{}，不接受额外参数。data 仅含 version、appProtocol:1、surfaceHints、conversationId、vaultEpoch、settingsRevision、capabilities:{settings:true}，不返回路径。structuredContent 的固定预算为 512 B；conversationId 为 null 时不另计，为字符串时额外允许该字符串经 JSON 序列化后的 UTF-8 字节数（含引号和转义），结果另带 `_meta` 中的 `agy-iris/prewarm:1`、`agy-iris/prewarm-result:1`、`agy-iris/governance`（§4.1.5）、可读时的 `agy-iris/delete-gen`（含 0）及非零的 `agy-iris/crop-gen`，合法请求 id 按原值回传。 |
 | `settings` | 读取偏好、只读预览路径或按版本保存。先于普通 IrisVault 构造执行，当前目录不可用时仍可打开设置，详见 §4.1.3。 |
 | `consumption` | 必填 `items`（0..8 个 `{sha256,region}`）及可选 `vaultDir`、布尔值 `checkRecords` 和 `includeHistory`。摘要为 64 位十六进制；region 必须是 null 或原图整数框 `{x,y,w,h}`，x/y 非负、w/h 正，不受 1800 分片限制。不接受额外字段。返回 `{epoch,seq,consumed}`；consumed 按输入顺序逐项返回 startedSeq 或 null。启用记录复核时另回 `deleteGen,recordIds`；仅在 `includeHistory:true` 且宿主会话有效时另回 `history`，见 §4.5。 |
 | `list` | 唯一目录、排序与搜索接口。默认 `scope:"conversation",view:"images"`，仅精确匹配宿主 `params._meta["antigravity.google/conversation_id"]`；空 ID 返回空页且 conversationScoped:false。仅显式 `scope:"all"` 可进入历史目录，详见 §4.1.1。 |
@@ -532,7 +532,7 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 
 **缩略图热命中**：命中时不获取 `thumbs/.cache.lock`，不扫描 `thumbs/`、不淘汰，也不启动渲染任务。通过同一只读文件描述符读取 PNG，核验普通单链接文件、尺寸、文件名绑定摘要、读前后身份与时间戳、原件身份及 `thumbGen`、`deleteGen`，并流式校验原件 SHA。仅在 PNG 的 mtime 已超过 60 秒时，用 bigint `lstat` 再确认路径仍是同设备、同 inode、单链接的普通文件，才用 `utimesSync` 和当前墙钟时间刷新；路径消失或暂时不可写时跳过刷新。任一缩略图上限为 0 时绕过热读。冷写入仍持缩略图锁、复核代数，成功发布后按最新双限淘汰。
 
-日志记录独立事件 UUID、时间、操作名、成功标记、错误码、耗时及可得的字节数，不记录调用参数或异常正文。单行 ≤1024 B，两代各 ≤1 MiB。争用或失败记入进程内 droppedEvents。首次分页按两代正文创建脱敏只读快照，后续以「快照 ID + 最后事件 ID」为锚点，新增和轮转不影响续页。进程最多缓存 5 份快照，闲置 10 分钟、被淘汰、跨库或重启后返回 LOG_CURSOR_EXPIRED，需显式刷新。CLI verify 不写日志；App 只读审计事件暂存于内存（最多 32 条），同库下次正常写日志时落盘。校验时仅忽略枚举后消失的临时文件。pending 恢复结果独立记录，不被后续业务成败覆盖。
+日志记录独立事件 UUID、时间、操作名、成功标记、错误码、耗时及可得的字节数，不记录调用参数或异常正文。单行 ≤1024 B，两代各 ≤1 MiB。争用或失败记入进程内 droppedEvents。首次分页按两代正文创建脱敏只读快照，后续以「快照 ID + 最后事件 ID」为锚点，新增和轮转不影响续页。进程最多缓存 5 份快照，闲置 10 分钟、被淘汰、跨库或重启后返回 LOG_CURSOR_EXPIRED，需显式刷新。CLI `verify`、`index`、`note --read` 不写日志；App 只读审计事件暂存于内存（最多 32 条），同库下次正常写日志时落盘。校验时仅忽略枚举后消失的临时文件。pending 恢复结果独立记录，不被后续业务成败覆盖。
 
 #### 4.1.1 `iris_app_list` 图片与虚拟目录
 
@@ -652,8 +652,8 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 * **构建时裁剪**：esbuild 插件仅在打包浏览器 App 时转换锁定的依赖源码，不改写磁盘上的 `node_modules/`、依赖版本或服务端协议。核对 ext-apps 实际导出的 `LATEST_PROTOCOL_VERSION` 为 `2026-01-26`，仅移除 117 处纯字符串字面量 `.describe()`。将 MCP client 未使用的 `buildSchemas2026`（`2026-07-28`）及 Zod v4 两个模块中的 JSON Schema 转换器替换为调用时抛错的桩，保留运行时校验、Standard Schema 校验和 `aggregateChecks`。协议、导出、函数结构或转换命中数不符时构建失败。压缩时去除 `debugger` 和无用的 `console.debug/log/warn` 调用，保留错误日志。
 * **体积预算**：按最终 HTML 的 UTF-8 字节数计，`npm test` 发布回归上限为 **≤ 436 KiB（446,464 B）**，并要求 `Other vendor: 0 B`。通用构建门槛不变：从 480 KiB（491,520 B）起警告，超过 512 KiB（524,288 B）失败。`npm run build:app -- --check` 只在内存中构建，要求逐字节相同且严格 `< 480 KiB`，不改写产物或另存分析文件。
 * **字节归因**：从 esbuild `metafile.outputs[*].inputs[*].bytesInOutput` 汇总 App JS、Shared JS、MCP Apps SDK、Zod、Other vendor、App CSS；加上打包器开销（输出减输入贡献）、HTML 外壳（除占位符）与内联转换差额，合计必须等于最终文件长度。另列 JS 前 5 与 CSS 前 3 个输入，按贡献字节降序、同值按仓库相对路径升序，统一用 `/`，不含时间戳或绝对路径。Ubuntu Node 22 的 CI 步骤复用同一次检查输出生成摘要。
-* **Node.js 测试**：`npm test` 和 `npm run test:all` 按文件名排序运行 `test/*.test.mjs`，分别选取核心或全部升级用例。`npm run test:upgrade` 只并行运行部署、资料库治理、中断恢复和回滚四组完整升级测试。运行器清除继承的 `AGY_IRIS_*` 和 `IRIS_UPGRADE_MATRIX`，按命令指定 `core` 或 `full`。
-* **CI**：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）共 6 个任务，均拉取完整历史，分步运行 `npm test` 和 `npm run test:upgrade`。CI 或 Git 工作区缺少所需的历史对象必须失败，只有本地非 Git 源码导出允许降级。
+* **Node.js 测试**：`npm test` 选取 `test/*.test.mjs`，`npm run test:integration` 选取 `test/*.integration.mjs`。两者只枚举顶层普通文件，按文件名排序后传给 `node --test`，不保证并发执行或完成顺序。`npm run test:upgrade` 仅运行 `test/upgrade/` 下部署、治理、中断恢复、回滚四个固定入口，并发度为 4。`npm run test:all` 按快速、集成、升级的顺序逐层执行，某层失败或清理失败仍继续，其余层成功不能覆盖失败。每层使用独立临时主目录、配置和资料库，清除继承的 `AGY_IRIS_*`、`IRIS_UPGRADE_MATRIX`、`IRIS_APP_HTML`，前两层指定 `core`，升级层指定 `full`。
+* **CI**：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）共 6 个任务，均拉取完整历史，依赖安装成功且未取消时分三步运行 `npm test`、`npm run test:integration`、`npm run test:upgrade`，另逐字节核对 App 产物并模拟 `--target` 部署。各检查独立报告失败。CI 或 Git 工作区缺少所需的历史对象必须失败，只有本地非 Git 源码导出允许降级。
 * **浏览器测试**：离线 Edge 测试需另行运行 `test/browser/delete-governance.mjs`、`test/browser/edge-gallery.mjs`、`test/browser/edge-pointer.mjs` 和 `test/browser/edge-ux-check.mjs`，通过模拟宿主检查实际交付的 `assets/app.html`。其中图库脚本须在无 HTTP 请求、无浏览器存储的条件下验证历史原位切换、按图合并与整图再次加入，辅栏清空本对话、健康页清空全部的请求、回执及日志，模型视角提示与选区定位，引导、显示设置的键盘焦点及英文日志表格宽度。
 * 热升级：每次非过期的成功 open 在同会话提前返回之前比较 server version 与编译时 IRIS_APP_VERSION；缺失、非字符串或不相等均展示可关闭的双语重启提示，按版本对在内存记住关闭状态。通信失败不视为版本不匹配。仅在 `capabilities.settings === true` 时显示 ⚙ 并调用设置工具。旧服务缺少引导字段时不自动弹窗；拒绝 `includeHistory` 时不影响待发送队列。
 * 语言：`app.connect()` 后先按宿主 locale 选择语言，随后加载偏好。仅 auto 跟随宿主切换，`/^zh/i` 为 zh，其余为 en。根元素 lang 同步为 zh-CN 或 en。静态控件、动态信息、无障碍标签及结构化错误码均在客户端本地化。目录生成名用 `nameKey`（library/unlinked/untitled/dated）及可选 `nameMs` 表示，大小或未分配项目用 `groupKey` 标记；保留稳定的回退文字与固定的 zh-CN 数字自然排序，界面语言不改变快照身份。保留中文默认文件名识别规则。真实项目名、用户或 AI 标题、文件名及笔记不翻译。
@@ -745,7 +745,7 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
   * **整图**：按 2000×2000 上限、20 px 标题和 4 px 最小间距计算保序分行和分页，每页至少两张。能这样排下全部候选图时只建一组；否则从有序子序列中选互不重叠的组，优先最少总页数（含独立项），再选更少组、更多覆盖和更早的队列位置。推荐的每个组都无需独立页。
   * **选区**：同图至少两个不同框，按 1800 px 边长和 60 px 重叠自动分片后总计不超过 32 片，才合为一组。超限时保持独立。
 * **发送格式**：`formatModelContext` 按实际发送顺序为每项保留一个 text 块和原标签。每类组独立从 1 编号，组首（可为选区）按顺序建议一次 `iris_overview ref=… focusBoxes=[…]`、`iris_sheet refs=[…] grid="pack"` 或 `iris_crop ref=… boxes=[…]`。略过已移除项，若移除整图则改用 `iris_crop`。每个成员带组内位置、自己的 `ref=` 和原图尺寸或 `box=`，即使首项不在也可识别。`makePill()` 和冻结的 `PillSet.snapshot()` 不携带分组状态。
-* 独立整图与独立选区的精确正文如下。**携带图片发送后若宿主弹出草稿恢复提示属正常现象，消息已送达。**
+* 独立整图与独立选区的精确正文如下。**宿主的草稿恢复提示不能证明消息已送达或发送失败；重发前应核对对话记录。**
 
 ```text
 [agy-iris] Original image ${w}×${h}.
@@ -778,13 +778,13 @@ iris_crop boxes=[{"x":${x},"y":${y},"w":${w},"h":${h}}]
 ## 5. 部署与迁移
 
 1. 规范化物理目标，Windows 统一小写。拒绝与配置目录、已保存或实际生效的资料库相交的目标，未作首次选择时也保护旧库路径。目标父目录独占创建 `.agy-iris-deploy-<SHA256(目标键)>.lock/`，用 UUID 核验所有权；覆盖检查、备份、替换、回滚与清理，不按时间或 PID 抢锁。
-2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。暂存的 `package.json` 去掉 `build:app`、`test:upgrade` 和 `test:all` 脚本。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
-   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.5.8",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8 和 v0.5.0–v0.5.7 按各自旧文件集核验，允许原位或替换升级。
+2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。暂存的 `package.json` 按白名单仅保留 `test`、`mcp`、`cli` 三个脚本。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
+   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.5.9",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8 和 v0.5.0–v0.5.8 按各自旧文件集核验，允许原位或替换升级。
 3. 受管文件缺失可补齐。拒绝绝对/逃逸/重复路径、大小写冲突、损坏清单、本地修改和清单外文件。递归拒绝链接、源码 checkout、资料库（含 `.pending/`、`.iris-generations.json`、`conversation-aliases.json` 或 `conversation-history.json`）和锁。无清单的非空目录仅迁移合法 v0.1.2（按旧版 5 个模型工具核验）；在插件扫描目录同级 `.agy-iris-backups/` 完整备份并核对文件和目录，永久保留并返回 `backupPath`，不从旧目标推导所有权。
 
-**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.7（`37c318d`）新增 `diff`、`mcp-serializers` 和 `vault-schema` 模块，其 6 个模型工具与 15 个 App 工具的输入 schema 与当前版本逐字节相同。对照 v0.5.2–v0.5.6 的共有工具时，只排除当时尚未引入的 `focusBoxes`、`threshold` 和网格枚举项 `diff`。
+**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.7（`37c318d`）新增 `diff`、`mcp-serializers` 和 `vault-schema` 模块，v0.5.8（`78c44c5`）沿用相同文件集。两版的 6 个模型工具与 15 个 App 工具的输入 schema 与当前版本逐字节相同。对照 v0.5.2–v0.5.6 的共有工具时，只排除当时尚未引入的 `focusBoxes`、`threshold` 和网格枚举项 `diff`。
 
-**升级测试**：部署覆盖上述 27 个清单版本；治理、中断恢复和回滚各覆盖 16 版（v0.3.2、v0.4.2–v0.4.8、v0.5.0–v0.5.7）。核心用例保留部署的 v0.1.3、v0.2.0、v0.3.2、v0.4.0 及另三组的 v0.3.2、v0.4.2，各组再按版本号取最近三版。三条命令均包含 v0.1.2 迁移与回滚。每例在独立临时目录中还原旧版：`git ls-tree -r -z` 核对路径和普通文件类型，`git cat-file --batch` 按对象 ID 批量读取并核对顺序、类型和字节数。
+**升级测试**：历史升级仅由 `test/upgrade/*.upgrade.mjs` 注册，共 81 例。部署覆盖上述 28 个清单版本；治理、中断恢复和回滚各覆盖 17 版（v0.3.2、v0.4.2–v0.4.8、v0.5.0–v0.5.8）；另有 v0.1.2 迁移、回滚各一例。快速测试只校验版本集合和选择逻辑，集成测试中的当前版本部署与故障注入不重复运行历史矩阵。每例在独立临时目录中还原旧版：`git ls-tree -r -z` 核对路径和普通文件类型，`git cat-file --batch` 按对象 ID 批量读取并核对顺序、类型和字节数。
 
 ### 5.1 双重命名事务
 

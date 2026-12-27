@@ -1,94 +1,15 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { setImmediate as tick } from "node:timers/promises";
 import { PNG } from "pngjs";
-import { resolveConfig } from "../src/config.mjs";
-import { consumption, conversationField } from "../src/consumption.mjs";
-import { clearConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
-import { CropEvidenceTracker } from "../src/crop-evidence.mjs";
+import { consumption } from "../src/consumption.mjs";
+import { readConversationHistory } from "../src/conversation-history.mjs";
 import { bumpGenerationLocked } from "../src/governance.mjs";
-import { createMcpHandler, executeTool, serializeSheet } from "../src/mcp-server.mjs";
-import { PrewarmSession } from "../src/prewarm.mjs";
-import { SHEET_GRIDS, SheetQueries } from "../src/sheet.mjs";
+import { executeTool, serializeSheet } from "../src/mcp-server.mjs";
+import { SHEET_GRIDS } from "../src/sheet.mjs";
 import { IrisVault } from "../src/vault.mjs";
-
-const host = "private-host", filter = "private-filter";
-function bounded(text) {
-  assert.ok(Buffer.byteLength(text) <= 8000);
-  return JSON.parse(text);
-}
-
-function body(frame, error = false) {
-  assert.equal(frame.error, undefined);
-  const text = frame.result.content[0].text;
-  assert.equal(frame.result.isError, error, text);
-  return bounded(text);
-}
-
-function fixture(t, scan = {}, tracker = new CropEvidenceTracker()) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-mcp-sheet-")));
-  const vault = new IrisVault(path.join(dir, "vault"));
-  const configOptions = { home: dir, vaultDir: vault.root, configPath: path.join(dir, "prefs", "config.json"),
-    legacyDir: path.join(dir, "legacy"), env: {} };
-  const records = tracker && t.mock.method(tracker, "record");
-  const sheetQueries = new SheetQueries({ scan: { now: () => 0, ...scan } });
-  const { handlePayload: run, close } = createMcpHandler({ configOptions, sheetQueries, evidenceTracker: tracker });
-  t.after(() => {
-    close();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-  });
-  let id = 0, n = 0;
-  run({ jsonrpc: "2.0", id: ++id, method: "initialize", params: {
-    protocolVersion: "2025-11-25", clientInfo: { name: "sheet", version: "1" }, capabilities: {},
-  } });
-  run({ jsonrpc: "2.0", method: "notifications/initialized" });
-  function call(args, conversation, options, name = "iris_sheet") {
-    return run({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args,
-      ...(conversation !== undefined && { _meta: { [conversationField]: conversation } }) } }, options);
-  }
-  const stage = (args, conversation) => call(args, conversation, { deferBatch: true });
-  async function deliver(args, conversation) {
-    const batch = await stage(args, conversation);
-    const result = body(batch.finish());
-    await batch.confirmDelivery();
-    batch.log();
-    return result;
-  }
-  function image(width = 60, height = 30) {
-    const file = path.join(dir, "private-file-" + ++n + ".png");
-    fs.writeFileSync(file, PNG.sync.write({ width, height, data: Buffer.alloc(4 * width * height, n) }));
-    return vault.ingestFile(file, { conversationId: filter, project: "private-project", tags: ["private-tag"],
-      aiTitle: "private-title-" + n });
-  }
-  return { dir, vault, configOptions, run, call, stage, deliver, image, records, tracker };
-}
-
-test("sheet browse: auto starts at 3x4, cursor stays vault-bound and a grid override resets the limit", t => {
-  const { dir, vault, call, image } = fixture(t);
-  const items = Array.from({ length: 17 }, () => image());
-  const first = body(call({ tag: "private-tag", query: "private-title", project: "private-project" }));
-  assert.deepEqual([first.mode, first.grid, first.count, first.matched], ["browse", "3x4", 12, 17]);
-  assert.equal(first.sheets[0].pixelExact, false);
-  const cursor = first.nextCursor;
-  assert.ok(cursor);
-  const index = args => call(args, undefined, undefined, "iris_index");
-  assert.equal(body(index({ cursor }), true).code, "CURSOR_EXPIRED");
-  assert.equal(body(call({ cursor: body(index({ limit: 1 })).nextCursor }), true).code, "CURSOR_EXPIRED");
-  assert.equal(call({ cursor, tag: "private-tag" }).error.code, -32602);
-  assert.equal(call({ cursor, vaultDir: path.join(dir, "wrong") }).error.code, -32602);
-  const second = body(call({ cursor, grid: "2x2", vaultDir: vault.root }));
-  assert.deepEqual([second.grid, second.count], ["2x2", 4]);
-  assert.ok(second.nextCursor && second.nextCursor !== cursor);
-  assert.equal(body(call({ cursor }), true).code, "CURSOR_EXPIRED");
-  const last = body(call({ cursor: second.nextCursor }));
-  assert.deepEqual([last.grid, last.count, last.nextCursor], ["2x2", 1, null]);
-  const returned = [first, second, last].flatMap(page => page.sheets[0].slots.map(r => r.sha256));
-  assert.deepEqual(returned.sort(), items.map(it => it.sha256).sort());
-});
+import { host, filter, bounded, body, fixture } from "./fixtures/mcp-sheet-fixtures.mjs";
 
 test("sheet deep scans continue through empty pages without rendering or locking", t => {
   const { image, vault, call } = fixture(t, { maxNotes: 1 });
@@ -102,44 +23,6 @@ test("sheet deep scans continue through empty pages without rendering or locking
   assert.deepEqual([last.scanned, last.matched, last.nextCursor, last.sheets], [2, 0, null, []]);
   assert.equal(lock.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(vault.cropsDir).filter(file => file.endsWith(".png")), []);
-});
-
-test("sheet cursor is leased across a real prewarm unlock wait, and is reusable after a render failure", async t => {
-  const { configOptions: options, image, call } = fixture(t);
-  const item = image();
-  image(); image();
-  const first = body(call({ grid: "pack", limit: 1 }));
-  const cursor = first.nextCursor;
-  assert.ok(cursor);
-  const prewarm = new PrewarmSession();
-  let release, entered;
-  const pendingUnlock = new Promise(resolve => { release = resolve; });
-  const publishing = new Promise(resolve => { entered = resolve; });
-  t.mock.method(IrisVault.prototype, "publishCold", () => {
-    entered(true);
-    return { published: false, pendingUnlock };
-  });
-  const binding = { config: resolveConfig(options), options, state: { retired: false } };
-  try {
-    prewarm.replace(binding, { paneId: randomUUID(), revision: 1,
-      items: [{ sha256: item.sha256, region: { x: 0, y: 0, w: 10, h: 10 } }] });
-    assert.ok(await Promise.race([publishing, prewarm.whenIdle()]), "prewarm never reached the unlock barrier");
-    const accepted = call({ cursor });
-    assert.ok(accepted instanceof Promise);
-    assert.equal(body(call({ cursor }), true).code, "CURSOR_EXPIRED");
-    release();
-    const next = body(await accepted);
-    assert.equal(next.count, 1);
-    const continuation = { cursor: next.nextCursor };
-    const lock = t.mock.method(IrisVault.prototype, "withLock", () => { throw Object.assign(new Error(), { code: "EIO" }); });
-    assert.equal(body(call(continuation), true).code, "EIO");
-    lock.mock.restore();
-    assert.equal(body(call(continuation)).nextCursor, null);
-  } finally {
-    release();
-    await prewarm.whenIdle();
-    prewarm.close();
-  }
 });
 
 test("sheet schema and lookup reject unknown options, conflicts and even existing local paths without ingesting", t => {
@@ -164,32 +47,6 @@ test("sheet schema and lookup reject unknown options, conflicts and even existin
   assert.deepEqual(result.sheets[0].packedRegions.map(r => r.sha256), [sha256, sha256]);
   assert.equal(resolve.mock.callCount(), 0);
   assert.deepEqual(fs.readFileSync(vault.indexPath), before);
-});
-
-test("browse, contact grids, missing hosts and oversize originals never consume or persist history", async t => {
-  const { image, vault, records, stage, deliver } = fixture(t);
-  const a = image(), b = image(), refs = [a.sha256, b.sha256];
-  const markers = (...extra) => [host, filter].map(id => consumption.query(vault.physicalKey, id, [a, b, ...extra]));
-  const before = markers();
-  await deliver({ refs }, host);
-  await deliver({ grid: "2x2", refs }, host);
-  await deliver({ grid: "pack", conversationId: filter }); // membership cannot stand in for host identity
-  await deliver({ grid: "pack", conversationId: filter }, "  ");
-  assert.equal(records.mock.callCount(), 0);
-  await deliver({ grid: "pack", conversationId: filter }, host);
-  assert.deepEqual(records.mock.calls.map(c => c.arguments[0].conversationId), [host, host]);
-  assert.deepEqual(markers(), before, "browse and contact grids never start a consumption sequence");
-  await deliver({ grid: "pack", refs });
-  await deliver({ grid: "pack", refs }, "  ");
-  assert.equal(records.mock.callCount(), 2);
-  const large = image(2001, 4);
-  const oversize = await deliver({ grid: "pack", refs: [large.sha256] }, host);
-  assert.equal(oversize.sheets[0].reason, "OVERSIZE");
-  const failed = stage({ grid: "pack", refs: [a.sha256, "0".repeat(64)] }, host);
-  assert.equal(body(failed.finish(), true).code, "IMAGE_NOT_FOUND");
-  await failed.confirmDelivery();
-  for (const marker of markers(large)) assert.deepEqual(marker.consumed, [null, null, null]);
-  assert.equal(readConversationHistory(vault.root).exists, false);
 });
 
 test("only confirmed refs + pack credit each distinct full image once for the host", async t => {
@@ -241,41 +98,6 @@ test("refs + pack pins consumption independently of optional crop evidence", asy
   assert.ok(first > 0);
   assert.equal(second, null);
   assert.deepEqual(readConversationHistory(vault.root).conversations.get(host).entries.map(e => e.sha256), [a.sha256]);
-});
-
-test("a clear during a pack join or after review fences history but preserves queue consumption", async t => {
-  const { configOptions: options, image, vault, stage, deliver } = fixture(t);
-  const items = [image(), image()], args = { grid: "pack", refs: items.map(it => it.sha256) };
-  const clear = () => vault.withLock(() => clearConversationHistoryLocked(vault.root, { scope: "current", conversationId: host }));
-  const read = () => readConversationHistory(vault.root);
-  const prewarm = new PrewarmSession();
-  try {
-    prewarm.replace({ config: resolveConfig(options), options, state: { retired: false } }, {
-      paneId: randomUUID(), revision: 1, items: items.map(({ sha256 }) => ({ sha256, region: null })),
-    });
-    await tick(); // After deferred dispatch, before the worker response.
-    const pending = stage(args, host);
-    assert.ok(pending instanceof Promise);
-    const peer = clear(); // No in-process sequence fence: the disk epoch alone must prevent resurrection.
-    const late = await pending;
-    assert.equal(body(late.finish()).sheets[0].cached, true);
-    await late.confirmDelivery();
-    assert.equal(read().revision, peer.revision);
-  } finally {
-    await prewarm.whenIdle();
-    prewarm.close();
-  }
-  assert.equal(read().conversations.size, 0);
-  assert.ok(consumption.query(vault.physicalKey, host, items).consumed.every(seq => seq > 0));
-  await deliver(args, host);
-  assert.equal(read().conversations.get(host).entries.length, 2);
-  const earlier = stage(args, host);
-  body(earlier.finish());
-  const local = clear();
-  consumption.clearHistory(vault.physicalKey, host);
-  await earlier.confirmDelivery();
-  assert.equal(read().revision, local.revision);
-  assert.deepEqual(consumption.history(vault.physicalKey, host), []);
 });
 
 test("pack checks each pinned source identity, recovery and deletion generation at confirmation", async t => {

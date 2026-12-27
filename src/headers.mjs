@@ -17,10 +17,12 @@ export const MIME_BY_FORMAT = {
 
 export const MAX_DECODE_PIXELS = 64_000_000;
 export const MAX_DECODE_FILE_BYTES = 100 * 1024 * 1024;
+export const MAX_PROGRESSIVE_JPEG_SCANS = 64;
 export const STREAM_HASH_THRESHOLD = 4 * 1024 * 1024;
 
 const HEADER_WINDOW_BYTES = 64 * 1024;
 const MAX_JPEG_DECODER_BYTES = 1024 ** 3;
+const MAX_JPEG_SCANS_PARSE = 1024;
 const MAX_PNG_ROWS = 1_000_000;
 const MAX_PNG_CHUNKS = 100_000;
 const MAX_WEBP_CHUNKS = 100_000;
@@ -499,6 +501,9 @@ function parseJpeg(buf, fileBytes, readAt) {
 
   let offset = 2, frame, exifOrientation, adobe = false, tableBytes = 0;
   let inScan = false, scanData = false, scanned = false;
+  let scanCount = 0;
+  const sequentialSeen = new Set();
+  let sequentialValid = true;
   while (offset < fileBytes) {
     if (!ensure(offset, 1)) return null;
     if (inScan) {
@@ -523,11 +528,14 @@ function parseJpeg(buf, fileBytes, readAt) {
       scanned = true;
     }
     if (marker === 0xd9) {
-      if (!frame || !scanned) return null;
+      if (!frame || !scanned || scanCount < 1) return null;
       const { width, height, bitDepth, components } = frame;
       const count = components.length;
+      const scanAllowed = frame.marker === 0xc2
+        ? scanCount <= MAX_PROGRESSIVE_JPEG_SCANS
+        : (scanCount <= count && sequentialValid && sequentialSeen.size === count);
       const supportedJPEG = frame.marker <= 0xc2 && bitDepth === 8 &&
-        (count === 1 || count === 3 || (count === 4 && adobe));
+        (count === 1 || count === 3 || (count === 4 && adobe)) && scanAllowed;
       return {
         format: "jpeg", ...MIME_BY_FORMAT.jpeg, width, height, bitDepth, exifOrientation: exifOrientation ?? 1,
         supportedJPEG, estimatedDecoderBytes: jpegDecoderBytes(frame, tableBytes),
@@ -552,7 +560,15 @@ function parseJpeg(buf, fileBytes, readAt) {
         if (!bytes) return null;
         tableBytes += bytes;
       } else if (marker === 0xda) {
+        if (++scanCount > MAX_JPEG_SCANS_PARSE) return null;
         if (!validScan(frame, data)) return null;
+        if ((frame.marker & 3) !== 2 && (frame.marker & 3) !== 3) {
+          for (let pos = 1; pos < 1 + data[0] * 2; pos += 2) {
+            const id = data[pos];
+            if (sequentialSeen.has(id)) sequentialValid = false;
+            sequentialSeen.add(id);
+          }
+        }
         inScan = true;
         scanData = false;
       } else {

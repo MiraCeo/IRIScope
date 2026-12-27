@@ -1,20 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
-import { extractHistoricalFiles, hasHistoricalObject, historicalGit, parseBatchBlobs, parseLsTreeZ }
-  from "./fixtures/historical-deployment.mjs";
+import { extractHistoricalFiles, parseBatchBlobs, parseLsTreeZ } from "./fixtures/historical-deployment.mjs";
+import { temp } from "./fixtures/upgrade-stratification.mjs";
 import { allDeploymentUpgradeCases, allUpgradeCases, CORE_DEPLOYMENT_ANCHORS, CORE_UPGRADE_ANCHORS,
-  deploymentUpgradeCases, release057Rev, resolveUpgradeMatrixMode, selectCoreCases, upgradeCases } from "./upgrade-vault.mjs";
-
-function temp(t) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-matrix-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-  return dir;
-}
+  deploymentUpgradeCases, historicalMatrix, resolveUpgradeMatrixMode, selectCoreCases, upgradeCases } from "./upgrade-vault.mjs";
 
 const a = "a".repeat(40), b = "b".repeat(40);
 const entry = (name, oid = a, mode = "100644", type = "blob") => mode + " " + type + " " + oid + "\t" + name + "\0";
@@ -171,12 +162,23 @@ test("only an unset matrix defaults to core; invalid settings fail closed", () =
   }
 });
 
-test("independent release oracle covers exactly 27 manifest and 16 writer releases, 7 and 5 in core", () => {
+test("independent release oracle covers exactly 28 manifest releases, 17 writers and all 81 axis/version pairs", () => {
   const patches = (minor, first, last) => Array.from({ length: last - first + 1 }, (_, i) => "0." + minor + "." + (first + i));
-  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 7)];
-  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8), ...patches(5, 0, 7)];
-  const coreWriters = ["0.3.2", "0.4.2", "0.5.5", "0.5.6", "0.5.7"];
-  const coreInstallers = ["0.1.3", "0.2.0", "0.3.2", "0.4.0", "0.5.5", "0.5.6", "0.5.7"];
+  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 8)];
+  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8), ...patches(5, 0, 8)];
+  const coreWriters = ["0.3.2", "0.4.2", "0.5.6", "0.5.7", "0.5.8"];
+  const coreInstallers = ["0.1.3", "0.2.0", "0.3.2", "0.4.0", "0.5.6", "0.5.7", "0.5.8"];
+  assert.equal(installers.length, 28);
+  assert.equal(writers.length, 17);
+  const expected = [
+    ...["0.1.2", ...installers].map(version => ["deployment", version]),
+    ...["governance", "recovery", "rollback"].flatMap(axis => writers.map(version => [axis, version])),
+    ["rollback", "0.1.2"],
+  ];
+  const actual = Object.entries(historicalMatrix).flatMap(([axis, cases]) =>
+    cases.map(({ version }) => [axis, version]));
+  assert.equal(actual.length, 81);
+  assert.deepEqual(actual.sort(), expected.sort());
   assert.deepEqual(versions(allUpgradeCases), writers);
   assert.deepEqual(versions(allDeploymentUpgradeCases), installers);
   assert.deepEqual(versions(selectCoreCases(allUpgradeCases, CORE_UPGRADE_ANCHORS)), coreWriters);
@@ -185,7 +187,8 @@ test("independent release oracle covers exactly 27 manifest and 16 writer releas
   assert.deepEqual(versions(upgradeCases), full ? writers : coreWriters);
   assert.deepEqual(versions(deploymentUpgradeCases), full ? installers : coreInstallers);
   const revs = new Map(allDeploymentUpgradeCases.map(({ version, rev }) => [version, rev]));
-  assert.equal(new Set(revs.values()).size, 27);
+  assert.equal(new Set(revs.values()).size, 28);
+  assert.equal(revs.get("0.5.8"), "78c44c5ae8590d06b50ac8c592e5e3a1d56c2aba");
   assert.equal(revs.get("0.5.7"), "37c318d8cf1e268e096def65a8bd2085d43c2c67");
   for (const { version, rev, load } of allUpgradeCases) {
     assert.equal(rev, revs.get(version));
@@ -193,83 +196,22 @@ test("independent release oracle covers exactly 27 manifest and 16 writer releas
   }
 });
 
-test("batched files match git show byte for byte at the last shipped revision", t => {
-  const dest = temp(t);
-  const git = historicalGit();
-  if (!hasHistoricalObject(git, release057Rev + ":package.json")) return t.skip("Local source export without history");
-  const files = ["package.json", "src/diff.mjs", "assets/app.html"];
-  extractHistoricalFiles(git, release057Rev, files, dest);
-  for (const file of files) {
-    const result = git(["show", release057Rev + ":" + file], { encoding: null });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, file);
-    assert.deepEqual(fs.readFileSync(path.join(dest, file)), result.stdout, file);
+test("only the four upgrade entrypoints register historical cases", () => {
+  const dir = new URL("./", import.meta.url);
+  const axes = ["deployment", "governance", "recovery", "rollback"];
+  const entries = fs.readdirSync(new URL("upgrade/", dir)).filter(name => name.endsWith(".upgrade.mjs"));
+  assert.deepEqual(entries.sort(), axes.map(axis => axis + ".upgrade.mjs"));
+  for (const axis of axes) {
+    const source = fs.readFileSync(new URL("upgrade/" + axis + ".upgrade.mjs", dir), "utf8");
+    assert.deepEqual(source.match(/historicalMatrix\.\w+/g), ["historicalMatrix." + axis]);
   }
-});
-
-test("A → B → A loads three physical historical ESM graphs, including transitive imports", async t => {
-  const graphs = [];
-  for (const version of ["0.5.7", "0.5.6", "0.5.7"]) {
-    const tmp = temp(t);
-    const release = allUpgradeCases.find(item => item.version === version);
-    const history = await release.load(t, tmp, path.join(tmp, "vault"));
-    if (!history) return;
-    const { source, old } = history;
-    assert.equal(source, path.join(tmp, release.rev));
-    const server = await import(pathToFileURL(path.join(source, "src/mcp-server.mjs")));
-    const { IrisVault } = await import(pathToFileURL(path.join(source, "src/vault.mjs")));
-    assert.equal(server.SERVER_INFO.version, version);
-    assert.equal(fs.existsSync(path.join(source, "src/diff.mjs")), version === "0.5.7");
-    graphs.push({ source, old, server, IrisVault });
-  }
-  for (const key of ["source", "old", "server", "IrisVault"]) {
-    assert.equal(new Set(graphs.map(graph => graph[key])).size, 3, key);
-  }
-});
-
-function runnerFixture(t) {
-  // A miniature project exercises the real CLI without nesting the repo's entire suite.
-  const dir = temp(t);
-  const runner = path.join(dir, "scripts/run-tests.mjs");
-  fs.mkdirSync(path.dirname(runner));
-  fs.copyFileSync(new URL("../scripts/run-tests.mjs", import.meta.url), runner);
-  const env = { ...process.env, agy_iris_unexpected: "inherited", Iris_Upgrade_Matrix: "invalid" };
-  delete env.NODE_TEST_CONTEXT;
-  return { dir, run: args => spawnSync(process.execPath, [runner, ...args], { env, encoding: "utf8", windowsHide: true }) };
-}
-
-test("runner rejects unknown, duplicate and conflicting flags with exit 1 and usage", t => {
-  const { run } = runnerFixture(t);
-  for (const args of [["--unknown"], ["--upgrade", "--all"], ["--upgrade", "--upgrade"], ["--all", "--all"]]) {
-    const result = run(args);
-    assert.ifError(result.error);
-    assert.equal(result.status, 1, args.join(" "));
-    assert.match(result.stderr, /Usage:.*--upgrade.*--all/);
-  }
-});
-
-test("runner forces the matrix, strips inherited overrides and selects only the intended entrypoints", t => {
-  const suite = ["one.test.mjs", "two.test.mjs"];
-  const upgrade = ["deployment", "governance", "recovery", "rollback"].map(name => "upgrade/" + name + ".upgrade.mjs");
-  const files = [...suite, ...upgrade, "helper.mjs", "upgrade/other.upgrade.mjs", "upgrade/nested.test.mjs"];
-  for (const [args, expected, mode] of [[[], suite, "core"], [["--all"], suite, "full"], [["--upgrade"], upgrade, "full"]]) {
-    const { dir, run } = runnerFixture(t);
-    const tests = path.join(dir, "test");
-    fs.mkdirSync(path.join(tests, "upgrade"), { recursive: true });
-    for (const name of files) {
-      fs.writeFileSync(path.join(tests, name), `
-        import assert from "node:assert/strict";
-        import fs from "node:fs";
-        const env = process.env;
-        assert.deepEqual(Object.keys(env).filter(key => /^iris_upgrade_matrix$/i.test(key)), ["IRIS_UPGRADE_MATRIX"]);
-        assert.equal(env.IRIS_UPGRADE_MATRIX, "${mode}");
-        assert.equal(env.agy_iris_unexpected, undefined);
-        fs.writeFileSync(new URL(import.meta.url + ".ran"), "", { flag: "wx" });
-      `);
-    }
-    const result = run(args);
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.deepEqual(files.filter(name => fs.existsSync(path.join(tests, name + ".ran"))), expected);
+  for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!file.isFile() || !/\.(?:test|integration)\.mjs$/.test(file.name)) continue;
+    const source = fs.readFileSync(new URL(file.name, dir), "utf8");
+    assert.doesNotMatch(source, /\bof\s+(?:deploymentUpgradeCases|upgradeCases)\b/, file.name);
+    assert.doesNotMatch(source, /(?:from\s*|import\s*\(?\s*)["'][^"']+\.upgrade\.mjs["']/, file.name);
+    if (file.name === "upgrade-stratification.test.mjs") continue; // selector assertions above
+    assert.doesNotMatch(source, /\b(?:deploymentUpgradeCases|upgradeCases|historicalMatrix|assertLegacy012\w+|assertManifestUpgrade|upgradeVault|interruptedUpgrade|rollbackUpgrade)\b/, file.name);
+    assert.doesNotMatch(source, /\bof\s+all(?:Deployment)?UpgradeCases\b/, file.name);
   }
 });

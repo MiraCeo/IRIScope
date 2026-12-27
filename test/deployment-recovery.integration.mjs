@@ -5,9 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../scripts/deployment.mjs";
-import { diagnose, interruptedUpgrade, layout, legacyTarget, runInterrupted as run,
+import { diagnose, layout, legacyTarget, runInterrupted as run,
   snapshotTree as snapshot } from "./fixtures/upgrade-helpers.mjs";
-import { upgradeCases } from "./upgrade-vault.mjs";
+import { RELEASE_VERSION } from "./fixtures/app-protocol-fixtures.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = ".agy-iris-manifest.json";
@@ -246,11 +246,6 @@ for (const phase of ["unchanged", "partial", "committed"]) {
   });
 }
 
-for (const { rev, version, load } of upgradeCases) {
-  test(`${rev.slice(0, 7)} v${version} → v0.5.8: interrupted in-place upgrades retain exact historical evidence on either side of manifest publication`,
-    t => interruptedUpgrade(t, version, load));
-}
-
 test("completed in-place deployment keeps its receipt, transaction and backup when tx unlink fails", t => {
   const state = setup(t);
   const { target, tx, before } = state;
@@ -282,7 +277,7 @@ test("CLI: migration success survives simultaneous staging cleanup and deploy un
   assert.equal(receipt.published, true);
   assert.equal(receipt.mode, "in-place");
   assert.equal(receipt.targetDir, state.target);
-  assert.equal(receipt.version, "0.5.8");
+  assert.equal(receipt.version, RELEASE_VERSION);
   assert.equal(receipt.cleanupCompleted, false);
   assert.equal(receipt.lockReleased, false);
   assert.equal(receipt.retryable, false);

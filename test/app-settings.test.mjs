@@ -1,84 +1,24 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { PNG } from "pngjs";
 import { createSettings } from "../app/settings.mjs";
 import { uploadStats } from "../src/app-upload.mjs";
 import { updateConfig } from "../src/config.mjs";
-import { createMcpHandler } from "../src/mcp-server.mjs";
 import { readOperations } from "../src/operation-log.mjs";
 import { IrisVault, sha256Buffer } from "../src/vault.mjs";
 import { dom } from "./app-fixture.mjs";
-import { runNode } from "./run-node.mjs";
-
-const upload = { originalName: "draft.png", bytes: 8, via: "app-picker" };
-const list = { scope: "all" };
-const folders = { ...list, view: "folders" };
-const change = (vaultDir, expectedRevision = 1) =>
-  ({ action: "update", vaultDir, expectedRevision, createIfMissing: true });
-
-function connect(configOptions, queueRead) {
-  const run = createMcpHandler({ configOptions, queueRead }).handlePayload;
-  let seq = 0;
-  run({ jsonrpc: "2.0", id: ++seq, method: "initialize", params: {
-    clientInfo: { name: "settings", version: "1" }, protocolVersion: "2025-11-25",
-    capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } },
-  } });
-  run({ jsonrpc: "2.0", method: "notifications/initialized" });
-  const rpc = (name, args, id = ++seq) => run({
-    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args },
-  });
-  const app = (name, ...args) => rpc("iris_app_" + name, ...args);
-  const call = async (...args) => {
-    const frame = await app(...args);
-    assert.equal(frame.error, undefined);
-    const { data, ok, error } = frame.result.structuredContent;
-    assert.equal(ok, true, JSON.stringify(error));
-    return data;
-  };
-  const expect = async (name, args, code) => {
-    const frame = await app(name, args);
-    assert.deepEqual(frame.result.content, []);
-    assert.equal(frame.result.isError, true);
-    assert.equal(frame.result.structuredContent.error.code, code);
-  };
-  const listTools = () => run({ jsonrpc: "2.0", id: ++seq, method: "tools/list" }).result.tools;
-  return { rpc, app, call, expect, listTools };
-}
-
-function fixture(t) {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-switch-")));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const file = path.join(home, "prefs", "config.json");
-  const a = path.join(home, "A"), b = path.join(home, "B");
-  fs.mkdirSync(path.dirname(file));
-  fs.mkdirSync(a);
-  fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, revision: 1, vaultDir: a, locale: "auto", hoverDwellMs: 400 }));
-  const opts = { env: { AGY_IRIS_CONFIG: file }, legacyDir: path.join(home, "legacy"), home };
-  const ingest = (n, dir = a) => {
-    const file = path.join(home, n + ".png");
-    fs.writeFileSync(file, PNG.sync.write(new PNG({ width: n, height: n })));
-    return new IrisVault(dir).ingestFile(file, { project: "Album" });
-  };
-  const child = async body => {
-    const module = pathToFileURL(path.resolve("src/app-router.mjs")).href;
-    const source = "import { executeAppTool } from " + JSON.stringify(module) +
-      "; const call = (name,args) => executeAppTool('iris_app_' + name,args,{configOptions:" +
-      JSON.stringify(opts) + "}).then(r=>r.structuredContent); " + body;
-    const env = { ...process.env, HOME: home, USERPROFILE: home, ...opts.env, AGY_IRIS_VAULT: a };
-    return JSON.parse(await runNode(home, ["--input-type=module", "-e", source], undefined, env));
-  };
-  return { home, file, a, b, opts, ingest, child, ...connect(opts) };
-}
+import { EXPECTED_APP_TOOLS, EXPECTED_MODEL_TOOLS } from "./fixtures/app-protocol-fixtures.mjs";
+import { upload, list, folders, change, connect, fixture } from "./fixtures/app-settings-fixtures.mjs";
 
 test("Settings advertises optional display preferences without adding MCP tools", t => {
   const tools = fixture(t).listTools();
   assert.equal(tools.length, 21);
+  assert.deepEqual(tools.map(tool => tool.name), [...EXPECTED_MODEL_TOOLS, ...EXPECTED_APP_TOOLS]);
   const apps = tools.filter(tool => tool._meta?.ui);
   assert.equal(apps.length, 15);
+  assert.deepEqual(apps.map(tool => tool.name), EXPECTED_APP_TOOLS);
   const { properties, required } = apps.find(tool => tool.name === "iris_app_settings").inputSchema;
   assert.deepEqual(required, ["action"]);
   for (const key of ["gridSizeGlobal", "gridSizeAux"]) {
@@ -320,28 +260,6 @@ test("queue admission captures both list and image before a slot: never read the
   assert.equal((await deliver()).error.code, "VAULT_CHANGED");
   assert.deepEqual(fs.readdirSync(b), []);
   assert.ok(fs.existsSync(a));
-});
-
-test("a peer process can neither bypass active upload admission nor hide a round trip", async t => {
-  const { a, b, opts, child, call, expect } = fixture(t);
-  const { data: session } = await child("console.log(JSON.stringify(await call('ingest_begin'," +
-    JSON.stringify(upload) + ")));");
-  await expect("settings", change(b), "VAULT_BUSY");
-  assert.equal(fs.existsSync(b), false);
-  await call("ingest_cancel", { uploadId: session.uploadId, vaultEpoch: 1 });
-  const lock = path.join(a, ".uploads", ".upload.lock");
-  fs.mkdirSync(lock);
-  await expect("settings", change(b), "VAULT_BUSY");
-  fs.rmdirSync(lock);
-  const busy = path.join(opts.env.AGY_IRIS_CONFIG + ".lock");
-  fs.mkdirSync(busy);
-  await connect({ ...opts, lockTimeoutMs: 0 }).expect("ingest_begin", upload, "CONFIG_CONFLICT");
-  fs.rmdirSync(busy);
-  const result = await child("await call('settings'," + JSON.stringify(change(b)) +
-    ");console.log(JSON.stringify(await call('settings'," + JSON.stringify(change(a, 2)) + ")));");
-  assert.equal(result.data.vaultEpoch, 3);
-  await expect("ingest_cancel", { uploadId: session.uploadId, vaultEpoch: 1 }, "VAULT_CHANGED");
-  assert.equal((await call("open", {})).vaultEpoch, 3);
 });
 
 test("P2-R4-03: Settings cannot switch during a real commit with a directory at payload.part", async t => {
@@ -658,8 +576,8 @@ test("P1-R01: production default configOptions honors process.env.AGY_IRIS_CONFI
   assert.equal(okList.data.items.length, 1);
 });
 
-test("P1-R02 & P2-R01: corrupt image returns INVALID_IMAGE and malformed sessions do not block switch", async t => {
-  const { a, b, call, expect, ingest } = fixture(t);
+test("committing a corrupt image returns INVALID_IMAGE and allows cancellation", async t => {
+  const { call, expect, ingest } = fixture(t);
   ingest(2);
   const badBytes = Buffer.from("not-a-real-png");
   const began = await call("ingest_begin", { originalName: "sample.png", bytes: badBytes.length, via: "app-picker" });
@@ -668,22 +586,31 @@ test("P1-R02 & P2-R01: corrupt image returns INVALID_IMAGE and malformed session
   await call("ingest_chunk", { uploadId: began.uploadId, offset: 0, chunkSha256, base64: badBytes.toString("base64") });
   await expect("ingest_commit", { uploadId: began.uploadId }, "INVALID_IMAGE");
   await call("ingest_cancel", { uploadId: began.uploadId });
+});
 
-  // Deterministic malformed session JSON must not be classified as unreadableUploads.
-  const badDir = path.join(a, ".uploads", "11111111-1111-4111-8111-111111111111");
-  fs.mkdirSync(badDir, { recursive: true });
-  for (const content of ["{}", "null", JSON.stringify({ uploadId: "11111111-1111-4111-8111-111111111111", bytes: 1, originalName: "a.png", via: "app-picker", sha256: "bad" })]) {
-    fs.writeFileSync(path.join(badDir, "session.json"), content);
+const malformedId = "11111111-1111-4111-8111-111111111111";
+for (const [kind, content] of [
+  ["truncated JSON", "{"], ["empty object", "{}"], ["null", "null"],
+  ["invalid digest", JSON.stringify({ uploadId: malformedId, bytes: 1, originalName: "a.png", via: "app-picker", sha256: "bad" })],
+]) {
+  test("Settings switches vaults without touching a malformed upload session: " + kind, async t => {
+    const { a, b, call, file } = fixture(t);
+    const session = path.join(a, ".uploads", malformedId, "session.json");
+    fs.mkdirSync(path.dirname(session), { recursive: true });
+    fs.writeFileSync(session, content);
     const stats = uploadStats(new IrisVault(a));
+    assert.equal(stats.activeUploads, 0);
     assert.equal(stats.invalidUploads, 1);
     assert.equal(stats.unreadableUploads, 0);
-  }
-  fs.rmSync(badDir, { recursive: true, force: true });
 
-  const switched = await call("settings", change(b));
-  assert.equal(switched.vaultDir, b);
-  assert.equal(switched.reloadRequired, true);
-});
+    const switched = await call("settings", change(b));
+    assert.equal(switched.vaultDir, b);
+    assert.equal(switched.reloadRequired, true);
+    assert.equal(JSON.parse(fs.readFileSync(file)).vaultDir, b);
+    assert.equal(fs.readFileSync(session, "utf8"), content);
+    assert.deepEqual(uploadStats(new IrisVault(a)), stats);
+  });
+}
 
 test("P1-F02 & P2-F03: transient staging write failure stays recoverable (not INVALID_IMAGE) and directory session.json never blocks vault switch", async t => {
   const { a, b, call, expect } = fixture(t);

@@ -6,12 +6,12 @@ import { PNG } from "pngjs";
 import { bumpGenerationLocked } from "../src/governance.mjs";
 import { IrisVault, InvalidParamsError } from "../src/vault.mjs";
 import { classifyMetadata, matchesMetadata, queryTokens, snippet } from "../src/index-query.mjs";
-import { MAX_INLINE_BYTES, createMcpHandler, executeTool, serializeIndexPage, truncateUtf8Safe } from "../src/mcp-server.mjs";
+import {
+  MAX_INLINE_BYTES, createMcpHandler, executeTool, serializeIndexPage, truncateUtf8Safe,
+} from "../src/mcp-server.mjs";
 import { fixture, ref, seen } from "./index-fixture.mjs";
+import { deep, rows, noTimeout, note } from "./fixtures/index-query-fixtures.mjs";
 
-const deep = { includeObservations: true, query: "Needle" };
-const rows = n => Array.from({ length: n }, () => ({}));
-const noTimeout = { scan: { now: () => 0 } };
 const expired = { code: "CURSOR_EXPIRED" };
 
 function rpc(indexQueries) {
@@ -29,24 +29,6 @@ function ingest({ dir, vault }, n, meta) {
   const file = path.join(dir, "image-" + n + ".png");
   fs.writeFileSync(file, PNG.sync.write(new PNG({ width: n, height: 4 })));
   return vault.ingestFile(file, meta);
-}
-
-// Write v1 documents directly so count/byte budgets can be exercised with
-// exact file sizes without 129 rounds of CAS publishing and fsync.
-function note({ vault, items }, n, texts = ["miss"], conversationId = "C") {
-  const sha256 = ref(n).padEnd(64, "a");
-  const { blobRelPath, width, height, format, mimeType, bytes, summary } = items[sha256];
-  const src = { client: "agy", recordedAt: seen, conversationId };
-  const doc = {
-    schemaVersion: 1, sha256, blobRelPath, image: { width, height, format, mimeType, bytes },
-    firstSeenAt: seen, lastSeenAt: seen, seenCount: 1, userTitle: "", aiTitle: "", summary,
-    tags: [], projects: [], originalNames: [], clients: ["agy"], sources: [{ ...src, via: "test" }],
-    observations: texts.map((text, i) => ({ ...src, conversationId: "obs", level: "overview", id: "obs_" + i, text })),
-  };
-  const file = vault.absPath(vault.noteRelPath(sha256));
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(doc));
-  return file;
 }
 
 test("cursor-only pages retain order and metadata across real ingestion and a lastSeenAt edit", t => {
@@ -214,61 +196,6 @@ test("cheap filters and metadata coverage precede note I/O; both sources and obs
   assert.equal(full.items[1].hit.text, "needle");
   assert.equal(read.mock.callCount(), 4);
   assert.equal(locks.mock.callCount(), 0);
-});
-
-test("128-note cutoff returns a resumable empty page; time and limit also stop before the next read", t => {
-  const ctx = fixture(t, rows(129), noTimeout);
-  for (let n = 1; n <= 129; n++) note(ctx, n, [n === 129 ? "needle" : "miss"]);
-  const read = t.mock.method(IrisVault.prototype, "loadNoteDoc");
-  const first = ctx.query(deep);
-  assert.ok(first.nextCursor);
-  assert.deepEqual(first, { items: [], scanned: 128, nextCursor: first.nextCursor });
-  assert.equal(read.mock.callCount(), 128);
-  const last = ctx.query({ cursor: first.nextCursor });
-  assert.equal(last.matched, 1);
-  assert.equal(last.scanned, 129);
-  assert.equal(last.items[0].ref, ref(129));
-  assert.equal(last.nextCursor, null);
-  let clock = 0;
-  ctx.queries.scan.now = () => clock++ * 50;
-  const timed = ctx.query({ conversationId: "absent" });
-  assert.deepEqual(timed, { items: [], scanned: 2, nextCursor: timed.nextCursor });
-  assert.ok(timed.nextCursor);
-  assert.equal(read.mock.callCount(), 131);
-  const one = ctx.query({ conversationId: "c", limit: 1 });
-  assert.equal(one.scanned, 1);
-  assert.equal(one.matched, undefined);
-  assert.equal(one.items.length, 1);
-  assert.equal(read.mock.callCount(), 132);
-});
-
-test("4 MiB budget charges actual reads, defers a valid non-fitting note, and reports oversize/missing/broken notes", t => {
-  const ctx = fixture(t, rows(6), noTimeout);
-  const cap = 4 * 1024 * 1024;
-  const first = note(ctx, 1);
-  const pad = (file, length) => fs.appendFileSync(file, " ".repeat(length - fs.statSync(file).size));
-  pad(first, cap - 10);
-  note(ctx, 2, ["needle"]);
-  const oversized = note(ctx, 3);
-  fs.truncateSync(oversized, cap + 1);
-  fs.writeFileSync(note(ctx, 4), "{");
-  // 5 is missing altogether.
-  note(ctx, 6, ["needle"]);
-  const initial = ctx.query(deep);
-  assert.ok(initial.nextCursor);
-  assert.deepEqual(initial, { scanned: 1, items: [], nextCursor: initial.nextCursor });
-  const last = ctx.query({ cursor: initial.nextCursor });
-  assert.deepEqual(last.items.map(item => item.ref), [ref(2), ref(6)]);
-  assert.equal(last.skipped, 3);
-  assert.equal(last.scanned, 6);
-  assert.equal(last.matched, 2);
-  assert.equal(last.nextCursor, null);
-  pad(first, cap);
-  const read = t.mock.method(IrisVault.prototype, "loadNoteDoc");
-  const exact = ctx.query({ conversationId: "C" });
-  assert.equal(exact.scanned, 1);
-  assert.equal(read.mock.callCount(), 1);
-  assert.ok(exact.nextCursor);
 });
 
 test("a deep hit rejected by the byte frame is retained exactly once and not re-read", t => {

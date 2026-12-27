@@ -2,6 +2,19 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.9] - 2026-12-27
+
+### Fixed
+
+- CLI `index`, `note --read` and `verify` now leave the vault, preferences, locks and logs untouched. Interrupted imports report when a temporary hard link needs repair.
+- Progressive JPEGs with 65–1024 scans are archived without decoding; files with more scans are rejected. Sequential JPEGs must cover each component exactly once for pixel operations.
+- Long conversation IDs no longer prevent the App from opening. Cancelled prewarms release their reservations without interrupting newer requests.
+
+### Changed
+
+- Run `npm test` for fast checks, `npm run test:integration` for integration, `npm run test:upgrade` for historical upgrades or `npm run test:all` for all three. Each of six CI jobs runs the suites separately. The 81 upgrade cases cover 28 installer releases, 17 releases each for governance, recovery and rollback, and two v0.1.2 cases.
+- Staged packages keep only the `test`, `mcp` and `cli` scripts. Vault v1, settings, runtime dependencies and all 21 tools remain compatible.
+
 ## [0.5.8] - 2026-12-27
 
 ### Changed
@@ -392,6 +405,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.5.9]: https://github.com/MiraCeo/agy-iris/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/MiraCeo/agy-iris/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/MiraCeo/agy-iris/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/MiraCeo/agy-iris/compare/v0.5.5...v0.5.6

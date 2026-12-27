@@ -1,22 +1,16 @@
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import jpeg from "jpeg-js";
-import { PNG } from "pngjs";
 import {
-  MAX_DECODE_FILE_BYTES, STREAM_HASH_THRESHOLD, assertPngStructure, needsImageProbe,
-  parseImageHeader, pixelOpsReason, pixelOpsSupported, probeImageFile, readDecodeBuffer,
+  MAX_DECODE_FILE_BYTES, MAX_PROGRESSIVE_JPEG_SCANS, STREAM_HASH_THRESHOLD, assertPngStructure,
+  needsImageProbe, parseImageHeader, pixelOpsReason, pixelOpsSupported, probeImageFile,
+  readDecodeBuffer,
 } from "../src/headers.mjs";
+import { cropRef, overviewRef } from "../src/imaging.mjs";
 import { IrisVault } from "../src/vault.mjs";
-
-function makePng(w, h) {
-  const png = new PNG({ width: w, height: h });
-  png.data.fill(128);
-  return PNG.sync.write(png);
-}
+import { makeJpeg, makePng, segment, soi, tmpInput } from "./fixtures/headers-fixtures.mjs";
 
 function make16BitPngHeader(w, h) {
   // Minimal valid 33-byte PNG signature + IHDR with bitDepth=16, colorType=6
@@ -32,11 +26,6 @@ function make16BitPngHeader(w, h) {
   buf[27] = 0;
   buf[28] = 0;
   return buf;
-}
-
-function makeJpeg(w, h) {
-  const data = Buffer.alloc(w * h * 4, 200);
-  return Buffer.from(jpeg.encode({ width: w, height: h, data }, 85).data);
 }
 
 function makeJpegWithExifOrientation(w, h, orientation) {
@@ -321,15 +310,6 @@ test("PNG preflight bounds row and chunk counts, requires ordered chunks, palett
   assert.throws(() => check(header, pixels, end), /ROW_LIMIT/);
 });
 
-function segment(marker, data) {
-  const b = Buffer.alloc(4 + data.length);
-  b[0] = 0xff;
-  b[1] = marker;
-  b.writeUInt16BE(data.length + 2, 2);
-  b.set(data, 4);
-  return b;
-}
-const soi = Buffer.from([255, 216]);
 const eoi = Buffer.from([255, 217]);
 const entropy = Buffer.from([1, 2, 255, 0, 217, 3, 255, 208, 4, 255, 215, 5]);
 function sof(factors, marker = 0xc0, w = 17, h = 19) {
@@ -339,6 +319,66 @@ function sof(factors, marker = 0xc0, w = 17, h = 19) {
 function sos(ids, start = 0, end = 63) {
   return segment(0xda, [ids.length, ...ids.flatMap(id => [id, 0]), start, end, 0]);
 }
+
+function progressive(scans) {
+  const scan = Buffer.concat([sos([1], 0, 0), entropy]);
+  return Buffer.concat([soi, sof([17], 0xc2), ...Array(scans).fill(scan), eoi]);
+}
+
+test("progressive JPEG scan limits distinguish decoding, archive-only and invalid images", () => {
+  assert.equal(MAX_PROGRESSIVE_JPEG_SCANS, 64);
+  for (const count of [1, 64, 65, 1024]) {
+    const bytes = progressive(count);
+    const header = parseImageHeader(bytes);
+    assert.equal(header.supportedJPEG, count <= 64);
+    assert.equal(pixelOpsSupported({ ...header, bytes: bytes.length }), count <= 64);
+  }
+  for (const count of [0, 1025]) {
+    assert.throws(() => parseImageHeader(progressive(count)), { code: "INVALID_IMAGE" });
+  }
+  const over = progressive(1025);
+  const prefix = over.subarray(0, -entropy.length - eoi.length);
+  assert.throws(() => parseImageHeader(prefix, over.length, () => assert.fail("read past SOS 1025")),
+    { code: "INVALID_IMAGE" });
+});
+
+test("sequential JPEG decoding requires each component exactly once across all scans", () => {
+  for (const marker of [0xc0, 0xc1]) {
+    const supported = (...scans) => parseImageHeader(Buffer.concat([
+      soi, sof([17, 17, 17], marker), ...scans.flatMap(ids => [sos(ids), entropy]), eoi,
+    ])).supportedJPEG;
+    assert.equal(supported([1], [2], [3]), true);
+    assert.equal(supported([1], [2, 3]), true);
+    assert.equal(supported([1], [1], [2]), false);
+    assert.equal(supported([1, 2], [2, 3]), false);
+    assert.equal(supported([1], [2]), false);
+    assert.throws(() => supported([1], [2, 2]), { code: "INVALID_IMAGE" });
+  }
+});
+
+test("65-scan progressive JPEG archives intact but cannot reach jpeg.decode, even with a stale index", t => {
+  const input = tmpInput(t);
+  const vault = new IrisVault(path.join(path.dirname(input), "vault"));
+  const decoder = t.mock.method(jpeg, "decode");
+  const bytes = progressive(65);
+  fs.writeFileSync(input, bytes);
+  const item = vault.ingestFile(input);
+  assert.equal(item.archiveCommitted, true);
+  assert.deepEqual(fs.readFileSync(item.blobPath), bytes);
+  assert.equal(item.pixelOpsSupported, false);
+  assert.equal(item.pixelOpsReason, "UNSUPPORTED_JPEG");
+  assert.equal(vault.verify().ok, true);
+  const check = () => {
+    assert.throws(() => overviewRef(vault, item.sha256), /UNSUPPORTED_JPEG/);
+    assert.throws(() => cropRef(vault, item.sha256, { boxes: [{ x: 0, y: 0, w: 1, h: 1 }] }), /UNSUPPORTED_JPEG/);
+    assert.equal(decoder.mock.callCount(), 0);
+  };
+  check();
+  const index = vault.loadIndex();
+  index.items[item.sha256].supportedJPEG = true;
+  fs.writeFileSync(vault.indexPath, JSON.stringify(index));
+  check();
+});
 
 test("JPEG marker walker ignores embedded EOIs, survives scan escapes/restarts, fill and progressive scans", () => {
   const nested = Buffer.concat([soi, sof([17]), sos([1]), entropy, eoi]);
@@ -430,52 +470,6 @@ test("JPEG memory model matches jpeg-js byte boundary and includes every DQT/DHT
   }
 });
 
-function tmpInput(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-iris-headers-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const input = path.join(dir, "input.png");
-  fs.writeFileSync(input, makePng(1, 1));
-  return input;
-}
-
-test("4 MiB is inclusive for buffered hashing; larger and forced probes stream and finish short writes", t => {
-  const input = tmpInput(t);
-  const stage = input + ".stage";
-  const stagePath = () => stage;
-  const limit = 4 * 1024 * 1024;
-  assert.equal(STREAM_HASH_THRESHOLD, limit);
-  const write = fs.writeSync;
-  t.mock.method(fs, "writeSync", (fd, data, offset, size, pos) =>
-    write(fd, data, offset, Math.min(size, 32 * 1024), pos));
-  for (const [size, forceStream] of [[limit - 1, false], [limit, false], [limit + 1, false], [1024, true]]) {
-    fs.truncateSync(input, size);
-    const data = fs.readFileSync(input);
-    const chunks = [];
-    const result = probeImageFile(input, {
-      decode: true, forceStream, stagePath, onStreamChunk: chunk => chunks.push(chunk.length),
-    });
-    assert.equal(result.bytes, size);
-    assert.equal(result.sha256, crypto.createHash("sha256").update(data).digest("hex"));
-    assert.deepEqual(result.header, parseImageHeader(data));
-    if (size <= limit && !forceStream) {
-      assert.deepEqual(result.buf, data);
-      assert.deepEqual(chunks, []);
-      assert.equal(result.stagedPath, undefined);
-      assert.equal(fs.existsSync(stage), false);
-    } else {
-      assert.equal(result.buf, undefined);
-      assert.equal(result.stagedPath, stage);
-      assert.deepEqual(chunks, forceStream ? [size] : [...Array(16).fill(256 * 1024), 1]);
-      assert.deepEqual(fs.readFileSync(stage), data);
-      fs.unlinkSync(stage);
-      const readOnly = probeImageFile(input, { forceStream });
-      assert.equal(readOnly.sha256, result.sha256);
-      assert.equal(readOnly.buf, undefined);
-      assert.equal(readOnly.stagedPath, undefined);
-    }
-  }
-});
-
 test("JPEG APP1/APP2 beyond 64 KiB: positional EXIF and SOF match buffered and staged probes", t => {
   const input = tmpInput(t);
   const jpeg = Buffer.concat([
@@ -550,37 +544,6 @@ test("stream mutation or a rejected header cleans the owned stage before returni
   assert.equal(fs.existsSync(stage), false);
 });
 
-test("vault edits claim the streamed stage and release it after commit, dedupe and pre-lock rejection", t => {
-  const input = tmpInput(t);
-  const vault = new IrisVault(path.join(path.dirname(input), "vault"));
-  const app = segment(0xe2, Buffer.alloc(65533));
-  fs.writeFileSync(input, Buffer.concat([soi, ...Array(64).fill(app), makeJpeg(4, 3).subarray(2)]));
-  const probe = t.mock.method(vault, "probeLocalFile").mock;
-  const rmdir = fs.rmdirSync;
-  const stagedAtRelease = [];
-  t.mock.method(fs, "rmdirSync", (dir, ...args) => {
-    const stage = probe.calls.at(-1)?.result?.stagedPath;
-    if (dir === vault.lockPath && stage) stagedAtRelease.push(fs.existsSync(stage));
-    return rmdir(dir, ...args);
-  });
-  const first = vault.ingestFile(input);
-  assert.equal(first.archiveCommitted, true);
-  const again = vault.ingestFile(input);
-  assert.equal(again.sha256, first.sha256);
-  assert.equal(again.deduplicated, true);
-  assert.throws(() => vault.ingestFile(input, { beforeIngest() { throw new Error("reject snapshot"); } }),
-    /reject snapshot/);
-  assert.equal(probe.callCount(), 3);
-  assert.deepEqual(stagedAtRelease, [false, false], "no staging hardlink survives writer unlock");
-  for (const { result } of probe.calls) {
-    assert.equal(result.buf, undefined);
-    assert.equal(path.dirname(result.stagedPath), vault.blobsDir);
-    assert.equal(fs.existsSync(result.stagedPath), false);
-  }
-  assert.equal(fs.statSync(first.blobPath).nlink, 1);
-  assert.equal(vault.verify().ok, true);
-});
-
 test("bounded file reads use the opened fd and reject shrink/growth, even when fstat stays stale", t => {
   const input = tmpInput(t);
   const valid = fs.readFileSync(input);
@@ -620,49 +583,4 @@ test("equal sizes cannot hide one-nanosecond mtime or ctime changes on the input
     assert.equal(fds.length, 2);
     assert.equal(fds[0], fds[1]);
   }
-});
-
-test("large input: reject decode before reading, spool or hash in bounded chunks, flush and clean failures", t => {
-  const input = tmpInput(t);
-  const staged = input + ".tmp";
-  const size = MAX_DECODE_FILE_BYTES + 1;
-  fs.truncateSync(input, size);
-  const read = fs.readSync;
-  let reads = 0;
-  t.mock.method(fs, "readSync", (fd, buf, pos, n, off) => {
-    reads++;
-    assert.ok(buf.length <= 256 * 1024);
-    return read(fd, buf, pos, n, off);
-  });
-  const readFile = t.mock.method(fs, "readFileSync", () => { throw new Error("unbounded read"); });
-  const stagePath = () => staged;
-  assert.throws(() => probeImageFile(input, { decode: true, stagePath }), /100 MiB/);
-  assert.throws(() => readDecodeBuffer(input), /100 MiB/);
-  assert.equal(reads, 0);
-  assert.throws(() => probeImageFile(input, { decode: h => h.width === 1, stagePath }), /100 MiB/);
-  assert.equal(reads, 1);
-  assert.equal(fs.existsSync(staged), false);
-  const sync = t.mock.method(fs, "fsyncSync");
-  const snapshot = probeImageFile(input, { decode: () => false, stagePath });
-  assert.equal(snapshot.buf, undefined);
-  assert.equal(snapshot.stagedPath, staged);
-  assert.equal(snapshot.bytes, size);
-  assert.equal(sync.mock.callCount(), 1);
-  assert.equal(fs.statSync(staged).size, size);
-  const readOnly = probeImageFile(staged);
-  assert.equal(readOnly.sha256, snapshot.sha256);
-  assert.equal(readOnly.stagedPath, undefined);
-  const hash = crypto.createHash("sha256");
-  const png = makePng(1, 1);
-  hash.update(png);
-  const zeros = Buffer.alloc(256 * 1024);
-  for (let left = size - png.length; left > 0; left -= zeros.length) hash.update(zeros.subarray(0, left));
-  assert.equal(snapshot.sha256, hash.digest("hex"));
-  assert.throws(() => probeImageFile(input, { stagePath }), /EEXIST/);
-  assert.equal(fs.statSync(staged).size, size, "open failure must not remove an existing file");
-  fs.unlinkSync(staged);
-  sync.mock.mockImplementation(() => { throw new Error("injected fsync failure"); });
-  assert.throws(() => probeImageFile(input, { stagePath }), /injected fsync/);
-  assert.equal(fs.existsSync(staged), false);
-  assert.equal(readFile.mock.callCount(), 0);
 });

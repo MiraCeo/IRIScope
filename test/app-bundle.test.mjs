@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,12 +11,15 @@ import * as source from "../app/i18n.mjs";
 import { appPlugin, bundleBudget, checkCSS, compactHTML, compileMessages, jsGroup, pruneBuildSchemas2026,
   stripDescribeCalls, stubJSONSchemaProcessors, stubToJSONSchema, verifyExtAppsProtocol } from "../scripts/build-app.mjs";
 import { runNode } from "./run-node.mjs";
+import { RELEASE_VERSION } from "./fixtures/app-protocol-fixtures.mjs";
 
 const assets = new URL("../assets/", import.meta.url);
 const file = new URL("app.html", assets);
 const shipped = fs.readFileSync(file);
 
-test("v0.5.8 App stays within the 436 KiB release regression budget", () => {
+test("the released App stays within the 436 KiB regression budget", () => {
+  assert.equal(RELEASE_VERSION, "0.5.9");
+  assert.ok(shipped.includes(RELEASE_VERSION));
   assert.ok(shipped.length <= 436 * 1024, `App: ${shipped.length} B`);
 });
 
@@ -94,6 +98,22 @@ test("only static message keys and error fallbacks compile, not titles or substi
   assert.match(html, /DELETE_TOKEN_EXPIRED:\d+/);
 });
 
+test("message compilation distinguishes control-header regexes, division and nested templates", () => {
+  const index = Object.keys(source.en).indexOf("设置") + 1;
+  const raw = [
+    'if (ok && f(x)) /* example */ /msg("设置")/.test(s);',
+    'while (next()) /key("not in catalog")/.exec(s);',
+    'for (let i = 0; i < n; i++) /[\\/]t("设置")/g.test(s);',
+    'with (scope) /errorLabel(err?.code, "设置")/.test(s);',
+    'const template = `key("missing") ${fn(`msg("设置") ${t("设置")}`, /}/)}`;',
+    'const quoted = "key(\\"missing\\")"; /* t("设置") */ // msg("设置")',
+    'obj /* gap */ . msg("设置"); obj?.key("missing"); errorLabel(code(), "设置");',
+  ].join("\n");
+  const calls = 'f() / msg("设置") / 2; obj.if() / t("设置"); errorLabel(err?.cause.code, "设置", x); key("设置")';
+  const expected = `f() / msg(${index}) / 2; obj.if() / t(${index}); errorLabel(err?.cause.code, ${index}, x); ${index}`;
+  assert.equal(compileMessages(raw + "\n" + calls), raw + "\n" + expected);
+});
+
 test("ext-apps descriptions must be pure literals and match the pinned count and protocol", () => {
   const untouched = '/* x.describe("ignored") */ const text = ".describe(bad)"; // .describe(1)\n';
   const source = String.raw`a.describe("a ) \"(\\").b.describe('it\'s (ok)').c` +
@@ -108,6 +128,28 @@ test("ext-apps descriptions must be pure literals and match the pinned count and
   assert.throws(() => verifyExtAppsProtocol(sdk.replace("01-26", "07-28")), /LATEST_PROTOCOL_VERSION/);
   assert.throws(() => verifyExtAppsProtocol(sdk.replace("X as", "Y as")), /LATEST_PROTOCOL_VERSION/);
   assert.throws(() => verifyExtAppsProtocol("// " + sdk), /LATEST_PROTOCOL_VERSION/);
+});
+
+test("ext-apps protocol requires one locally declared, pinned and unreassigned export", () => {
+  const binding = 'P="2026-01-26"';
+  const expose = 'export { /* X as LATEST_PROTOCOL_VERSION */ P as LATEST_PROTOCOL_VERSION, }';
+  const sdk = 'var ' + binding + ', WQ="ui/open-link";';
+  const reject = code => assert.throws(() => verifyExtAppsProtocol(code), /LATEST_PROTOCOL_VERSION/, code);
+  for (const keyword of ["var", "let", "const"]) {
+    assert.equal(verifyExtAppsProtocol(`${keyword} X=f(1,2), /* pin */ ${binding}, Y=[1,2];${expose}`), true);
+  }
+  assert.equal(verifyExtAppsProtocol('const LATEST_PROTOCOL_VERSION="2026-01-26";export{LATEST_PROTOCOL_VERSION}'), true);
+  assert.equal(verifyExtAppsProtocol(sdk + 'function f(){let P="x"; P++;} obj.P = 1; ++obj.P;' +
+    'P == y; P === y; P != y; P !== y; P <= y; P >= y; const f2 = P => P;' + expose), true);
+  reject('var X="2026-01-26", P="changed";' + expose);
+  reject(sdk + expose + ' /* indirect */ from "./other.js"');
+  reject(sdk + expose + ";" + expose);
+  reject(sdk + "export {P as LATEST_PROTOCOL_VERSION, WQ as LATEST_PROTOCOL_VERSION}");
+  reject("function f(){" + sdk + "}" + expose);
+  reject(sdk + sdk + expose);
+  reject('const ' + binding + ' + "suffix";' + expose);
+  for (const write of ["P = other", "P += 1", "P /= 2", "P >>>= 2", "P **= 2", "P ??= x",
+    "P &&= x", "P ||= x", "P++", "++P", "P--", "--P", "(P) = x", "++(P)"]) reject(sdk + write + ";" + expose);
 });
 
 test("only a unique, balanced 2026 schema builder can be pruned", () => {
@@ -276,18 +318,33 @@ test("pruned App negotiates, receives host notifications and validates tool and 
   await assert.rejects(createApp().connect(createTransport()), /invalid result/i);
 });
 
+function assetSnapshot() {
+  const { ino, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
+  return [ino, mtimeNs, ctimeNs, fs.readdirSync(assets).sort()];
+}
+
+test("invalid build flags fail before touching the shipped App", () => {
+  const before = assetSnapshot();
+  for (const args of [["--chek"], ["--check", "--check"], ["--check", "--other"], ["extra"]]) {
+    const child = spawnSync(process.execPath, ["scripts/build-app.mjs", ...args], {
+      encoding: "utf8", windowsHide: true, timeout: 15_000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /Usage: node scripts\/build-app\.mjs \[--check\]/);
+    assert.deepEqual(assetSnapshot(), before);
+    assert.ok(fs.readFileSync(file).equals(shipped));
+  }
+});
+
 test("--check twice is read-only and reports deterministic, fully attributed App bytes", async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-bundle-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
-  const snapshot = () => {
-    const { ino, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
-    return [ino, mtimeNs, ctimeNs, fs.readdirSync(assets).sort()];
-  };
-  const before = snapshot();
+  const before = assetSnapshot();
   const check = () => runNode(tmp, ["scripts/build-app.mjs", "--check"]);
   const report = await check();
   assert.equal(await check(), report);
-  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(assetSnapshot(), before);
   assert.ok(fs.readFileSync(file).equals(shipped));
 
   const lines = report.trimEnd().split(/\r?\n/);
@@ -298,7 +355,7 @@ test("--check twice is read-only and reports deterministic, fully attributed App
     "Bundler overhead", "HTML shell", "Inline transformation delta"]) {
     const [, name, bytes] = lines.shift().match(/^(.+): (-?\d+) B$/);
     assert.equal(name, group);
-    if (group === "Other vendor") assert.equal(Number(bytes), 0, "Option 2A permits no other vendor code");
+    if (group === "Other vendor") assert.equal(Number(bytes), 0, "the bundled App permits no other vendor code");
     if (group !== "Inline transformation delta") assert.ok(Number(bytes) >= 0);
     sum += Number(bytes);
   }

@@ -8,6 +8,7 @@ import { refreshBindings, setLocale } from "../app/i18n.mjs";
 import { formatLabelTime, formatQueueName, getShowSeconds, setShowSeconds } from "../app/pills.mjs";
 import { createPointer } from "../app/pointer.mjs";
 import { dom, fire, mountApp } from "./app-fixture.mjs";
+import { makeConsumptionWatermark } from "./fixtures/app-protocol-fixtures.mjs";
 
 function setup(t, call, { history = async () => ({}), ...hooks } = {}) {
   let capture;
@@ -25,9 +26,7 @@ function setup(t, call, { history = async () => ({}), ...hooks } = {}) {
 }
 
 test("setCompact is opt-in and survives warning tray and queue changes without replacing the drop target", async t => {
-  const { root, capture } = setup(t, async () => ({
-    epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: [],
-  }));
+  const { root, capture } = setup(t, async () => makeConsumptionWatermark());
   const [, drop, , tray] = root.children;
   assert.equal(root.dataset.compact, "false");
   capture.setCompact(1);
@@ -62,9 +61,7 @@ const sent = {
 const full = { ...sent, sha256: "d".repeat(64), region: null, userTitle: "Full" };
 const currentReceipt = { ok: true, action: "clearHistory", scope: "current", changed: true,
   clearedConversations: 1, clearedEntries: 2, revision: 3 };
-const watermark = async (_, { items }) => ({
-  epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: items.map(() => null),
-});
+const watermark = async (_, { items }) => makeConsumptionWatermark(items);
 function visible(node) {
   return node.hidden ? [] : [node, ...node.children.flatMap(visible)];
 }
@@ -486,12 +483,12 @@ for (const hasHistory of [true, false]) {
   });
 }
 
-test("1A: unavailable history does not block capture; a consuming poll discovers history without manual refresh", async t => {
+test("capture history: unavailable history does not block capture; a consuming poll discovers history without manual refresh", async t => {
   let poll, consumed = false;
   t.mock.method(globalThis, "setTimeout", fn => (poll = fn));
   const { root, capture } = setup(t, async (_, { items }) => {
     consumed = !!items.length;
-    return { epoch: "E", vaultKey: "V", conversationId: "A", seq: consumed ? 2 : 1, consumed: items.map(() => 2) };
+    return makeConsumptionWatermark(items, { seq: consumed ? 2 : 1, consumed: items.map(() => 2) });
   }, {
     history: async () => {
       if (!consumed) throw new Error("unsupported argument");
@@ -506,7 +503,7 @@ test("1A: unavailable history does not block capture; a consuming poll discovers
   assert.ok(byClass(root, "capture-history-toggle"));
 });
 
-test("1A: one lazy thumbnail per image is released on deletion; stale cards cannot queue a deleted record", async t => {
+test("capture history: one lazy thumbnail per image is released on deletion; stale cards cannot queue a deleted record", async t => {
   const urls = [], revoked = [], reads = [];
   t.mock.method(URL, "createObjectURL", () => "blob:" + urls.push(1));
   t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
@@ -529,7 +526,7 @@ test("1A: one lazy thumbnail per image is released on deletion; stale cards cann
   assert.deepEqual(capture.queueSnapshot().items, []);
 });
 
-test("1A: manual refresh works without a queue; delete, generation and A → B → A fence late history reads", async t => {
+test("capture history: manual refresh works without a queue; delete, generation and A → B → A fence late history reads", async t => {
   const full = { conversationId: "A", history: [sent] };
   let reply;
   const { root, capture } = setup(t, async () => ({}), { history: async () => reply });
@@ -586,7 +583,7 @@ test("P2-01: detail cancels the poll timer and blocks focus checks; returning ch
   const { root, capture, doc } = setup(t, async (name, { items }) => {
     calls.push([name, items.length]);
     if (hold) await hold;
-    return { epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: items.map(() => null) };
+    return makeConsumptionWatermark(items);
   });
   const image = { sha256: "f".repeat(64), width: 12, height: 32, pixelOpsSupported: false };
   assert.equal(await capture.attach(image), "attached");
@@ -669,9 +666,7 @@ test("P2-05: document paste and file drops cannot create invisible upload jobs w
 });
 
 test("queue snapshot tracks live visibility and exposes draft order independently of capture.busy", async t => {
-  const { root, capture, doc } = setup(t, async (_, { items }) => ({
-    epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: items.map(() => null),
-  }));
+  const { root, capture, doc } = setup(t, watermark);
   const first = capture.queueSnapshot();
   assert.equal(first.captureRoot, root);
   assert.equal(first.rail.className, "queue-rail");
@@ -772,7 +767,7 @@ test("navigating away after commit leaves the upload receipt intact and never re
   assert.deepEqual(calls, ["ingest_begin", "ingest_chunk", "ingest_commit"]);
 });
 
-test("1A history cards apply EXIF orientation and clicking active sentTab stays idempotent when queued", async t => {
+test("history cards apply EXIF orientation and clicking active sentTab stays idempotent when queued", async t => {
   const sha = "c".repeat(64);
   const historyItem = {
     sha256: sha, region: null, consumedAt: Date.now(), userTitle: "Rotated",
@@ -783,13 +778,11 @@ test("1A history cards apply EXIF orientation and clicking active sentTab stays 
   let showMeta;
   const { root, capture } = setup(t, async (name, args) => {
     if (name === "consumption") {
-      return { epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: args.items.map(() => null) };
+      return makeConsumptionWatermark(args.items);
     }
     throw new Error("unexpected " + name);
   }, {
-    history: async () => ({
-      epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: [], history: [historyItem],
-    }),
+    history: async () => makeConsumptionWatermark([], { history: [historyItem] }),
     loadImage: async () => {
       showMeta = {
         blob: new Blob(["x"], { type: "image/png" }),
@@ -823,7 +816,7 @@ test("1A history cards apply EXIF orientation and clicking active sentTab stays 
   assert.equal(img.classList.contains("swap"), true);
 });
 
-test("1A audit P2: multi-region/mixed placeholder cards show full dimensions; focus restores on hidden controls without stealing visible clear", async t => {
+test("capture history: multi-region/mixed placeholder cards show full dimensions; focus restores on hidden controls without stealing visible clear", async t => {
   const sha = "e".repeat(64);
   const now = Date.now();
   const base = {
@@ -839,16 +832,14 @@ test("1A audit P2: multi-region/mixed placeholder cards show full dimensions; fo
       throw new Error("cancelled");
     }
     if (name === "consumption") {
-      return { epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: args.items.map(() => null) };
+      return makeConsumptionWatermark(args.items);
     }
     throw new Error("unexpected " + name);
   }, {
-    history: async () => ({
-      epoch: "E", vaultKey: "V", conversationId: "A", seq: 1, consumed: [], history: [
-        { ...base, region: { x: 10, y: 20, w: 160, h: 40 }, consumedAt: now },
-        { ...base, region: null, consumedAt: now - 1000 },
-      ],
-    }),
+    history: async () => makeConsumptionWatermark([], { history: [
+      { ...base, region: { x: 10, y: 20, w: 160, h: 40 }, consumedAt: now },
+      { ...base, region: null, consumedAt: now - 1000 },
+    ] }),
   });
   await tick();
   const [picker, drop, , tray, toggle] = root.children;

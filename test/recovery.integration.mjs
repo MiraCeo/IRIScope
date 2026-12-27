@@ -85,29 +85,32 @@ for (const at of ["staged", "pending", "blob", "note", "index", "cleanup", "owne
         assert.deepEqual(saved.observations.map(o => [o.id, o.text]), [["obs_1", "once"]]);
       }
     }
-    // The blob staging link lives through the entire commit, including
-    // the first note link and index publication, until finally runs.
-    if (!["blob", "note", "index", "cleanup"].includes(at)) {
+    // Only a crash at the link itself leaves that publication's alias.
+    const blobLinks = Number(at === "blob"), noteLinks = Number(at === "note");
+    if (committed) {
+      assert.equal(fs.lstatSync(blob).nlink, 1 + blobLinks);
+      assert.equal(fs.lstatSync(note).nlink, 1 + noteLinks);
+    }
+    if (!blobLinks && !noteLinks) {
       assert.equal(vault.verify().ok, true);
       assert.equal(vault.rebuildIndex().ok, true);
       return;
     }
-    const noteLinks = Number(at === "note");
     const diagnostic = vault.verify();
     assert.equal(diagnostic.ok, false);
     assert.equal(diagnostic.code, "HARDLINK_REPAIR_REQUIRED");
     assert.equal(diagnostic.repairRequired, true);
-    assert.equal(diagnostic.repairableBlobLinks, 1);
+    assert.equal(diagnostic.repairableBlobLinks, blobLinks);
     assert.equal(diagnostic.repairableNoteLinks, noteLinks);
     assert.match(diagnostic.errors.join(" "), /rebuild-index --repair-links/);
     assert.deepEqual(vault.verifyReadOnly(), diagnostic);
     const index = fs.readFileSync(vault.indexPath);
     assert.throws(() => vault.rebuildIndex(), /--repair-links/);
     assert.deepEqual(fs.readFileSync(vault.indexPath), index);
-    assert.equal(fs.lstatSync(blob).nlink, 2);
+    assert.equal(fs.lstatSync(blob).nlink, 1 + blobLinks);
     assert.equal(fs.lstatSync(note).nlink, 1 + noteLinks);
     const repaired = vault.rebuildIndex({ repairLinks: true });
-    assert.equal(repaired.repairedBlobLinks, 1);
+    assert.equal(repaired.repairedBlobLinks, blobLinks);
     assert.equal(repaired.repairedNoteLinks, noteLinks);
     assert.equal(fs.lstatSync(blob).nlink, 1);
     assert.equal(fs.lstatSync(note).nlink, 1);
@@ -145,14 +148,130 @@ test("direct repair never takes over the crashed writer's lock or clears the int
   assert.throws(() => vault.rebuildIndex(), /--repair-links/);
   assert.deepEqual(fs.readFileSync(intent), pending);
   assert.equal(fs.existsSync(vault.indexPath), false);
-  assert.equal(fs.lstatSync(blob).nlink, 2);
+  assert.equal(fs.lstatSync(blob).nlink, 1);
   assert.equal(fs.lstatSync(note).nlink, 2);
   const repaired = vault.rebuildIndex({ repairLinks: true });
-  assert.equal(repaired.repairedBlobLinks, 1);
+  assert.equal(repaired.repairedBlobLinks, 0);
   assert.equal(repaired.repairedNoteLinks, 1);
   assert.equal(fs.existsSync(intent), false);
   assert.deepEqual(fs.readFileSync(note), raw);
   assert.equal(vault.loadIndex().items[sha].seenCount, 1);
+  assert.equal(vault.verify().ok, true);
+});
+
+for (const failure of ["blob", "blob + note", "note + sync"]) {
+  test("persistent publication unlink EPERM: " + failure + " requires one explicit repair", t => {
+    const { vault, file, sha, intent, blob, note } = fixture(t);
+    const blobLinks = Number(failure.includes("blob")), noteLinks = Number(failure.includes("note"));
+    const unlink = fs.unlinkSync;
+    const fault = t.mock.method(fs, "unlinkSync", tmp => {
+      if (tmp.endsWith(".tmp") && ((blobLinks && path.dirname(tmp) === path.dirname(blob)) ||
+          (noteLinks && path.dirname(tmp) === path.dirname(note)))) {
+        throw Object.assign(new Error("EPERM on publication alias"), { code: "EPERM" });
+      }
+      unlink(tmp);
+    });
+    const sync = vault.syncDir.bind(vault);
+    const barrier = t.mock.method(vault, "syncDir", dir => {
+      if (failure === "blob + note" && dir === path.dirname(blob)) throw new Error("blob flush failed");
+      if (failure === "note + sync" && dir === path.dirname(note)) throw new Error("note flush failed");
+      sync(dir);
+    });
+    const receipt = vault.appendNote(file, entry);
+    fault.mock.restore();
+    barrier.mock.restore();
+    assert.equal(receipt.noteCommitted, true);
+    assert.equal(receipt.code, "HARDLINK_REPAIR_REQUIRED");
+    assert.equal(receipt.indexUpdated, false);
+    assert.equal(receipt.recovery, "rebuild-index");
+    assert.equal(receipt.pendingRecovery, true);
+    assert.equal(receipt.retryable, false);
+    if (blobLinks) assert.match(receipt.pendingError, /EPERM on publication alias/);
+    if (noteLinks) assert.match(receipt.pendingError, /Note cleanup/);
+    if (failure === "blob + note") assert.match(receipt.pendingError, /blob flush failed/);
+    if (failure === "note + sync") assert.match(receipt.pendingError, /Note sync: note flush failed/);
+    assert.equal(fs.existsSync(vault.indexPath), false);
+    assert.equal(fs.lstatSync(blob).nlink, 1 + blobLinks);
+    assert.equal(fs.lstatSync(note).nlink, 1 + noteLinks);
+    const raw = fs.readFileSync(note), pending = fs.readFileSync(intent);
+    assert.throws(() => vault.rebuildIndex(), { code: "HARDLINK_REPAIR_REQUIRED" });
+    assert.deepEqual(fs.readFileSync(intent), pending);
+    for (const expected of [[blobLinks, noteLinks], [0, 0]]) {
+      const result = vault.rebuildIndex({ repairLinks: true });
+      assert.deepEqual([result.repairedBlobLinks, result.repairedNoteLinks], expected);
+      assert.equal(fs.existsSync(intent), false);
+      assert.equal(fs.lstatSync(blob).nlink, 1);
+      assert.equal(fs.lstatSync(note).nlink, 1);
+      assert.deepEqual(fs.readFileSync(note), raw);
+      assert.equal(vault.loadIndexRaw().items[sha].seenCount, 1);
+      assert.equal(vault.verify().ok, true);
+    }
+  });
+}
+
+test("verified EEXIST plus a stuck independent staging file is not a publication hardlink", t => {
+  const { vault, file, sha, intent, blob } = fixture(t);
+  const { linkSync, unlinkSync } = fs;
+  let staged, denied = 0;
+  t.mock.method(fs, "linkSync", (src, dst) => {
+    if (dst === blob) {
+      staged = src;
+      fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
+    }
+    linkSync(src, dst);
+  });
+  const fault = t.mock.method(fs, "unlinkSync", tmp => {
+    if (tmp === staged) {
+      denied++;
+      throw Object.assign(new Error("independent staging cleanup"), { code: "EPERM" });
+    }
+    unlinkSync(tmp);
+  });
+  const receipt = vault.ingestFile(file);
+  fault.mock.restore();
+  assert.ok(denied > 1);
+  assert.equal(receipt.code, undefined);
+  assert.equal(receipt.pendingRecovery, undefined);
+  assert.equal(receipt.indexUpdated, true);
+  assert.equal(fs.existsSync(intent), false);
+  assert.equal(fs.lstatSync(staged).nlink, 1);
+  assert.equal(fs.lstatSync(blob).nlink, 1);
+  assert.equal(sha256Buffer(fs.readFileSync(blob)), sha);
+  assert.equal(vault.verify().ok, true);
+});
+
+test("ENOENT on a retired streamed stage still needs its own directory barrier, not link repair", t => {
+  const { vault, file, sha, intent, blob, note } = fixture(t);
+  const snapshot = vault.probeLocalFile(file, { stage: true, forceStream: true });
+  const staged = snapshot.stagedPath;
+  const unlink = fs.unlinkSync, sync = vault.syncDir.bind(vault);
+  let attempts = 0;
+  t.mock.method(fs, "unlinkSync", tmp => {
+    if (tmp !== staged) return unlink(tmp);
+    attempts++;
+    unlink(tmp);
+    throw Object.assign(new Error("already removed"), { code: "ENOENT" });
+  });
+  const barrier = t.mock.method(vault, "syncDir", dir => {
+    if (dir === path.dirname(staged)) throw new Error("staging directory sync failed");
+    sync(dir);
+  });
+  const result = vault.edit(file, {}, { snapshot });
+  barrier.mock.restore();
+  assert.equal(attempts, 1);
+  assert.equal(snapshot.stagedPath, null);
+  assert.equal(fs.lstatSync(blob).nlink, 1);
+  assert.equal(fs.lstatSync(note).nlink, 1);
+  assert.equal(result.noteCommitted, true);
+  assert.equal(result.indexUpdated, false);
+  assert.equal(result.code, undefined);
+  assert.equal(result.pendingError, "staging directory sync failed");
+  assert.equal(result.pendingRecovery, true);
+  assert.equal(result.retryable, false);
+  assert.equal(result.recovery, "rebuild-index");
+  assert.equal(fs.existsSync(intent), true);
+  assert.equal(vault.rebuildIndex().ok, true);
+  assert.equal(vault.loadIndexRaw().items[sha].seenCount, 1);
   assert.equal(vault.verify().ok, true);
 });
 
@@ -337,8 +456,23 @@ test("a note appearing at first publication is never replaced, even in the last 
   assert.deepEqual(fs.readFileSync(note), before);
 });
 
+test("read-only index and note report pending recovery without locking or completing a draft", t => {
+  const state = fixture(t);
+  const { vault, sha, intent, note } = state;
+  crash(state, "blob");
+  const before = fs.readFileSync(intent);
+  const locks = t.mock.method(vault, "withLock");
+  const writes = ["mkdirSync", "writeFileSync", "unlinkSync", "renameSync", "linkSync"].map(name => t.mock.method(fs, name));
+  for (const read of [() => vault.queryIndex(), () => vault.readNote(sha, { readOnly: true })]) {
+    assert.throws(read, { code: "PENDING_RECOVERY" });
+  }
+  for (const method of [locks, ...writes]) assert.equal(method.mock.callCount(), 0);
+  assert.deepEqual(fs.readFileSync(intent), before);
+  for (const file of [vault.lockPath, vault.indexPath, vault.logsDir, note]) assert.equal(fs.existsSync(file), false);
+});
+
 test("a recovery unlock fault propagates to readers; a path edit cannot wait on its own stranded lock", t => {
-  for (const command of ["read", "index", "edit"]) {
+  for (const command of ["read", "edit"]) {
     const state = fixture(t);
     const { vault, sha, file } = state;
     crash(state, "blob");
@@ -350,7 +484,7 @@ test("a recovery unlock fault propagates to readers; a path edit cannot wait on 
     if (command === "edit") {
       assert.throws(() => vault.resolveRef(file), err => err.details?.code === "LOCK_RECOVERY_REQUIRED");
     } else {
-      const result = command === "index" ? vault.queryIndex() : vault.readNote(sha);
+      const result = vault.readNote(sha);
       assert.equal(result.lockReleased, false);
       assert.equal(result.lockRecovery, "offline-lock-recovery");
     }
@@ -396,14 +530,17 @@ for (const target of ["blob", "note", "index"]) {
       if (dir === failedDir && fail) throw Object.assign(new Error("directory fsync failed"), { code: "EIO" });
       flush(dir);
     });
-    if (target === "blob") {
-      assert.throws(() => vault.appendNote(file, entry), err => err.details?.blobPublished && err.details.pendingRecovery);
-    } else {
-      const receipt = vault.appendNote(file, entry);
-      assert.equal(receipt.pendingRecovery, true);
-      assert.equal(receipt.noteCommitted, true);
-      assert.equal(receipt.indexUpdated, target === "index");
-    }
+    const receipt = vault.appendNote(file, entry);
+    assert.equal(receipt.pendingRecovery, true);
+    assert.equal(receipt.noteCommitted, true);
+    assert.equal(receipt.indexUpdated, target === "index");
+    assert.equal(receipt.retryable, false);
+    assert.equal(receipt.code, undefined);
+    assert.equal(receipt.pendingError, "directory fsync failed");
+    if (target !== "index") assert.equal(receipt.recovery, "rebuild-index");
+    if (target === "blob") assert.equal(calls.filter(dir => dir === failedDir).length, 2);
+    assert.equal(fs.lstatSync(blob).nlink, 1);
+    assert.equal(fs.lstatSync(note).nlink, 1);
     const before = fs.readFileSync(intent);
     for (const recover of [() => vault.loadIndex(), () => vault.loadIndex(), () => vault.rebuildIndex()]) {
       calls.length = 0;
@@ -482,7 +619,8 @@ test("verify lists interrupted temporary files alongside pending diagnostics wit
   }
   vault.loadIndex();
   const after = vault.verify();
-  assert.equal(after.code, "HARDLINK_REPAIR_REQUIRED");
+  assert.equal(after.ok, true);
+  assert.equal(after.code, undefined);
   assert.deepEqual(after.temporaryFiles, result.temporaryFiles);
   vault.rebuildIndex({ repairLinks: true });
   const repaired = vault.verify();

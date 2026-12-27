@@ -51,6 +51,7 @@ test("overview-only flags fail before dispatch, even for mcp and empty commands"
       const run = spawnSync(process.execPath, [CLI_PATH, ...args, "--vault", vault], {
         stdio: ["ignore", "ignore", fd], windowsHide: true, timeout: 5000,
       });
+      assert.ifError(run.error);
       assert.equal(run.status, 1, args.join(" "));
     } finally {
       fs.closeSync(fd);
@@ -86,29 +87,35 @@ test("overview CLI: explicit layouts, overlap units, precision and structured pa
   fs.writeFileSync(ref, PNG.sync.write(new PNG({ width: 10, height: 4473 })));
   const args = [CLI_PATH, "overview", ref, "--vault", vault, "--max-side", "256"];
   const env = { ...process.env, AGY_IRIS_MAX_CROPS: "32" };
-  for (const flags of [
-    ["--layout", "bad"], ["--layout", "fold", "--no-ruler"], ["--layout", "pages", "--ruler"],
-    ["--layout", "single", "--overlap", "0"], ["--overlap", "120"], ["--layout", "fold", "--overlap", "129"],
-  ]) {
-    const run = spawnSync(process.execPath, [...args, ...flags], { stdio: "ignore", windowsHide: true, env });
-    assert.equal(run.status, 1, flags.join(" "));
-    assert.equal(fs.existsSync(path.join(vault, "index.json")), false);
-  }
   const stderr = path.join(tmp, "stderr");
-  const fd = fs.openSync(stderr, "w");
-  try {
-    const { status } = spawnSync(process.execPath, [...args, "--layout", "pages"], {
-      stdio: ["ignore", "ignore", fd], env, windowsHide: true,
-    });
-    assert.equal(status, 1);
-  } finally {
-    fs.closeSync(fd);
+  const reject = flags => {
+    const fd = fs.openSync(stderr, "w");
+    try {
+      const run = spawnSync(process.execPath, [...args, ...flags], {
+        stdio: ["ignore", "ignore", fd], env, windowsHide: true, timeout: 10_000,
+      });
+      assert.ifError(run.error);
+      assert.equal(run.status, 1, flags.join(" "));
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(fs.existsSync(path.join(vault, "index.json")), false);
+    return JSON.parse(fs.readFileSync(stderr, "utf8"));
+  };
+  for (const [flags, reason] of [
+    [["--layout", "bad"], "Invalid overview layout"],
+    [["--layout", "fold", "--no-ruler"], "fold requires ruler:true"],
+    [["--layout", "pages", "--ruler"], "pages requires ruler:false"],
+    [["--layout", "single", "--overlap", "0"], "overlap is only valid for fold or pages"],
+    [["--overlap", "120"], "overlap is only valid for fold or pages"],
+    [["--layout", "fold", "--overlap", "129"], "overlap must be an integer in 0..128"],
+  ]) {
+    assert.equal(reject(flags).error, reason, flags.join(" "));
   }
-  const details = JSON.parse(fs.readFileSync(stderr, "utf8"));
+  const details = reject(["--layout", "pages"]);
   assert.equal(details.error, "PAGE_LIMIT_EXCEEDED");
   assert.equal(details.requiredPages, 33);
   assert.equal(details.limit, 32);
-  assert.equal(fs.existsSync(path.join(vault, "index.json")), false);
 
   const overview = async (...flags) => JSON.parse(await runNode(tmp, [...args, ...flags], undefined, env));
   const pages = await overview("--layout", "pages", "--overlap", "0");
@@ -440,34 +447,99 @@ test("CLI rejects sheet paths, mixed selection modes and crop-only flags without
   ]) assert.throws(() => parseArgs(args), args.join(" "));
 });
 
-test("P1-07: CLI index reports both a failed recovery unlock and a later EMFILE on stderr", t => {
+test("CLI verify, index and note reads never lock, log, adopt or replay pending edits", t => {
+  const { tmp, vaultDir, png, spawn, env } = commandFixture(t, 120, ["--import", "./read-only.mjs"]);
+  const vault = new IrisVault(vaultDir);
+  const file = png("pending", 12);
+  const { sha256, notePath } = vault.ingestFile(file, { conversationId: "C" });
+  const config = env.AGY_IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
+  env.HOME = env.USERPROFILE = tmp;
+  // Detect even swallowed log failures and locks created then immediately released.
+  // Model an absent legacy directory on Windows without probing the host.
+  fs.writeFileSync(path.join(tmp, "read-only.mjs"), `
+    import fs from "node:fs";
+    const { lstatSync, openSync } = fs;
+    fs.lstatSync = (file, ...args) => file === "D:\\\\agy-iris-vault" ? undefined : lstatSync(file, ...args);
+    const deny = () => process.exit(86);
+    for (const op of ["mkdirSync", "rmdirSync", "renameSync", "linkSync", "unlinkSync",
+      "writeFileSync", "appendFileSync", "truncateSync", "rmSync", "utimesSync"]) fs[op] = deny;
+    fs.openSync = (file, flags, ...args) => {
+      const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
+      if (typeof flags === "string" ? flags !== "r" : flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) deny();
+      return openSync(file, flags, ...args);
+    };
+  `);
+  const before = [vault.indexPath, notePath].map(p => fs.readFileSync(p));
+  assert.equal(spawn("verify").out.ok, true);
+  assert.equal(spawn("index").out.items[0].sha256, sha256);
+  assert.equal(spawn("note", sha256.slice(0, 12), "--read").out.sha256, sha256);
+  assert.equal(spawn("note", file).out.sha256, sha256);
+  assert.equal(spawn("note", "missing.png", "--read").status, 1);
+  assert.equal(spawn("note", sha256, "--read", "--meta").status, 1);
+  const pending = path.join(vault.pendingDir, sha256 + ".json");
+  const intent = JSON.stringify({ schemaVersion: 1, kind: "reindex", operationId: "recovery", sha256 });
+  fs.writeFileSync(pending, intent);
+  for (const args of [["index", "--conversation-id", "C"], ["note", sha256, "--read"], ["note", file]]) {
+    const { status, out, err } = spawn(...args);
+    assert.equal(status, 1);
+    assert.equal(out, "");
+    assert.equal(err.code, "PENDING_RECOVERY");
+    assert.equal(err.retryable, false);
+    assert.equal(err.recovery, "rebuild-index");
+    assert.equal(err.lockReleased, undefined);
+  }
+  assert.equal(spawn("verify").out.ok, false);
+  assert.equal(fs.readFileSync(pending, "utf8"), intent);
+  assert.deepEqual([vault.indexPath, notePath].map(p => fs.readFileSync(p)), before);
+  for (const p of [vault.lockPath, vault.logsDir, config]) assert.equal(fs.existsSync(p), false);
+
+  delete env.AGY_IRIS_VAULT;
+  assert.equal(spawn("index").out.totalItems, 0);
+  assert.equal(spawn("note", file, "--read").status, 1);
+  assert.equal(fs.existsSync(path.dirname(config)), false);
+  assert.equal(fs.existsSync(path.join(tmp, ".agy-iris-vault")), false);
+});
+
+test("read-only CLI index and note still reject missing or malformed configured vaults", t => {
+  const { tmp, vaultDir, env, spawn } = commandFixture(t);
+  delete env.AGY_IRIS_VAULT;
+  env.AGY_IRIS_CONFIG = path.join(tmp, "prefs.json");
+  const doc = JSON.stringify({ schemaVersion: 1, revision: 1, vaultDir, locale: "auto", hoverDwellMs: 400 });
+  fs.writeFileSync(env.AGY_IRIS_CONFIG, doc);
+  const check = () => {
+    for (const args of [["index"], ["note", "deadbeef", "--read"]]) {
+      const { status, err } = spawn(...args);
+      assert.equal(status, 1);
+      assert.equal(err.code, "VAULT_INVALID");
+    }
+    assert.equal(fs.readFileSync(env.AGY_IRIS_CONFIG, "utf8"), doc);
+  };
+  check();
+  assert.equal(fs.existsSync(vaultDir), false);
+  fs.mkdirSync(vaultDir);
+  fs.writeFileSync(path.join(vaultDir, "notes"), "not a directory");
+  check();
+  assert.deepEqual(fs.readdirSync(vaultDir), ["notes"]);
+});
+
+test("CLI index still reports EMFILE during a read without recovery or logging", t => {
   const { tmp, vaultDir, png, spawn } = commandFixture(t, 120, ["--import", "./fault.mjs"]);
   const vault = new IrisVault(vaultDir);
-  const { sha256, notePath } = vault.ingestFile(png("pending", 12), { conversationId: "C" });
-  const pending = path.join(vault.pendingDir, sha256 + ".json");
-  fs.writeFileSync(pending, JSON.stringify({ schemaVersion: 1, kind: "reindex", operationId: "recovery", sha256 }));
-  // Let recovery read the real note. Only fail the second read, after unlock.
+  const { notePath } = vault.ingestFile(png("indexed", 12), { conversationId: "C" });
   fs.writeFileSync(path.join(tmp, "fault.mjs"), `
     import fs from "node:fs";
-    const { rmdirSync, readFileSync } = fs;
-    fs.rmdirSync = (dir, ...args) => {
-      if (dir !== ${JSON.stringify(vault.lockPath)}) return rmdirSync(dir, ...args);
-      fs.readFileSync = (file, ...args) => {
-        if (file === ${JSON.stringify(notePath)}) throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
-        return readFileSync(file, ...args);
-      };
-      throw new Error("unlock after reindex failed");
+    const { readFileSync } = fs;
+    fs.readFileSync = (file, ...args) => {
+      if (file === ${JSON.stringify(notePath)}) throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+      return readFileSync(file, ...args);
     };
   `);
   const { status, out, err } = spawn("index", "--conversation-id", "C");
   assert.equal(status, 1);
   assert.equal(out, "");
-  assert.equal(fs.existsSync(pending), false);
-  assert.ok(fs.existsSync(vault.lockPath));
-  assert.deepEqual(err, {
-    error: "EMFILE", code: "EMFILE", lockReleased: false, lockRecovery: "offline-lock-recovery",
-    retryable: false, lockError: "unlock after reindex failed",
-  });
+  assert.equal(fs.existsSync(vault.lockPath), false);
+  assert.equal(fs.existsSync(vault.logsDir), false);
+  assert.deepEqual(err, { error: "EMFILE", code: "EMFILE" });
 });
 
 test("P2-06: CLI byClient retains raw client names; MCP merges cleaned names once per image", async t => {
@@ -548,14 +620,16 @@ test("CLI preserves path whitespace, full JSON and nonzero exits on partial arch
   assert.equal(direct.err.renderCompleted, false);
   assert.equal(direct.err.retryAfterMs, undefined);
 
+  const logFile = path.join(vaultDir, "logs", "iris.jsonl");
+  const log = fs.readFileSync(logFile, "utf8");
   for (const unknown of ["deadbeef", "badc0ffe-private.png", "cafe1234".repeat(8)]) {
     assert.equal(spawn("note", unknown, "--read").status, 1);
   }
-  const failures = readOperations(new IrisVault(vaultDir)).items.slice(0, 4);
-  assert.deepEqual(failures.map(r => r.event), ["note", "note", "note", "overview"]);
-  assert.ok(failures.every(r => !r.ok && r.source === "cli" && !("ref" in r) && !("cached" in r)));
-  assert.doesNotMatch(fs.readFileSync(path.join(vaultDir, "logs", "iris.jsonl"), "utf8"),
-    /deadbeef|badc0ffe|cafe1234|missing\.png|private\.png/);
+  assert.equal(fs.readFileSync(logFile, "utf8"), log);
+  const [failure] = readOperations(new IrisVault(vaultDir)).items;
+  assert.equal(failure.event, "overview");
+  assert.ok(!failure.ok && failure.source === "cli" && !("ref" in failure) && !("cached" in failure));
+  assert.doesNotMatch(log, /deadbeef|badc0ffe|cafe1234|missing\.png|private\.png/);
 });
 
 test("CLI and MCP expose identical late CACHE_BUSY diagnostics; retry by SHA never re-ingests", t => {

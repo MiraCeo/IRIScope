@@ -143,7 +143,10 @@ const documentText = (doc, indent) => JSON.stringify(doc, null, indent) + "\n";
 
 function cleanupTemp(tmp) {
   if (!tmp) return;
-  try { retryTransient(() => fs.unlinkSync(tmp)); } catch { /* never undo publication */ }
+  try {
+    retryTransient(() => fs.unlinkSync(tmp));
+    syncDirectory(path.dirname(tmp));
+  } catch { /* never undo publication */ }
 }
 
 function lockFailure(err) {
@@ -196,9 +199,11 @@ function publishImmutableBlob(staged, absBlob, sha) {
   checkNode(absBlob);
   try {
     fs.linkSync(staged, absBlob);
+    return true;
   } catch (err) {
     if (err.code !== "EEXIST") throw new Error(`Cannot publish immutable blob by hard link (${err.code}): ${err.message}`, { cause: err });
     readBlobInfo(absBlob, sha, false);
+    return false;
   }
 }
 
@@ -1475,7 +1480,8 @@ export class IrisVault {
     };
     this.directory(this.pendingDir, true);
     const file = this.absPath(path.join(".pending", sha + ".json"));
-    let staged;
+    let staged, linked = false, stagedUnlinked = false;
+    let blobLinkError = null, blobDirSyncError = null, noteLinkError = null, noteDirSyncError = null;
     try {
       if (snapshot) {
         this.directory(path.dirname(blobPath), true);
@@ -1484,12 +1490,42 @@ export class IrisVault {
         bindImage(note, readBlobInfo(this.absPath(staged), sha));
       }
       this.#writeDocument(file, intent);
-      let durabilityError, durabilityCode;
-      try {
+      const failCommit = err => {
+        let published = false;
         if (snapshot) {
-          publishImmutableBlob(staged, this.absPath(blobPath), sha);
-          this.syncDir(path.dirname(blobPath));
+          try {
+            readBlobInfo(this.absPath(blobPath), sha, false);
+            published = true;
+          } catch { /* an unverified EEXIST is not proof of publication */ }
         }
+        err.details = {
+          code: "NOTE_COMMIT_FAILED", sha256: sha, noteCommitted: false, pendingRecovery: true,
+          ...(snapshot && { blobPublished: published }), retryable: false,
+        };
+        throw err;
+      };
+      if (snapshot) {
+        try { linked = publishImmutableBlob(staged, this.absPath(blobPath), sha); }
+        catch (err) { failCommit(err); }
+        try { this.#syncBarrier(path.dirname(blobPath)); }
+        catch (err) { blobDirSyncError = err; }
+
+        // Retire the staging name before publishing the note, even if the
+        // blob barrier failed. An independent EEXIST blob has no link to it.
+        try {
+          retryTransient(() => fs.unlinkSync(staged));
+          stagedUnlinked = true;
+        } catch (err) {
+          if (err.code === "ENOENT") stagedUnlinked = true;
+          else if (linked) blobLinkError = err;
+        }
+        if (stagedUnlinked) {
+          if (snapshot.stagedPath) snapshot.stagedPath = null;
+          try { this.#syncBarrier(path.dirname(staged)); }
+          catch (err) { blobDirSyncError ??= err; }
+        }
+      }
+      try {
         // First publication must not overwrite a note that appeared since
         // preflight. Only edits to an existing authority use replace-rename.
         this.saveNoteDoc(note, { exclusive: !!snapshot });
@@ -1498,34 +1534,35 @@ export class IrisVault {
         // Read back the exact state, never replay an append or a seenCount.
         let committed = false;
         try { committed = isDeepStrictEqual(this.loadNoteDoc(sha), note); } catch { /* absent or invalid */ }
-        if (!committed) {
-          let published = false;
-          if (snapshot) {
-            try {
-              readBlobInfo(this.absPath(blobPath), sha, false);
-              published = true;
-            } catch { /* an unverified EEXIST is not proof of publication */ }
-          }
-          err.details = {
-            code: "NOTE_COMMIT_FAILED", sha256: sha, noteCommitted: false, pendingRecovery: true,
-            ...(snapshot && { blobPublished: published }), retryable: false,
-          };
-          throw err;
-        }
-        const hardlinkCleanup = err.code === "HARDLINK_REPAIR_REQUIRED" || Boolean(err.details?.tempCleanupFailed);
-        if (err.directorySyncFailed || hardlinkCleanup) {
-          durabilityError = err;
-          if (hardlinkCleanup) durabilityCode = "HARDLINK_REPAIR_REQUIRED";
-        }
+        if (!committed) failCommit(err);
+        // atomicWriteFile preserves the primary sync error when cleanup also fails.
+        if (err.code === "HARDLINK_REPAIR_REQUIRED" || err.details?.tempCleanupFailed) noteLinkError = err;
+        if (err.directorySyncFailed) noteDirSyncError = err;
       }
       const result = {
         item, notePath, pending, verifiedScope, sourcesCount: note.sources.length, deduplicated: !snapshot,
         archiveCommitted: true, noteCommitted: true, indexUpdated: true,
       };
-      if (durabilityError) return {
-        ...result, ...(durabilityCode && { code: durabilityCode }),
+      if (blobLinkError || noteLinkError) {
+        // Leave space for each fault even when an OS message includes a long path.
+        const faults = [
+          blobLinkError && "Blob cleanup: " + blobLinkError.message,
+          noteLinkError && "Note cleanup: " + (noteDirSyncError ? "temp unlink failed" : noteLinkError.message),
+          blobDirSyncError && "Blob sync: " + blobDirSyncError.message,
+          noteDirSyncError && "Note sync: " + noteDirSyncError.message,
+        ].filter(Boolean);
+        const budget = Math.floor((240 - 2 * (faults.length - 1)) / faults.length);
+        const combinedMessage = faults.map(message => shorten(message, budget)).join("; ");
+        return {
+          ...result, code: "HARDLINK_REPAIR_REQUIRED",
+          indexUpdated: false, recovery: "rebuild-index", pendingRecovery: true, retryable: false,
+          pendingError: shorten(combinedMessage, 240),
+        };
+      }
+      if (blobDirSyncError || noteDirSyncError) return {
+        ...result,
         indexUpdated: false, recovery: "rebuild-index", pendingRecovery: true, retryable: false,
-        pendingError: shorten(durabilityError.message, 240),
+        pendingError: shorten((blobDirSyncError ?? noteDirSyncError).message, 240),
       };
       index.items[sha] = item;
       try {
@@ -1548,7 +1585,7 @@ export class IrisVault {
       }
       return result;
     } finally {
-      if (!snapshot?.stagedPath) cleanupTemp(staged);
+      if (!stagedUnlinked && !snapshot?.stagedPath) cleanupTemp(staged);
     }
   }
 
@@ -1600,14 +1637,16 @@ export class IrisVault {
     return res;
   }
 
-  readNote(ref) {
+  readNote(ref, { readOnly = false } = {}) {
     let recovery;
     try {
-      const item = this.resolveRef(ref, {
-        autoIngest: false,
-        // Path checks can fail inside resolveRef before it returns the item.
-        onRecoveryLockFailure: status => { recovery = status; },
-      });
+      const item = readOnly
+        ? this.#resolveFromIndex(this.loadIndexReadOnly({ forQuery: false }), ref, { autoIngest: false })
+        : this.resolveRef(ref, {
+          autoIngest: false,
+          // Path checks can fail inside resolveRef before it returns the item.
+          onRecoveryLockFailure: status => { recovery = status; },
+        });
       recovery ??= releaseStatus(item);
       const { uploadCommits, ...noteDoc } = this.loadNoteDoc(item.sha256, { allowCreate: false });
       const absNote = this.absPath(this.noteRelPath(item.sha256));
@@ -1927,13 +1966,8 @@ export class IrisVault {
   // CLI retains its full rows and exact totals, not the MCP cursor projection.
   queryIndex(filters = {}) {
     const query = indexFilters(filters);
-    const index = this.loadIndex({ forQuery: true });
-    try {
-      return this.#cliIndex(index, query, filters.limit);
-    } catch (err) {
-      if (index.lockReleased === false) err.details = { ...err.details, ...releaseStatus(index) };
-      throw err;
-    }
+    const index = this.loadIndexReadOnly({ forQuery: true });
+    return this.#cliIndex(index, query, filters.limit);
   }
 
   #cliIndex(index, query, requestedLimit) {

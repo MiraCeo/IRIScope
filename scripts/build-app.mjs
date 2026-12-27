@@ -57,27 +57,47 @@ function compileCatalog(source) {
 
 // Match the App's literal call convention only. Leave comments, quoted
 // examples, template literals, expressions and substitution arguments alone.
-const quoted = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/;
-const literal = /(?<![\w$.])((?:t|msg)\(\s*|errorLabel\([\w$?.]+,\s*)"([^"\\\n]*)"(?=\s*[,)])/;
-const marker = /(?<![\w$.])key\(\s*"([^"\\\n]*)"\s*\)/;
-const messages = new RegExp([quoted, literal, marker].map(re => re.source).join("|"), "g");
+const identifier = text => /^[a-zA-Z_$][\w$]*$/.test(text ?? "");
+const member = text => text === "." || text === "?.";
 export function compileMessages(source) {
-  return source.replace(messages, (call, prefix, key, marked) => {
-    if (marked === undefined) return indices.has(key) ? prefix + indices.get(key) : call;
-    if (!indices.has(marked)) throw new Error("Missing translation for key: " + marked);
-    return indices.get(marked);
-  });
+  const parts = [...tokens(source)];
+  let kept = "", offset = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const { text: name, start } = parts[i];
+    if (parts[i + 1]?.text !== "(" || member(parts[i - 1]?.text)) continue;
+    let arg = i + 2;
+    if (name === "errorLabel") {
+      if (!identifier(parts[arg]?.text)) continue;
+      arg++;
+      while (member(parts[arg]?.text) && identifier(parts[arg + 1]?.text)) arg += 2;
+      if (parts[arg++]?.text !== ",") continue;
+    } else if (name !== "t" && name !== "msg" && name !== "key") continue;
+    const literal = parts[arg], next = parts[arg + 1]?.text;
+    const marker = name === "key";
+    if (!literal?.literal || !/^"[^"\\]*"$/.test(literal.text) ||
+        (next !== ")" && (marker || next !== ","))) continue;
+    const key = literal.text.slice(1, -1);
+    if (!indices.has(key)) {
+      if (marker) throw new Error("Missing translation for key: " + key);
+      continue;
+    }
+    kept += source.slice(offset, marker ? start : literal.start) + indices.get(key);
+    offset = marker ? parts[arg + 1].end : literal.end;
+  }
+  return kept + source.slice(offset);
 }
 
 // Scan the pinned distributions. Ignore comments, quoted text, regexes and
 // templates (including nested expressions) when matching declarations/braces.
-const regexKeywords = new Set(["return", "case", "else", "throw", "typeof", "void"]);
+const regexKeywords = new Set(["return", "case", "else", "throw", "typeof", "void", "delete", "yield", "await", "do", "in", "instanceof"]);
+const controlHeaders = new Set(["if", "while", "for", "with"]);
 
 function* tokens(source, start = 0) {
-  const token = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[\w$]+|\S/g;
+  const token = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[\w$]+|\?\.|\+\+|--|=>|[!=]==?|(?:\*\*|&&|\|\||\?\?|>>>?|<<|[-+*%&|^<>])=|\S/g;
   const regex = /\/(?:\\.|[^/\\[\r\n]|\[(?:\\.|[^\]\\\r\n])*\])+\/[a-z]*/y;
+  const parens = [];
   token.lastIndex = start;
-  let previous, match;
+  let previous, beforePrevious, afterHeader = false, match;
   while ((match = token.exec(source))) {
     const [first] = match;
     if (first.startsWith("//") || first.startsWith("/*")) continue;
@@ -96,11 +116,16 @@ function* tokens(source, start = 0) {
         }
       }
       token.lastIndex = i + 1;
-    } else if (first === "/" && (!previous || regexKeywords.has(previous) || "(:=,!?[;{>&|^~*%<".includes(previous))) {
+    } else if (first === "/" && (!previous || afterHeader || (regexKeywords.has(previous) && !member(beforePrevious)) ||
+        "(:,!?[;{>&|^~*%<+-/".includes(previous) || previous.endsWith("=") || previous === "=>")) {
       regex.lastIndex = match.index;
       if (!regex.test(source)) throw new Error("Unexpected vendor regex literal");
       token.lastIndex = regex.lastIndex;
-    }
+    } else if (first === "/" && source[token.lastIndex] === "=") token.lastIndex++;
+    // A statement can start with a regex after if (f()), but f() / x is division.
+    if (first === "(") parens.push(controlHeaders.has(previous) && !member(beforePrevious));
+    afterHeader = first === ")" && parens.pop();
+    beforePrevious = previous;
     previous = source.slice(match.index, token.lastIndex);
     yield { text: previous, start: match.index, end: token.lastIndex, literal };
   }
@@ -136,25 +161,70 @@ export function stripDescribeCalls(source, expectedCount = DESCRIPTIONS) {
 }
 
 export function verifyExtAppsProtocol(source) {
-  // Resolve the actual exported binding, not a date in a description or
-  // another SDK constant. Both matches must begin on executable tokens.
-  const exports = /export\s*\{[^}]*?\b(\w+)\s+as\s+LATEST_PROTOCOL_VERSION\b[^}]*\}/y;
-  const version = /var\s+(\w+)\s*=\s*"2026-01-26"\s*[,;]/y;
-  const pinned = new Set();
-  let id;
-  for (const { text, start } of tokens(source)) {
-    if (text === "export") {
-      exports.lastIndex = start;
-      id = exports.exec(source)?.[1] ?? id;
-    } else if (text === "var") {
-      version.lastIndex = start;
-      const match = version.exec(source);
-      if (match) pinned.add(match[1]);
+  const invalid = () => { throw new Error("Expected ext-apps LATEST_PROTOCOL_VERSION 2026-01-26"); };
+  const words = Array.from(tokens(source), token => token.text);
+  const top = [];
+  let id, braces = 0;
+  // Resolve the local binding from the pinned SDK's named export lists.
+  // Keep brace boundaries but discard inner scopes (including shadowed names).
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === "}" && --braces < 0) invalid();
+    if (!braces && word === "export" && !member(words[i - 1])) {
+      if (words[++i] !== "{") invalid();
+      while (words[++i] !== "}") {
+        const local = words[i];
+        let name = local;
+        if (words[i + 1] === "as") {
+          i += 2;
+          name = words[i];
+        }
+        if (!identifier(local) || !identifier(name)) invalid();
+        if (name === "LATEST_PROTOCOL_VERSION") {
+          if (id) invalid();
+          id = local;
+        }
+        if (words[i + 1] === ",") i++;
+        else if (words[i + 1] !== "}") invalid();
+      }
+      if (words[i + 1] === "from") invalid();
+      top.push(";");
+      continue;
+    }
+    if (!braces) top.push(word);
+    if (word === "{") braces++;
+  }
+  if (!id || braces) invalid();
+
+  // Commas in calls and arrays are not declaration separators. Only the
+  // pinned literal initializer may write to the exported binding.
+  const update = op => op === "++" || op === "--";
+  const assignment = op => op?.endsWith("=") && !["==", "===", "!=", "!==", ">=", "<="].includes(op);
+  let inList = false, depth = 0, declarator = -1, pinned = false;
+  for (let i = 0; i < top.length; i++) {
+    const word = top[i], prev = top[i - 1], next = top[i + 1];
+    if (word === "(" || word === "[") depth++;
+    if (word === ")" || word === "]") depth--;
+    if (!depth) {
+      if (word === ";") inList = false;
+      if ((!member(prev) && ["var", "const", "let"].includes(word)) || (inList && word === ",")) {
+        inList = true;
+        declarator = i + 1;
+      }
+    }
+    if (word !== id || member(prev)) continue;
+    if (declarator === i) {
+      if (pinned || next !== "=" || top[i + 2] !== '"2026-01-26"' ||
+          ![",", ";", undefined].includes(top[i + 3])) invalid();
+      pinned = true;
+    } else {
+      // Parentheses do not make an assignment target a different binding.
+      let left = i - 1, right = i + 1;
+      while (top[left] === "(" && top[right] === ")") { left--; right++; }
+      if (assignment(top[right]) || update(top[right]) || update(top[left])) invalid();
     }
   }
-  if (!pinned.has(id)) {
-    throw new Error("Expected ext-apps LATEST_PROTOCOL_VERSION 2026-01-26");
-  }
+  if (!pinned) invalid();
   return true;
 }
 
@@ -407,5 +477,9 @@ async function buildApp(check) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  await buildApp(process.argv.includes("--check"));
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length && args[0] !== "--check")) {
+    throw new Error("Usage: node scripts/build-app.mjs [--check]");
+  }
+  await buildApp(args.length === 1);
 }

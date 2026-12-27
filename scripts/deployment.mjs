@@ -277,7 +277,8 @@ function stageRuntime(source, next) {
       const pkg = readJSON(from);
       delete pkg.devDependencies;
       if (pkg.scripts) {
-        for (const name of ["build:app", "test:upgrade", "test:all"]) delete pkg.scripts[name];
+        pkg.scripts = Object.fromEntries(["test", "mcp", "cli"]
+          .filter(name => Object.hasOwn(pkg.scripts, name)).map(name => [name, pkg.scripts[name]]));
       }
       fs.writeFileSync(to, JSON.stringify(pkg, null, 2) + "\n");
     } else fs.copyFileSync(from, to);

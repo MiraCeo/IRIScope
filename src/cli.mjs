@@ -212,16 +212,19 @@ function main() {
   const { command, rest, flags } = parseArgs(process.argv.slice(2));
   if (!command || flags.help || command === "help") return printHelp();
   if (command === "mcp") return startStdioServer({ vaultDir: flags.vault });
-  const vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify" }).root);
   const started = performance.now();
-  let result;
+  let vault, result, shouldLog = false;
   try {
+    const readOnly = command === "verify" || command === "index" ||
+      (command === "note" && resolveNoteAction(flags) === "read");
+    vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify", adopt: !readOnly }).root);
+    shouldLog = !readOnly;
     result = runCommand(vault, command, rest, flags);
   } catch (err) {
-    if (command !== "verify") recordResult(vault, command, started, null, err, { source: "cli" });
+    if (shouldLog) recordResult(vault, command, started, null, err, { source: "cli" });
     throw err;
   }
-  if (command !== "verify") recordResult(vault, command, started, result, undefined, {
+  if (shouldLog) recordResult(vault, command, started, result, undefined, {
     source: "cli", ...resultDiagnostics(command, result),
   });
   console.log(JSON.stringify(result, null, 2));
@@ -244,7 +247,7 @@ function runCommand(vault, command, rest, flags) {
     result = cropRef(vault, ref, flags, meta);
   } else if (command === "note") {
     const action = resolveNoteAction(flags);
-    if (action === "read") result = vault.readNote(ref);
+    if (action === "read") result = vault.readNote(ref, { readOnly: true });
     else if (action === "meta") result = vault.updateMeta(ref, meta);
     else result = vault.appendNote(ref, {
       ...meta, level: flags.level, content: flags.text, region: flags.region, model: flags.model,

@@ -117,7 +117,7 @@ test("non-square fit remains inside 656x470 even next to a native slot", t => {
   assert.deepEqual(pixel(pixels, 664, 100), gray);
 });
 
-test("2A: each warm thumb read is single-fd; no thumb creation/touch, no decoding under lock", t => {
+test("warm sheets read each thumb via one fd; no thumb creation/touch, no decoding under lock", t => {
   const { vault, image, run } = fixture(t);
   const item = image(563, 315), refs = [item.sha256];
   const { file, publish, thumb } = makeThumb(vault, item);
@@ -152,7 +152,7 @@ test("2A: each warm thumb read is single-fd; no thumb creation/touch, no decodin
   assert.equal(run("4x4", refs).sheets[0].outputPath, fit.outputPath);
 });
 
-test("2A: disappeared or generation-invalidated thumb reproduces the frozen App sampling grid", t => {
+test("a disappeared or generation-invalidated thumb reproduces the frozen App sampling grid", t => {
   const { vault, image, run } = fixture(t);
   const item = image(587, 335), refs = [item.sha256];
   const { file, publish } = makeThumb(vault, item);
@@ -180,7 +180,7 @@ test("2A: disappeared or generation-invalidated thumb reproduces the frozen App 
   assert.equal(run("5x5", refs).sheets[0].outputPath, miss.outputPath);
 });
 
-test("2A: mismatched dimensions, over-budget PNGs and hardlinks are read-only misses", t => {
+test("sheet thumbs with mismatched dimensions, over-budget PNGs and hardlinks are read-only misses", t => {
   const { vault, tmp, image, run } = fixture(t);
   const item = image(379, 191);
   const { file, publish } = makeThumb(vault, item);

@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { deployRuntime } from "../scripts/deployment.mjs";
 import { historicalInstaller } from "./fixtures/historical-deployment.mjs";
-import { assertLegacy012ManifestUpgrade, assertManifestUpgrade } from "./fixtures/upgrade-helpers.mjs";
-import { deploymentUpgradeCases, upgradeModules } from "./upgrade-vault.mjs";
+import { RELEASE_VERSION, makeCurrentOpenReply, makeLegacyOpenReply, makeConsumptionReply } from "./fixtures/app-protocol-fixtures.mjs";
+import { upgradeModules } from "./upgrade-vault.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = ".agy-iris-manifest.json";
@@ -23,7 +23,7 @@ test("package, installed lock graph, plugin and server agree on the release and 
   const lock = json(root, "package-lock.json");
   const { SERVER_INFO } = await import("../src/mcp-server.mjs");
   for (const descriptor of [pkg, lock, lock.packages[""], json(root, "plugin.json"), SERVER_INFO]) {
-    assert.equal(descriptor.version, "0.5.8");
+    assert.equal(descriptor.version, RELEASE_VERSION);
   }
   assert.ok(read(root, "rules/AGENTS.md").startsWith(`# agy-iris v${pkg.version} · `));
   const homepage = "https://github.com/MiraCeo/agy-iris";
@@ -97,17 +97,16 @@ test("self-contained app opens Folders at the current conversation in aux and th
           protocolVersion: params.protocolVersion, hostInfo: { name: "test", version: "1" },
           hostCapabilities: { serverTools: {}, ...capabilities }, hostContext: { locale: "en-US" },
         } : params.name === "iris_app_open" ? {
-          content: [], structuredContent: { ok: true, data: {
-            conversationId: "A", version: settings ? "0.5.8" : "0.2.5",
-            ...(settings && { vaultEpoch: 3, settingsRevision: 4, capabilities: { settings: true } }),
-          } },
+          content: [], structuredContent: { ok: true, data: settings
+            ? makeCurrentOpenReply({ vaultEpoch: 3, settingsRevision: 4 })
+            : makeLegacyOpenReply("0.2.5") },
         } : params.name === "iris_app_settings" ? {
           content: [], structuredContent: { ok: true, data: {
             revision: 4, vaultEpoch: 3, locale: "zh", hoverDwellMs: 0, onboardingDismissed: false,
             vaultDir: "/fixture/vault", vaultSource: "config", vaultOverridden: false, reloadRequired: false,
           } },
         } : params.name === "iris_app_consumption" ? (settings ? {
-          content: [], structuredContent: { ok: true, data: { epoch: "fixture", seq: 0, consumed: [], history: [] } },
+          content: [], structuredContent: { ok: true, data: makeConsumptionReply({ epoch: "fixture", seq: 0, history: [] }) },
           _meta: { "antigravity.google/conversation_id": "A" },
         } : { content: [], isError: true }) : {
           content: [], structuredContent: { ok: true, data: {
@@ -146,7 +145,7 @@ test("self-contained app opens Folders at the current conversation in aux and th
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls.map(m => m.method), ["ui/initialize", "ui/notifications/initialized",
       "tools/call", ...(settings ? ["tools/call"] : []), ...(aux ? ["tools/call"] : []), "tools/call"]);
-    assert.equal(calls[0].params.appInfo.version, "0.5.8");
+    assert.equal(calls[0].params.appInfo.version, RELEASE_VERSION);
     assert.equal(calls[2].params.name, "iris_app_open");
     assert.equal(nodes["settings-toggle"].hidden, !settings);
     assert.equal(nodes["update-notice"].hidden, settings);
@@ -228,7 +227,7 @@ test("first install reports publication even if parent sync or the tail of renam
 test("production staging copies only explicitly listed packages, modules and the exact App bundle", t => {
   const { tmp, target, vault } = fixture(t);
   const lock = json(root, "package-lock.json");
-  assert.equal(lock.version, "0.5.8");
+  assert.equal(lock.version, RELEASE_VERSION);
   assert.equal(lock.packages[""].version, lock.version);
   assert.deepEqual(Object.keys(lock.packages).filter(k => !lock.packages[k].dev).sort(),
     ["", "node_modules/jpeg-js", "node_modules/pngjs"]);
@@ -241,7 +240,9 @@ test("production staging copies only explicitly listed packages, modules and the
     fs.writeFileSync(path.join(dir, "dev.js"), "not for release");
   }
   fs.writeFileSync(path.join(source, "src", "unlisted.mjs"), "// dev only");
-  fs.copyFileSync(path.join(root, "package.json"), path.join(source, "package.json"));
+  const sourcePackage = json(root, "package.json");
+  sourcePackage.scripts["test:future"] = "node scripts/not-for-deployment.mjs";
+  fs.writeFileSync(path.join(source, "package.json"), JSON.stringify(sourcePackage, null, 2) + "\n");
   deployRuntime(source, target, vault);
   assert.deepEqual(fs.readdirSync(path.join(target, "node_modules")).sort(), ["jpeg-js", "pngjs"]);
   const pkg = json(target, "package.json");
@@ -331,11 +332,3 @@ test("CI requires historical Git objects even for the schema-v1 fallback", async
       new RegExp("Required historical Git object unavailable: " + missing));
   }
 });
-
-test("7e41dea v0.1.2: migrate the real copier with a busy root, permanent backup and narrow npm lock exception",
-  assertLegacy012ManifestUpgrade);
-
-for (const release of deploymentUpgradeCases) {
-  test(`${release.rev.slice(0, 7)}: upgrade real v${release.version} installer manifests by replacement and in-place`,
-    t => assertManifestUpgrade(t, release));
-}

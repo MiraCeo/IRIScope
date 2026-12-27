@@ -341,7 +341,8 @@ test("a peer stdio process cannot leave or restore watermarks across deletion an
     const { noteRev, confirmToken } = await remove("previewDelete");
     const result = await remove("confirmDelete", { expectedRev: noteRev, confirmToken, forceProtectedCrops: true });
     if (!result.deleteCommitted) process.exitCode = 1;
-  `], { encoding: "utf8", windowsHide: true });
+  `], { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.ifError(child.error);
   assert.equal(child.status, 0, child.stderr);
   assert.equal(vault.ingestFile(source).sha256, sha256);
   assert.deepEqual(await read(), [null, null]);

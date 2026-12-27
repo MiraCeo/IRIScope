@@ -10,21 +10,36 @@ export class InvalidParamsError extends Error {
 
 // The small schema vocabulary shared by the App router and its action protocols.
 // Only descend through declared properties, never through arbitrary input.
+const APP_PARAMETER_TYPES = new Set(["array", "boolean", "integer", "string", "object"]);
+
 export function validateAppParameter(value, schema, field) {
   const invalid = () => { throw new InvalidParamsError("Invalid App parameter: " + field); };
-  if (value === null && Array.isArray(schema.type) && schema.type.includes("null")) return;
-  if (schema.type === "array") {
+  const declared = schema?.type;
+  let type, nullable = false;
+  if (Array.isArray(declared)) {
+    if (!declared.length) invalid();
+    for (const candidate of declared) {
+      if (candidate === "null" && !nullable) nullable = true;
+      else if (type === undefined && APP_PARAMETER_TYPES.has(candidate)) type = candidate;
+      else invalid();
+    }
+  } else {
+    if (!APP_PARAMETER_TYPES.has(declared)) invalid();
+    type = declared;
+  }
+  if (value === null && nullable) return;
+  if (type === "array") {
     if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems) invalid();
     for (const item of value) validateAppParameter(item, schema.items, field + "[]");
-  } else if (schema.type === "boolean") {
+  } else if (type === "boolean") {
     if (typeof value !== "boolean" || (schema.enum && !schema.enum.includes(value))) invalid();
-  } else if (schema.type === "integer") {
+  } else if (type === "integer") {
     if (!Number.isSafeInteger(value) || value < schema.minimum || value > schema.maximum ||
         (schema.enum && !schema.enum.includes(value))) invalid();
-  } else if (schema.type === "string") {
+  } else if (type === "string") {
     if (typeof value !== "string" || value.length < (schema.minLength ?? 0) || value.length > (schema.maxLength ?? Infinity) ||
         (schema.enum && !schema.enum.includes(value)) || (schema.pattern && !new RegExp(schema.pattern).test(value))) invalid();
-  } else {
+  } else if (type === "object") {
     if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
     for (const key of schema.required ?? []) if (!Object.hasOwn(value, key)) invalid();
     const keys = Object.keys(value);
@@ -33,7 +48,7 @@ export function validateAppParameter(value, schema, field) {
       if (!Object.hasOwn(schema.properties ?? {}, key)) invalid();
       validateAppParameter(value[key], schema.properties[key], field + "." + key);
     }
-  }
+  } else invalid();
 }
 
 // A malformed entry is local to one record, unlike an OS read failure.

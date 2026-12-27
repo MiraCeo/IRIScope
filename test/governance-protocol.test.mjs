@@ -15,6 +15,7 @@ import {
 import { createMcpHandler, MODEL_TOOLS, startStdioServer } from "../src/mcp-server.mjs";
 import { MAX_LOG_BYTES, readOperations, recordOperation, resultDiagnostics } from "../src/operation-log.mjs";
 import { InvalidParamsError, IrisVault } from "../src/vault.mjs";
+import { EXPECTED_MODEL_TOOLS, EXPECTED_APP_TOOLS, makeGovernanceCapabilities } from "./fixtures/app-protocol-fixtures.mjs";
 
 const sha256 = "ab01".repeat(16), expectedRev = "fc02".repeat(16), paneId = randomUUID();
 const alias = { action: "setAlias", vaultEpoch: 1, nodeId: "A_-a".repeat(6), expectedAliasRevision: 0, label: "相册" };
@@ -117,15 +118,15 @@ function checkError({ result }, code, details = {}) {
 
 test("manage is visible only to negotiated Apps, never part of the six model tools", async t => {
   const { session, home } = fixture(t);
-  const models = ["iris_inspect", "iris_overview", "iris_crop", "iris_note", "iris_index", "iris_sheet"];
   const ordinary = session(undefined, false);
   assert.deepEqual(ordinary.tools, MODEL_TOOLS);
-  assert.deepEqual(ordinary.tools.map(t => t.name), models);
+  assert.deepEqual(ordinary.tools.map(t => t.name), EXPECTED_MODEL_TOOLS);
   assert.equal((await ordinary.manage(cache)).error.code, -32602);
   const { app, tools, manage } = session();
   assert.equal(tools.length, 21);
-  assert.deepEqual(tools.filter(t => !t._meta?.ui).map(t => t.name), models);
+  assert.deepEqual(tools.filter(t => !t._meta?.ui).map(t => t.name), EXPECTED_MODEL_TOOLS);
   assert.equal(APP_TOOLS.length, 15);
+  assert.deepEqual(APP_TOOLS.map(t => t.name), EXPECTED_APP_TOOLS);
   assert.equal(APP_TOOLS[0].name, "iris_app_open");
   for (const tool of APP_TOOLS) assert.deepEqual(tool._meta.ui.visibility, ["app"]);
   const spec = tools.find(t => t.name === "iris_app_manage");
@@ -139,7 +140,7 @@ test("manage is visible only to negotiated Apps, never part of the six model too
   const { result } = await app("open", {});
   assert.ok(size(result.structuredContent) <= 512);
   assert.ok(!JSON.stringify(result).includes("vaultDir"));
-  assert.deepEqual(result._meta["agy-iris/governance"], { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1 });
+  assert.deepEqual(result._meta["agy-iris/governance"], makeGovernanceCapabilities());
   for (const args of actions) {
     const missing = { setAlias: "INVALID_ALIAS_NODE", patchMetadata: "IMAGE_NOT_FOUND", clearCache: "VAULT_NOT_FOUND",
       previewDelete: "IMAGE_NOT_FOUND", confirmDelete: "DELETE_TOKEN_INVALID", clearHistory: "CONVERSATION_REQUIRED" };
@@ -157,7 +158,7 @@ test("capabilities track actual handler functions, both delete phases, and the l
   assert.deepEqual(GOVERNANCE_CAPABILITIES(partial), { ...zero, aliases: 1 });
   const { app, manage } = session(Object.fromEntries(actions.map(a => [a.action, handler])));
   const caps = async () => (await app("open", {})).result._meta["agy-iris/governance"];
-  assert.deepEqual(await caps(), { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1 });
+  assert.deepEqual(await caps(), makeGovernanceCapabilities());
   for (const args of actions) checkError(await manage({ ...args, vaultEpoch: 9 }), "VAULT_CHANGED");
   process.env.IRIS_APP_HTML = path.join(home, "external.html");
   assert.deepEqual(await caps(), zero);

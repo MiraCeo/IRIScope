@@ -29,7 +29,7 @@ export function historicalGit(vault) {
   const env = { ...process.env, GIT_NO_LAZY_FETCH: "1" };
   if (vault !== undefined) env.AGY_IRIS_VAULT = vault;
   return (args, options) => spawnSync("git", args, {
-    cwd: root, windowsHide: true, env, ...(typeof options === "string" ? { stdio: options } : options),
+    cwd: root, windowsHide: true, timeout: 30_000, env, ...(typeof options === "string" ? { stdio: options } : options),
   });
 }
 

@@ -10,6 +10,7 @@ import { conversationField } from "../src/consumption.mjs";
 import { readGenerations } from "../src/governance.mjs";
 import { createMcpHandler, MODEL_TOOLS } from "../src/mcp-server.mjs";
 import { IrisVault, sha256Buffer } from "../src/vault.mjs";
+import { RELEASE_VERSION } from "./fixtures/app-protocol-fixtures.mjs";
 import { appRuntime, catalogRuntime, historicalInstaller, release032Files, release032Rev } from "./fixtures/historical-deployment.mjs";
 
 export const release012Rev = "7e41dea2018bda4e0ccb672fdbe76ac23f1ec9a7";
@@ -32,6 +33,7 @@ export const release054Rev = "043594bc49ce7f9a6703597a74d89abfa52fb968";
 export const release055Rev = "5815971013f460a801cdc6006e8126f3f2a2dbc9";
 export const release056Rev = "ee336bdff25c26f5d19c4eb54681683a0cccbea9";
 export const release057Rev = "37c318d8cf1e268e096def65a8bd2085d43c2c67";
+export const release058Rev = "78c44c5ae8590d06b50ac8c592e5e3a1d56c2aba";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -72,6 +74,7 @@ export const allDeploymentUpgradeCases = [
   ["0.5.5", release055Rev, release055Files],
   ["0.5.6", release056Rev, release055Files],
   ["0.5.7", release057Rev, release057Files],
+  ["0.5.8", release058Rev, release057Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -79,6 +82,15 @@ export const allUpgradeCases = allDeploymentUpgradeCases
   .map(({ version, rev, extras }) => ({
     version, rev, load: (t, tmp, vault, options) => historicalInstaller(t, tmp, vault, rev, extras, options),
   }));
+
+// The pre-manifest copier participates only in migration and rollback.
+const copier = { version: "0.1.2", rev: release012Rev };
+export const historicalMatrix = {
+  deployment: [copier, ...allDeploymentUpgradeCases],
+  governance: allUpgradeCases,
+  recovery: allUpgradeCases,
+  rollback: [copier, ...allUpgradeCases],
+};
 
 export const CORE_UPGRADE_ANCHORS = ["0.3.2", "0.4.2"];
 export const CORE_DEPLOYMENT_ANCHORS = ["0.1.3", "0.2.0", "0.3.2", "0.4.0"];
@@ -244,7 +256,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     return body.data;
   };
   const { version, vaultEpoch } = await app("open");
-  assert.equal(version, "0.5.8");
+  assert.equal(version, RELEASE_VERSION);
   const manage = (action, args) => app("manage", { vaultEpoch, action, ...args });
   const folders = await app("list", { scope: "all", view: "folders" });
   const detail = await app("detail", { sha256: edit.sha256 });

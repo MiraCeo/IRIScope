@@ -1,7 +1,8 @@
 import test from "node:test";
-import { allUpgradeCases, upgradeVault } from "../upgrade-vault.mjs";
+import { RELEASE_VERSION } from "../fixtures/app-protocol-fixtures.mjs";
+import { historicalMatrix, upgradeVault } from "../upgrade-vault.mjs";
 
-for (const release of allUpgradeCases) {
-  test(`${release.version} vault → 0.5.8 governance → verify, rebuild-index, verify leaves surviving bytes intact`,
+for (const release of historicalMatrix.governance) {
+  test(`${release.version} vault → ${RELEASE_VERSION} governance → verify, rebuild-index, verify leaves surviving bytes intact`,
     t => upgradeVault(t, release));
 }

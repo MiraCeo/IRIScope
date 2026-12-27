@@ -187,7 +187,11 @@ export function serializeAppResult(name, data, id = null, meta, action) {
   const result = success(data);
   if (meta) result._meta = meta;
   if (name === "iris_app_open") {
-    return Buffer.byteLength(JSON.stringify(result.structuredContent)) <= 512 ? result : errorResult("RESULT_TOO_LARGE");
+    const cid = data.conversationId;
+    if (cid !== null && typeof cid !== "string") return errorResult("RESULT_TOO_LARGE");
+    const cidBytes = typeof cid === "string" ? Buffer.byteLength(JSON.stringify(cid)) : 0;
+    return Buffer.byteLength(JSON.stringify(result.structuredContent)) <= 512 + cidBytes
+      ? result : errorResult("RESULT_TOO_LARGE");
   }
   // An id chosen by the client must never hide a completed side effect
   // (in particular the only uploadId that permits a receipt retry).
@@ -912,7 +916,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, conv
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, antigravity, version = "0.5.8", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, antigravity, version = "0.5.9", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

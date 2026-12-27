@@ -77,14 +77,17 @@ test("reveal: spawn failure and synchronous spawn exceptions settle once; hard l
   assert.equal(spawn.mock.callCount(), 2);
 });
 
-test("P2-04: resident Explorer drops request listeners and retains only a shared late-error guard", async t => {
+test("resident Explorer drops request listeners and retains only a shared late-error guard", async t => {
   const { child, spawn, sha256, reveal } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = reveal();
   const assertDetached = trackRequest(child);
-  const start = performance.now();
   child.emit("spawn");
+  t.mock.timers.tick(349);
+  assert.equal(child.listenerCount("exit"), 1);
+  assert.equal(child.unref.mock.callCount(), 0);
+  t.mock.timers.tick(1);
   assert.deepEqual((await answer).structuredContent.data, { sha256, revealed: true, mode: "select" });
-  assert.ok(performance.now() - start >= 330);
   assertDetached();
   child.emit("error", new Error("late resident error"));
   child.emit("exit", 2, null);
@@ -124,8 +127,12 @@ for (const platform of ["darwin", "linux", "freebsd"]) {
 
   test(`reveal: ${platform} bounds an unresponsive launcher without claiming success`, async t => {
     const { child, reveal } = fixture(t, platform);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const answer = reveal(), detached = trackRequest(child);
     child.emit("spawn");
+    t.mock.timers.tick(49);
+    assert.equal(child.unref.mock.callCount(), 0);
+    t.mock.timers.tick(1);
     assert.equal((await answer).structuredContent.error.code, "REVEAL_FAILED");
     assert.equal(child.unref.mock.callCount(), 1);
     detached();

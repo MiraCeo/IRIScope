@@ -1,6 +1,6 @@
 [English](README.md) · 简体中文
 
-# agy-iris v0.5.8
+# agy-iris v0.5.9
 
 面向 **Antigravity（`agy`）** 的本地无损原图资料库与视觉路由插件。**IRIS**（Immutable Raw Image Store，不可变原始图像资料库）按 SHA-256 去重归档无损原图，生成带原图坐标标尺的概览与多列折叠画布，并保存带像素坐标的核验记录，便于跨会话精准复用。
 
@@ -102,15 +102,15 @@ node scripts/install.mjs
 * **已发历史**：要清空当前对话的已发记录，点「本对话已发 → 清空本对话」；要清空整个库的已发记录，点「健康与日志 → 清空全部已发历史」。两者都不影响队列、原件和笔记。
 * **[分级删除](docs/guide.zh-CN.md#资料库管理与删除)**：「快捷删除」和「删除记录」打开同一份预览。已有观察、核验记录、自定义标题或关联多个对话、项目时需二次确认。批量删除跳过已被替换的记录，删除计数异常变化时停止确认。删除影响**本库所有对话共用的整条记录**，不影响库外源文件。
 * **[离线恢复](docs/guide.zh-CN.md#校验与恢复)**：`node src/cli.mjs verify` 只读校验并输出 JSON 报告。遇到 `lockReleased:false`，保留回执并离线恢复锁。遇到 `HARDLINK_REPAIR_REQUIRED`，先停止所有访问、备份并核对现场，再执行 `rebuild-index --repair-links`，随后重新校验。
-* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.5.7 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
+* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.5.8 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
 
 ## 平台支持
 
 **Windows 已在真实 Antigravity Desktop 环境中测试。** 欢迎通过 [Issue](https://github.com/MiraCeo/agy-iris/issues) 和 [PR](https://github.com/MiraCeo/agy-iris/pulls) 反馈 macOS 与 Linux 真机体验。
 
-在完整克隆的 Git 仓库中，`npm test` 运行 Node.js 套件，升级测试选取代表版本；`npm run test:upgrade` 只测全部历史升级；`npm run test:all` 运行包含全部历史升级的 Node.js 套件。[离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)需单独运行。
+在完整克隆的 Git 仓库中，`npm test` 运行快速测试，`npm run test:integration` 运行集成测试，`npm run test:upgrade` 只测历史升级。`npm run test:all` 依次运行三层测试。[离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)需单独运行。
 
-CI 共 6 个任务：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）。每个任务分两步运行 `npm test` 和 `npm run test:upgrade`，另逐字节核对 `assets/app.html` 并模拟 `--target` 部署。
+CI 共 6 个任务：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）。每个任务分三步运行上述三层测试，另逐字节核对 App 产物并模拟 `--target` 部署。暂存包只保留 `test`、`mcp`、`cli` 三个脚本。历史升级共 81 例：部署 28 版，治理、中断恢复和回滚各 17 版，另含 v0.1.2 迁移和回滚。
 
 ## 设计红线与明确不做
 

@@ -3,41 +3,27 @@ import childProcess from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { Worker } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
 import { PNG } from "pngjs";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
-import { createCaller, readImage } from "../app/bridge.mjs";
-import { createThumbnails, imageTitle, previewTier } from "../app/gallery.mjs";
+import { createCaller } from "../app/bridge.mjs";
+import { imageTitle } from "../app/gallery.mjs";
 import { makePill } from "../app/pills.mjs";
-import { APP_TOOLS } from "../src/app-router.mjs";
+import { APP_TOOLS, serializeAppResult } from "../src/app-router.mjs";
 import { consumption } from "../src/consumption.mjs";
 import { HISTORY_FILE, appendConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
 import { IndexQueries } from "../src/index-query.mjs";
 import { MODEL_TOOLS, createMcpHandler, executeTool, startStdioServer } from "../src/mcp-server.mjs";
+import { InvalidParamsError, validateAppParameter } from "../src/shared.mjs";
 import { IrisVault, sha256Buffer } from "../src/vault.mjs";
-import { runNode } from "./run-node.mjs";
-
-const ui = "io.modelcontextprotocol/ui", agy = "com.google.antigravity/ui";
-const cid = "antigravity.google/conversation_id";
-const mimeType = "text/html;profile=mcp-app", uri = "ui://iris/app.html";
-const standard = { [ui]: { mimeTypes: ["text/plain", mimeType] } };
-const both = { ...standard, [agy]: { entrypoints: ["aux_pane", "global"] } };
-const rpc = (id, method, params) => ({ jsonrpc: "2.0", ...(id !== undefined && { id }), method, params });
-const tool = (id, name, args, conversationId) => rpc(id, "tools/call", {
-  name, arguments: args, _meta: { [cid]: conversationId },
-});
-const init = (extensions = both, protocolVersion = "2025-11-25") => rpc(1, "initialize", {
-  protocolVersion, clientInfo: { name: "test", version: "1" }, capabilities: { extensions },
-});
-const ready = rpc(undefined, "notifications/initialized");
-const app = (name, args, conversationId) => tool("app:" + name, "iris_app_" + name, args, conversationId);
-const size = obj => Buffer.byteLength(JSON.stringify(obj));
+import { EXPECTED_MODEL_TOOLS, EXPECTED_APP_TOOLS, makeCurrentOpenReply, makeGovernanceCapabilities }
+  from "./fixtures/app-protocol-fixtures.mjs";
+import { ui, agy, cid, mimeType, uri, standard, both, rpc, tool, init, ready, app, size, session, setup }
+  from "./fixtures/app-session.mjs";
 
 function mockExplorer(t) {
   return t.mock.method(childProcess, "spawn", () => {
@@ -47,51 +33,12 @@ function mockExplorer(t) {
   });
 }
 
-function session(...args) {
-  const run = createMcpHandler({ launcher: { platform: "win32" } }).handlePayload;
-  const handshake = run(init(...args)).result;
-  assert.equal(run(ready), null);
-  const call = async (...a) => {
-    const result = await run(app(...a));
-    assert.equal(result.id, "app:" + a[0]);
-    assert.equal(result.error, undefined);
-    assert.deepEqual(result.result.content, []);
-    assert.equal(result.result.structuredContent.ok, true, JSON.stringify(result.result.structuredContent.error));
-    const max = a[0] === "open" ? 512 : a[0] === "image" ? 768 * 1024 : 256 * 1024;
-    assert.ok(size(result) <= max);
-    return result.result.structuredContent.data;
-  };
-  return { run, handshake, call, tools: run(rpc(2, "tools/list")).result.tools };
-}
-
-function setup(t) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-protocol-"));
-  const old = { AGY_IRIS_VAULT: process.env.AGY_IRIS_VAULT, AGY_IRIS_CONFIG: process.env.AGY_IRIS_CONFIG,
-    IRIS_APP_HTML: process.env.IRIS_APP_HTML };
-  t.after(() => {
-    for (const [k, v] of Object.entries(old)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
-  process.env.AGY_IRIS_VAULT = path.join(tmp, "vault");
-  process.env.AGY_IRIS_CONFIG = path.join(tmp, "config.json");
-  delete process.env.IRIS_APP_HTML;
-  const vault = new IrisVault();
-  const ingest = (n, opts = {}) => {
-    const file = path.join(tmp, "sample-" + n + ".png");
-    const png = new PNG({ width: 25 + n, height: 9 });
-    png.data.fill(n);
-    fs.writeFileSync(file, PNG.sync.write(png));
-    return vault.ingestFile(file, opts);
-  };
-  return { ...session(), tmp, vault, ingest };
-}
-
 test("three versions: MIME opt-in only on 2025-11-25, six model tools, legacy-only batches", async t => {
   setup(t);
-  assert.deepEqual(MODEL_TOOLS.map(t => t.name), ["iris_inspect", "iris_overview", "iris_crop", "iris_note", "iris_index", "iris_sheet"]);
+  assert.equal(EXPECTED_MODEL_TOOLS.length, 6);
+  assert.equal(EXPECTED_APP_TOOLS.length, 15);
+  assert.deepEqual(MODEL_TOOLS.map(t => t.name), EXPECTED_MODEL_TOOLS);
+  assert.deepEqual(APP_TOOLS.map(t => t.name), EXPECTED_APP_TOOLS);
   assert.throws(() => executeTool("iris_app_list"), /Unknown tool/);
   assert.throws(() => executeTool("iris_app_consumption", { items: [] }), /Unknown tool/);
   assert.throws(() => executeTool("iris_app_manage", { action: "clearCache" }), /Unknown tool/);
@@ -105,6 +52,8 @@ test("three versions: MIME opt-in only on 2025-11-25, six model tools, legacy-on
       assert.equal(!!handshake.capabilities.resources, enabled);
       assert.deepEqual(tools.filter(tool => !tool._meta?.ui), MODEL_TOOLS);
       assert.equal(tools.length, enabled ? 21 : 6);
+      assert.deepEqual(tools.map(t => t.name), enabled
+        ? [...EXPECTED_MODEL_TOOLS, ...EXPECTED_APP_TOOLS] : EXPECTED_MODEL_TOOLS);
       const batch = run([rpc("a", "ping"), tool("b", "iris_index", {})]);
       if (modern) assert.equal(batch.error.code, -32600);
       else {
@@ -175,10 +124,7 @@ test("entrypoints do not leak between clients, resource is exact bundled text or
     { type: "aux_pane", title: "IRIS Vault", hideFloatingComposer: true }, { type: "global", title: "IRIS Vault" },
   ]);
   assert.ok(!session(standard).tools.some(t => t._meta?.[agy]));
-  assert.deepEqual(await call("open", {}, "  CaseX  "), {
-    version: "0.5.8", appProtocol: 1, surfaceHints: ["aux_pane", "global"], conversationId: "CaseX",
-    vaultEpoch: 1, settingsRevision: 0, capabilities: { settings: true },
-  });
+  assert.deepEqual(await call("open", {}, "  CaseX  "), makeCurrentOpenReply({ conversationId: "CaseX" }));
   const [descriptor] = run(rpc(3, "resources/list")).result.resources;
   assert.equal(descriptor.uri, uri);
   assert.equal(descriptor.mimeType, mimeType);
@@ -196,18 +142,76 @@ test("entrypoints do not leak between clients, resource is exact bundled text or
   assert.equal(read(uri + "?file=other").error.code, -32602);
 });
 
-test("P2-01: open budgets only structuredContent, independent of the escaped RPC id", async t => {
+test("open separates the validated conversation ID from the fixed envelope and escaped RPC id", async t => {
   const { run } = setup(t);
   const id = '超"\\'.repeat(3000);
   const call = value => run(tool(id, "iris_app_open", {}, value));
-  const available = 512 - size((await call("x")).result.structuredContent) + 1;
-  const response = await call("a".repeat(available));
-  assert.equal(response.id, id);
-  assert.equal(size(response.result.structuredContent), 512);
-  assert.equal(response.result.structuredContent.ok, true);
-  const tooBig = await call("a".repeat(available + 1));
-  assert.equal(tooBig.id, id);
-  assert.equal(tooBig.result.structuredContent.error.code, "RESULT_TOO_LARGE");
+  for (const value of ["a".repeat(4096), "图".repeat(1365) + "x", '"\\'.repeat(2048)]) {
+    assert.equal(Buffer.byteLength(value), 4096);
+    const response = await call(value);
+    assert.equal(response.id, id);
+    const { structuredContent } = response.result;
+    assert.equal(structuredContent.ok, true);
+    assert.equal(structuredContent.data.conversationId, value);
+    assert.ok(size(structuredContent) <= 512 + size(value));
+    // conversationKey discards invalid host context rather than rejecting open.
+    const rejected = await call(value + "x");
+    assert.equal(rejected.id, id);
+    assert.equal(rejected.result.structuredContent.data.conversationId, null);
+    assert.ok(size(rejected.result.structuredContent) <= 512);
+  }
+  const absent = await call(null);
+  assert.equal(absent.result.structuredContent.data.conversationId, null);
+  assert.ok(size(absent.result.structuredContent) <= 512);
+});
+
+test("open enforces exactly 512 fixed bytes plus the serialized string, with no allowance for null", () => {
+  const open = data => serializeAppResult("iris_app_open", data).structuredContent;
+  for (const conversationId of [null, "", "图", '"\\'.repeat(2048)]) {
+    const limit = 512 + (conversationId === null ? 0 : size(conversationId));
+    const data = { conversationId, version: "" };
+    data.version = "x".repeat(limit - size({ ok: true, data }));
+    const result = open(data);
+    assert.equal(result.ok, true);
+    assert.equal(size(result), limit);
+    assert.equal(open({ ...data, version: data.version + "x" }).error.code, "RESULT_TOO_LARGE");
+  }
+  for (const conversationId of [undefined, 0, false, {}, []]) {
+    assert.equal(open({ conversationId }).error.code, "RESULT_TOO_LARGE");
+  }
+});
+
+test("App nullable unions apply all constraints to non-null values and admit null only when declared", () => {
+  for (const [name, rules, good, bad] of [
+    ["string", { pattern: "^ok$" }, "ok", "no"],
+    ["integer", { minimum: 2 }, 2, 1],
+    ["boolean", { enum: [true] }, true, false],
+    ["array", { items: { type: "integer" } }, [1], ["1"]],
+    ["object", { properties: { flag: { type: "boolean" } }, required: ["flag"] }, { flag: true }, { flag: 1 }],
+  ]) {
+    for (const type of [[name, "null"], ["null", name], [name], name]) {
+      const validate = value => validateAppParameter(value, { type, ...rules }, "sample");
+      if (Array.isArray(type) && type.includes("null")) validate(null);
+      else assert.throws(() => validate(null), InvalidParamsError);
+      validate(good);
+      assert.throws(() => validate(bad), InvalidParamsError);
+      assert.throws(() => validate(undefined), InvalidParamsError);
+    }
+  }
+  const onlyNull = value => validateAppParameter(value, { type: ["null"] }, "sample");
+  onlyNull(null);
+  for (const value of [{}, [], "", false, 0]) assert.throws(() => onlyNull(value), InvalidParamsError);
+});
+
+test("App schemas reject missing, duplicate, unsupported and ambiguous types before accepting null", () => {
+  for (const schema of [undefined, {}, { type: undefined }, { type: "" }, { type: "unknown" },
+    { type: [] }, { type: ["null", undefined] }, { type: ["unknown", "null"] },
+    { type: ["null", "null"] }, { type: ["string", "string", "null"] },
+    { type: ["string", "integer"] }, { type: ["string", "integer", "null"] }]) {
+    for (const value of [null, {}, "ok"]) {
+      assert.throws(() => validateAppParameter(value, schema, "sample"), InvalidParamsError);
+    }
+  }
 });
 
 test("P2-05: strict App schemas reject forged arguments and never fall back to CLI or model search", async t => {
@@ -255,7 +259,7 @@ test("dedicated prewarm control is gated, strict, bounded and never takes a queu
   const open = (await run(app("open", {}))).result;
   assert.deepEqual(open._meta, { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1,
     "agy-iris/delete-gen": 0,
-    "agy-iris/governance": { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1 } });
+    "agy-iris/governance": makeGovernanceCapabilities() });
   assert.ok(size(open.structuredContent) <= 512 && !("vaultDir" in open.structuredContent.data));
   const spec = tools.find(t => t.name === "iris_app_prewarm");
   assert.equal(spec.name, "iris_app_prewarm");
@@ -289,37 +293,6 @@ test("dedicated prewarm control is gated, strict, bounded and never takes a queu
     assert.ok(size(result.structuredContent) <= 256);
   }
   assert.equal(fs.existsSync(vault.root), false);
-});
-
-test("prewarm reports positional terminal states for singles and packed images, including duplicate entries", async t => {
-  const { vault, ingest } = setup(t);
-  const old = process.env.AGY_IRIS_PREWARM;
-  process.env.AGY_IRIS_PREWARM = "1";
-  t.after(() => { if (old === undefined) delete process.env.AGY_IRIS_PREWARM; else process.env.AGY_IRIS_PREWARM = old; });
-  const { handlePayload: run, closePrewarm } = createMcpHandler({ queueRead: () => assert.fail("read slot") });
-  t.after(closePrewarm);
-  run(init()); run(ready);
-  const small = { sha256: ingest(1).sha256, region: null };
-  const verified = { sha256: ingest(2).sha256, region: null };
-  vault.appendNote(verified.sha256, { level: "verified-1:1", content: "private", full: true });
-  const missing = { sha256: "a".repeat(64), region: null };
-  const crop = { ...small, region: { x: 1, y: 1, w: 4, h: 4 }, attempt: Number.MAX_SAFE_INTEGER };
-  for (const [revision, items, states] of [
-    [1, [small, small], ["direct", "direct"]],
-    [2, [verified, verified], ["skip", "skip"]],
-    // Both whole images now share a 1:1 sheet, even with a verified note.
-    [Number.MAX_SAFE_INTEGER, [small, crop, missing, verified, missing, crop, verified, small],
-      ["ready", "ready", "cold", "ready", "cold", "ready", "ready", "ready"]],
-  ]) {
-    const request = app("prewarm", {
-      vaultEpoch: 1, paneId: "3dcca113-0cd0-42ca-868a-2025a395187a", revision, waitForResult: true, items,
-    });
-    const { result } = await run(request);
-    assert.deepEqual(result, { content: [], structuredContent: { ok: true, data: { accepted: true, revision, states } } });
-    assert.ok(size(request) <= 4096);
-    assert.ok(size(result.structuredContent) <= 256);
-    assert.equal(CallToolResultSchema.safeParse(result).success, true);
-  }
 });
 
 test("prewarm stdio request budget includes the original UTF-8 envelope and whitespace", async t => {
@@ -776,98 +749,6 @@ test("App list and detail agree on thumbnail decoding and browser preview eligib
   }
 });
 
-test("the App model tier reuses exactly iris_overview's default PNG, not the model's path or write route", async t => {
-  const { tools, call, run, tmp, vault } = setup(t);
-  const spec = tools.find(t => t.name === "iris_app_image");
-  assert.deepEqual(spec.inputSchema.properties.tier.enum, ["thumb", "preview", "original", "region", "model"]);
-  assert.equal(spec.annotations.readOnlyHint, true);
-  // Exceed the 2000 px direct limit but stay below the 2:1 auto-fold threshold.
-  const file = path.join(tmp, "single.png");
-  const png = new PNG({ width: 2048, height: 1080 });
-  png.data.fill(128);
-  fs.writeFileSync(file, PNG.sync.write(png));
-  const { sha256 } = vault.ingestFile(file);
-  const args = { sha256, tier: "model" };
-  const first = await call("image", args, "A");
-  assert.equal(first.modelView.strategy, "single");
-  assert.equal(first.modelView.ruler, true);
-  assert.equal(first.modelView.cached, false);
-  assert.equal(first.eof, true);
-  assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
-  assert.deepEqual((await call("consumption", { items: [], includeHistory: true }, "A")).history, []);
-  const model = await run(tool("overview", "iris_overview", { ref: sha256 }));
-  const { outputPath } = JSON.parse(model.result.content[0].text);
-  assert.deepEqual(Buffer.from(first.base64, "base64"), fs.readFileSync(path.resolve(vault.root, outputPath)));
-  const cached = await call("image", args, "A");
-  assert.deepEqual(cached, { ...first, modelView: { ...first.modelView, cached: true } });
-  assert.doesNotMatch(JSON.stringify(cached), /outputPath|blobPath|cropsDir|artifact|_ov_/);
-});
-
-test("App model focus matches iris_overview without publishing or leaking private geometry", async t => {
-  const { tools, call, run, tmp, vault } = setup(t);
-  const { inputSchema } = tools.find(t => t.name === "iris_app_image");
-  assert.deepEqual(inputSchema.required, ["sha256", "tier"]);
-  const { minItems, maxItems, items } = inputSchema.properties.focusBoxes;
-  assert.deepEqual([minItems, maxItems, items.required], [1, 8, ["x", "y", "w", "h"]]);
-  const file = path.join(tmp, "focus.png");
-  const png = new PNG({ width: 2048, height: 1080 });
-  png.data.fill(128);
-  fs.writeFileSync(file, PNG.sync.write(png));
-  const { sha256 } = vault.ingestFile(file);
-  const focusBoxes = Array.from({ length: 8 }, (_, x) => ({ x, y: 3, w: 12, h: 5 }));
-  const args = { sha256, tier: "model", focusBoxes };
-  const invalid = await run(app("image", { ...args, focusBoxes: [{ ...focusBoxes[0], x: png.width - 1 }] }));
-  assert.equal(invalid.result.structuredContent.error.code, "INVALID_PARAMS");
-  const first = await call("image", args, "A");
-  const { strategy, layout, focusCount, pixelExact, maxNoteLevel, cached } = first.modelView;
-  assert.deepEqual([strategy, layout, focusCount, pixelExact, maxNoteLevel, cached],
-    ["overview-focus", "single", 8, false, "overview", false]);
-  assert.doesNotMatch(JSON.stringify(first), /outputPath|artifact|focusBoxes|focusRegions|focusPlacements|slotY|_ov_/);
-  assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
-  assert.deepEqual((await call("consumption", { items: [], includeHistory: true }, "A")).history, []);
-  const model = await run(tool("overview", "iris_overview", { ref: sha256, focusBoxes }));
-  const { outputPath } = JSON.parse(model.result.content[0].text);
-  assert.deepEqual(Buffer.from(first.base64, "base64"), fs.readFileSync(path.resolve(vault.root, outputPath)));
-  assert.deepEqual(await call("image", args, "A"), { ...first, modelView: { ...first.modelView, cached: true } });
-});
-
-test("P2-10: actual legacy Adam7 worker probe → router → gallery → native bytes, with no index rewrite", async t => {
-  const { call, run, vault, tmp } = setup(t);
-  const file = path.join(tmp, "adam7.png");
-  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAFoEvQfAAAACklEQVR4AWMAAQAABQABNtCI3QAAAABJRU5ErkJggg==", "base64");
-  fs.writeFileSync(file, bytes);
-  const { sha256 } = vault.ingestFile(file);
-  const old = vault.loadIndexRaw();
-  delete old.items[sha256].interlace;
-  const original = JSON.stringify(old);
-  fs.writeFileSync(vault.indexPath, original);
-  const [item] = (await call("list", { scope: "all" })).items;
-  assert.equal(item.pixelOpsSupported, null);
-  assert.equal(item.browserPreviewEligible, false);
-  const requests = [];
-  const client = createCaller({ async callServerTool(params) {
-    requests.push(params.arguments.tier);
-    const { result } = await run(rpc(12, "tools/call", params));
-    if (requests.length === 1) {
-      const error = result.structuredContent.error;
-      assert.equal(error.code, "IMAGE_UNSUPPORTED");
-      assert.equal(error.browserPreviewEligible, true);
-      assert.equal(error.sha256, sha256);
-      assert.equal(error.mimeType, "image/png");
-      assert.equal(error.bytes, bytes.length);
-    }
-    return result;
-  } });
-  const thumbs = createThumbnails((args, signal) => readImage(client, args, signal));
-  t.after(() => thumbs.clear());
-  const data = await new Promise((resolve, reject) => thumbs.observe({
-    item, tier: previewTier(item), show: resolve, failed: () => reject(new Error("Fallback failed")),
-  }, true));
-  assert.deepEqual(Buffer.from(await data.blob.arrayBuffer()), bytes);
-  assert.deepEqual(requests, ["thumb", "original"]);
-  assert.equal(fs.readFileSync(vault.indexPath, "utf8"), original);
-});
-
 test("bounded App pages preserve progress through oversized metadata and observation rows", async t => {
   const { call, vault, ingest } = setup(t);
   const { sha256 } = ingest(3);
@@ -975,30 +856,6 @@ test("App-only hints unify duplicate uploads and compact selections without chan
   assert.equal(makePill(manual).label, "🖼 image.png");
 });
 
-test("a bounded detail keeps the meaningful name beyond an omitted originalNames tail", async t => {
-  const { ingest, call, vault } = setup(t);
-  const { sha256 } = ingest(2);
-  const file = vault.absPath(vault.noteRelPath(sha256)), note = vault.loadNoteDoc(sha256);
-  note.originalNames = ["image.png", ...Array.from({ length: 18000 }, (_, i) => "image_" + i + ".png"), "receipt.png"];
-  fs.writeFileSync(file, JSON.stringify(note));
-  const detail = await call("detail", { sha256 });
-  assert.ok(detail.omitted.originalNames > 0);
-  assert.equal(detail.originalNames[0], "image.png");
-  assert.equal(detail.originalNames.includes("receipt.png"), false);
-  assert.deepEqual(detail.pillNameHint, { nameKind: "name", title: "receipt.png", filenameTitle: true });
-  assert.equal(imageTitle(detail), "receipt");
-  assert.equal(makePill(detail).label, "🖼 receipt.png");
-  for (const field of ["userTitle", "aiTitle"]) {
-    note[field] = "receipt.png";
-    fs.writeFileSync(file, JSON.stringify(note));
-    const literal = await call("detail", { sha256 });
-    assert.deepEqual(literal.pillNameHint, { nameKind: "name", title: "receipt.png" });
-    assert.equal(imageTitle(literal), "receipt.png");
-    note[field] = "";
-  }
-  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /filenameTitle|pillNameHint/);
-});
-
 test("G02 / P1-F01: consecutive session replacements fail at completion and reclaim, preserving CAS facts on the wire", async t => {
   const { call, run, vault } = setup(t);
   const { uploadId, sha256 } = await staged(call);
@@ -1095,60 +952,6 @@ test("P2-R01: twelve pre-governance tools without a request cap round-trip long 
   await invoke("logs", {});
   await invoke("settings", { action: "get" });
   assert.equal(seen.size, 12);
-});
-
-test("P2-R05: 100 image requests do not block ping/open or cancellation; queued jobs never reach the worker", async t => {
-  const { ingest } = setup(t);
-  const { sha256 } = ingest(7);
-  const jobs = [], replies = [];
-  let release;
-  const post = Worker.prototype.postMessage;
-  t.mock.method(Worker.prototype, "postMessage", function(job) {
-    jobs.push(job.tier);
-    if (jobs.length === 1) release = () => post.call(this, job);
-    else post.call(this, job);
-  });
-  // Hold the first real cold request, leaving one survivor inside the
-  // decoder queue and the majority of the requests in the outer queue.
-  const ids = [0, "0", ...Array.from({ length: 98 }, (_, i) => i + 10)];
-  const image = id => tool(id, "iris_app_image", id === "0"
-    ? { sha256, tier: "region", region: { x: 1, y: 2, w: 3, h: 4 } } : { sha256, tier: "preview" });
-  const cancel = requestId => rpc(undefined, "notifications/cancelled", { requestId });
-  const messages = [init(), ready, ...ids.map(image), rpc("live", "ping"), app("open", {}),
-    ...ids.filter(id => id !== "0").map(cancel), cancel("not-in-flight")];
-  const input = Readable.from([messages.map(m => JSON.stringify(m)).join("\n") + "\n"]);
-  const output = new Writable({
-    write(chunk, encoding, done) { replies.push(JSON.parse(chunk)); done(); },
-  });
-  const done = startStdioServer({ input, output });
-  try {
-    await yieldTurn();
-    assert.deepEqual(jobs, ["preview"]);
-    assert.deepEqual(replies.map(r => r.id), [1, "live", "app:open"]);
-    assert.equal(replies.at(-1).result.structuredContent.ok, true);
-  } finally {
-    release?.();
-    await done;
-  }
-  assert.deepEqual(jobs, ["preview", "region"]);
-  assert.deepEqual(replies.map(r => r.id), [1, "live", "app:open", "0"]);
-  assert.deepEqual(replies.at(-1).result.structuredContent.data.renderedSize, { width: 3, height: 4 });
-});
-
-test("P2-R05: cancellation is session-local and never consumes a later reuse of the same RPC id", async t => {
-  const { ingest, run } = setup(t);
-  const { sha256 } = ingest(4);
-  const peer = session();
-  const request = tool("image", "iris_app_image", { sha256, tier: "thumb" });
-  const first = run(request);
-  const other = peer.run(request);
-  assert.equal(run(rpc(undefined, "notifications/cancelled", { requestId: "image" })), null);
-  const reused = run(request);
-  assert.equal(await first, null);
-  for (const r of await Promise.all([other, reused])) {
-    assert.equal(r.id, "image");
-    assert.equal(r.result.structuredContent.ok, true);
-  }
 });
 
 test("P1-04: a published CAS blob and failed note plus failed lock release survive App error projection", async t => {
@@ -1310,20 +1113,6 @@ test("reveal invokes Explorer without a shell only for existing canonical CAS fi
   fs.symlinkSync(path.dirname(parent), parent, "junction");
   assert.ok((await run(app("reveal", { sha256 }))).result.isError);
   assert.equal(launch.mock.callCount(), 1);
-});
-
-test("real stdio responds to model requests ahead of a page of cold images, preserving string/number ids through EOF", async t => {
-  const { tmp, ingest } = setup(t);
-  const { sha256 } = ingest(5);
-  const images = Array.from({ length: 48 }, (_, i) => tool("image" + i, "iris_app_image", { sha256, tier: "thumb" }));
-  const requests = [init(), ready, ...images, tool(7, "iris_index", {}), rpc("7", "ping")];
-  const entry = fileURLToPath(new URL("../src/mcp-entry.mjs", import.meta.url));
-  const stdout = await runNode(tmp, [entry], requests.map(r => JSON.stringify(r)).join("\r\n"));
-  const replies = stdout.trim().split("\n").map(s => JSON.parse(s));
-  assert.deepEqual(replies.slice(0, 3).map(r => r.id), [1, 7, "7"]);
-  assert.deepEqual(replies.slice(3).map(r => r.id).sort(), images.map(r => r.id).sort());
-  assert.equal(JSON.parse(replies[1].result.content[0].text).matched, 1);
-  assert.equal(replies[3].result.structuredContent.data.renderedSize.width, 30);
 });
 
 test("a closed pipe releases the pending drain and stops accepting work", async t => {

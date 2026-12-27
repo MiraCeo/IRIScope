@@ -6,8 +6,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deployRuntime, runDeployment } from "../scripts/deployment.mjs";
-import { assertLegacy012Rollback, legacyTarget, rollbackUpgrade, snapshotTree as snapshot } from "./fixtures/upgrade-helpers.mjs";
-import { upgradeCases, upgradeModules } from "./upgrade-vault.mjs";
+import { legacyTarget, snapshotTree as snapshot } from "./fixtures/upgrade-helpers.mjs";
+import { RELEASE_VERSION } from "./fixtures/app-protocol-fixtures.mjs";
+import { upgradeModules } from "./upgrade-vault.mjs";
 import { runNode } from "./run-node.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -359,7 +360,7 @@ test("manifest exactly covers staged runtime; missing files heal, local changes 
     });
   }
   const files = Object.fromEntries(list(target).filter(([rel]) => rel !== manifest));
-  assert.deepEqual(data, { schemaVersion: 1, plugin: "agy-iris", version: "0.5.8", files });
+  assert.deepEqual(data, { schemaVersion: 1, plugin: "agy-iris", version: RELEASE_VERSION, files });
   assert.equal(files["src/prewarm.mjs"], digest(fs.readFileSync(path.join(root, "src", "prewarm.mjs"))));
   for (const mod of upgradeModules) {
     const rel = "src/" + mod + ".mjs";
@@ -405,14 +406,6 @@ test("manifest parsing refuses corrupt, duplicate, escaping and case-colliding p
   }
 });
 
-test("7e41dea v0.1.2: both publish paths roll back, retry and retain the original runtime and caret declaration",
-  assertLegacy012Rollback);
-
-for (const { rev, version, load } of upgradeCases) {
-  test(`${rev.slice(0, 7)} v${version} → v0.5.8: both publish paths roll back byte-for-byte and retry with a complete manifest`,
-    t => rollbackUpgrade(t, version, load));
-}
-
 test("only complete v0.1.2 deployments migrate, retaining a verified backup outside plugins", t => {
   const tmp = fs.realpathSync(temp(t));
   const target = legacyTarget(tmp);
@@ -431,7 +424,7 @@ test("only complete v0.1.2 deployments migrate, retaining a verified backup outs
   assert.equal(path.dirname(backupPath), path.join(tmp, ".agy-iris-backups"));
   assert.deepEqual(snapshot(backupPath), before);
   assert.deepEqual(fs.readdirSync(path.dirname(target)), ["agy-iris"]);
-  assert.equal(readJSON(path.join(target, manifest)).version, "0.5.8");
+  assert.equal(readJSON(path.join(target, manifest)).version, RELEASE_VERSION);
   assert.equal(deployRuntime(root, target).backupPath, undefined);
   assert.deepEqual(snapshot(backupPath), before);
 });
@@ -455,7 +448,7 @@ test("migration stops on backup integrity failure, then supports a busy Windows 
   const result = deployRuntime(root, target);
   assert.equal(result.mode, "in-place");
   assert.deepEqual(snapshot(result.backupPath), before);
-  assert.equal(readJSON(path.join(target, manifest)).version, "0.5.8");
+  assert.equal(readJSON(path.join(target, manifest)).version, RELEASE_VERSION);
 });
 
 test("physical deployment lock rejects re-entry via junction, never steals and checks ownership on release", t => {

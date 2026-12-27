@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
 import { App } from "@modelcontextprotocol/ext-apps";
+import { makeConsumptionReply, makeLegacyOpenReply } from "./fixtures/app-protocol-fixtures.mjs";
 
 const root = { kind: "root", name: "图片资料库", nodeId: "root" };
 const project = { kind: "project", group: "projects", name: "品牌", nodeId: "p", count: 4 };
@@ -219,9 +220,9 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
         result = {};
       } else if (params.name === "iris_app_open") {
         samples.push(host);
-        result = ok(barriers.incompleteOpen ? {} : { conversationId: host, version: server.version,
+        result = ok(barriers.incompleteOpen ? {} : makeLegacyOpenReply(server.version, { conversationId: host,
           ...(server.settings && { capabilities: { settings: true }, vaultEpoch: server.settings.vaultEpoch,
-            settingsRevision: server.settings.revision }) });
+            settingsRevision: server.settings.revision }) }));
         if (server.prewarm !== undefined) result._meta = { "agy-iris/prewarm": server.prewarm };
         if (server.prewarmResult !== undefined) (result._meta ??= {})["agy-iris/prewarm-result"] = server.prewarmResult;
         barriers.incompleteOpen = false;
@@ -295,7 +296,7 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
       } else if (params.name === "iris_app_consumption") {
         const items = params.arguments.items;
         reads.push({ host, items });
-        result = { ...ok({ seq: barriers.consumed ?? 11, epoch: "epoch", consumed: items.map(() => barriers.consumed ?? null) }),
+        result = { ...ok(makeConsumptionReply({ seq: barriers.consumed ?? 11, consumed: items.map(() => barriers.consumed ?? null) })),
           _meta: { "antigravity.google/conversation_id": host, "agy-iris/vault": "v" } };
       } else result = { content: [], isError: true };
       if (params?.name && server.reply) result = server.reply(params, result);

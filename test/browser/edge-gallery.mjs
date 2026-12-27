@@ -2103,20 +2103,20 @@ async function checkHealthLogs(page, f) {
 
 try {
   const historyROI = { x: 12, y: 24, w: 120, h: 80 };
-  await checkRelease("1A-history", { aux: true, historyROI }, checkHistory);
+  await checkRelease("capture-history", { aux: true, historyROI }, checkHistory);
   await checkRelease("0.5.2-history-current", { aux: true, historyROI, historyClear: 1 }, checkClearCurrent);
   await checkRelease("0.5.2-history-all", { aux: false, historyClear: 1 }, checkClearAll);
   for (const model of ["direct", "single", "fold", "unsupported"]) {
-    await checkRelease("2A-" + model, { aux: true, model }, checkModel);
+    await checkRelease("model-preview-" + model, { aux: true, model }, checkModel);
   }
-  await checkRelease("2A-metadata", { aux: true, model: "unsupported", metadataOnly: true }, checkModel);
-  await checkRelease("2A-layout", { aux: true, model: "direct", height: 560 }, checkModelLayout);
+  await checkRelease("model-preview-metadata", { aux: true, model: "unsupported", metadataOnly: true }, checkModel);
+  await checkRelease("model-preview-layout", { aux: true, model: "direct", height: 560 }, checkModelLayout);
   await checkRelease("sheet-pack", { aux: true }, checkPackedSheet);
   await checkRelease("overview-focus", { aux: true, model: "overview-focus" }, checkOverviewFocus);
-  await checkRelease("3A-empty", { aux: true, emptyVault: true }, checkGuide);
-  await checkRelease("3A-nonempty", { aux: false }, checkGuide);
-  await checkRelease("3A-empty-thread", { aux: true, emptyThread: true }, checkGuide);
-  await checkRelease("3A-health", { aux: false, locale: "en-US", width: 900, height: 800 }, checkHealthLogs);
+  await checkRelease("guide-empty", { aux: true, emptyVault: true }, checkGuide);
+  await checkRelease("guide-nonempty", { aux: false }, checkGuide);
+  await checkRelease("guide-empty-thread", { aux: true, emptyThread: true }, checkGuide);
+  await checkRelease("health-logs", { aux: false, locale: "en-US", width: 900, height: 800 }, checkHealthLogs);
   for (const aux of [true, false]) await checkDesktop(aux);
   for (const [w, h] of [[360, 720], [620, 800], [900, 900], [1280, 800], [360, 480], [1280, 500]]) {
     for (const aux of [true, false]) await check(w, h, aux);

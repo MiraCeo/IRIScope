@@ -562,47 +562,29 @@ test("P2-R02: physical alias override is canonicalized before any mkdirSync so v
   assert.equal(fs.existsSync(path.join(realVault, "nested")), false);
 });
 
-test("P2-F02: first-time adoption of a valid legacy vault checks config boundary before creating directories", t => {
-  const { home } = fixture(t, "win32");
-  // 1. Valid index legacy vault.
-  const idxLegacy = path.join(home, "legacy-idx");
-  const sample = path.join(home, "sample.png");
-  fs.writeFileSync(sample, PNG.sync.write(new PNG({ width: 1, height: 1 })));
-  new IrisVault(idxLegacy).ingestFile(sample);
-  const idxNested = path.join(idxLegacy, "nested", "config.json");
-  assert.throws(
-    () => resolveConfig({ home, platform: "win32", legacyDir: idxLegacy, env: { AGY_IRIS_CONFIG: idxNested } }),
-    { code: "CONFIG_INVALID" },
-  );
-  assert.equal(fs.existsSync(path.join(idxLegacy, "nested")), false);
+function writeLogOnlyVault(dir, rotated, details) {
+  const vault = new IrisVault(dir);
+  fs.mkdirSync(vault.blobsDir, { recursive: true });
+  recordOperation(vault, "inspect", details);
+  fs.rmdirSync(vault.blobsDir);
+  if (rotated) fs.renameSync(path.join(dir, "logs", "iris.jsonl"), path.join(dir, "logs", "iris.1.jsonl"));
+}
 
-  // 2. Upload-only legacy vault (no index.json).
-  const upLegacy = path.join(home, "legacy-up");
-  fs.mkdirSync(upLegacy, { recursive: true });
-  beginUpload(new IrisVault(upLegacy), { originalName: "a.png", bytes: 16, via: "app-picker" }, "conv-1");
-  const upNested = path.join(upLegacy, "nested", "config.json");
-  assert.throws(
-    () => resolveConfig({ home, platform: "win32", legacyDir: upLegacy, env: { AGY_IRIS_CONFIG: upNested } }),
-    { code: "CONFIG_INVALID" },
-  );
-  assert.equal(fs.existsSync(path.join(upLegacy, "nested")), false);
-});
-
-test("P2-F06: vault with only previous-generation rotated log iris.1.jsonl is recognized as existing", t => {
-  const { home, legacyDir, opts } = fixture(t, "win32");
-  for (const dir of [path.join(home, "rotated-vault"), legacyDir]) {
-    fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
-    recordOperation(new IrisVault(dir), "inspect", { started: performance.now(), ok: true, bytes: 100 });
-    fs.renameSync(path.join(dir, "logs", "iris.jsonl"), path.join(dir, "logs", "iris.1.jsonl"));
-    fs.rmdirSync(path.join(dir, "blobs"));
+for (const location of ["selected", "legacy"]) {
+  test("a rotated log alone identifies an existing vault: " + location, t => {
+    const { home, legacyDir, opts } = fixture(t, "win32");
+    const dir = location === "legacy" ? legacyDir : path.join(home, "rotated-vault");
+    writeLogOnlyVault(dir, true, { started: performance.now(), ok: true, bytes: 100 });
     assert.equal(fs.existsSync(path.join(dir, "index.json")), false);
     assert.equal(fs.existsSync(path.join(dir, "logs", "iris.jsonl")), false);
-  }
-  assert.equal(previewVault(path.join(home, "rotated-vault"), opts).kind, "existing");
-  const adopted = resolveConfig(opts);
-  assert.equal(adopted.source, "legacy");
-  assert.equal(adopted.root, legacyDir);
-});
+    assert.equal(previewVault(dir, opts).kind, "existing");
+    if (location === "legacy") {
+      const adopted = resolveConfig(opts);
+      assert.equal(adopted.source, "legacy");
+      assert.equal(adopted.root, legacyDir);
+    }
+  });
+}
 
 for (const fault of ["corrupt", "EACCES", "EIO"]) {
   test("P2-R4-01: damaged legacy staging protects nested config before either lock attempt: " + fault, t => {
@@ -639,11 +621,7 @@ for (const [kind, expected] of [
     fs.mkdirSync(logs, { recursive: true });
     if (kind === "application.log" || kind === "mixed") fs.writeFileSync(path.join(logs, "application.log"), "other");
     if (["iris.jsonl", "iris.1.jsonl", "mixed"].includes(kind)) {
-      const vault = new IrisVault(legacyDir);
-      fs.mkdirSync(vault.blobsDir);
-      recordOperation(vault, "inspect");
-      fs.rmdirSync(vault.blobsDir);
-      if (kind === "iris.1.jsonl") fs.renameSync(path.join(logs, "iris.jsonl"), path.join(logs, kind));
+      writeLogOnlyVault(legacyDir, kind === "iris.1.jsonl");
     }
     if (kind === "zero" || kind === "corrupt") fs.writeFileSync(path.join(logs, "iris.jsonl"), kind === "zero" ? "" : "{");
     if (kind === ".writer.lock" || kind === "directory") fs.mkdirSync(path.join(logs, kind));
@@ -669,37 +647,42 @@ for (const [kind, expected] of [
   });
 }
 
-test("P2-05: mixed legacy root with extra desktop.ini and corrupt .uploads session still blocks nested config before mkdir", t => {
-  const { legacyDir, opts } = fixture(t, "win32");
-  const sessionDir = path.join(legacyDir, ".uploads", "11111111-1111-4111-8111-111111111111");
-  fs.mkdirSync(sessionDir, { recursive: true });
-  fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
-  fs.writeFileSync(path.join(sessionDir, "session.json"), "{");
-  const nested = path.join(legacyDir, "nested");
-  const nestedOpts = { ...opts, configPath: path.join(nested, "config.json") };
-  assert.throws(() => resolveConfig(nestedOpts), { code: "CONFIG_INVALID" });
-  assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, nestedOpts), { code: "CONFIG_INVALID" });
-  assert.equal(fs.existsSync(nested), false);
-});
-
-test("R2-adjacent: legacy dir containing only .uploads/.upload.lock blocks nested config before mkdir", t => {
-  const { legacyDir, opts } = fixture(t, "win32");
-  fs.mkdirSync(path.join(legacyDir, ".uploads", ".upload.lock"), { recursive: true });
-  const nested = path.join(legacyDir, "nested");
-  const nestedOpts = { ...opts, configPath: path.join(nested, "config.json") };
-  assert.throws(() => resolveConfig(nestedOpts), { code: "CONFIG_INVALID" });
-  assert.equal(fs.existsSync(nested), false);
-});
-
-test("R3-P2-04: mixed legacy root with desktop.ini and logs/.writer.lock blocks nested config before mkdir", t => {
-  const { legacyDir, opts } = fixture(t, "win32");
-  fs.mkdirSync(path.join(legacyDir, "logs", ".writer.lock"), { recursive: true });
-  fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
-  const nested = path.join(legacyDir, "nested");
-  const nestedOpts = { ...opts, configPath: path.join(nested, "config.json") };
-  assert.throws(() => resolveConfig(nestedOpts), { code: "CONFIG_INVALID" });
-  assert.equal(fs.existsSync(nested), false);
-});
+for (const [kind, prepare, fromEnv] of [
+  ["valid index", ({ legacyDir, home }) => {
+    const sample = path.join(home, "sample.png");
+    fs.writeFileSync(sample, PNG.sync.write(new PNG({ width: 1, height: 1 })));
+    new IrisVault(legacyDir).ingestFile(sample);
+  }, true],
+  ["upload without index", ({ legacyDir }) => {
+    fs.mkdirSync(legacyDir);
+    beginUpload(new IrisVault(legacyDir), { originalName: "a.png", bytes: 16, via: "app-picker" }, "conv-1");
+  }, true],
+  ["desktop.ini and corrupt upload", ({ legacyDir }) => {
+    const sessionDir = path.join(legacyDir, ".uploads", "11111111-1111-4111-8111-111111111111");
+    fs.mkdirSync(sessionDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
+    fs.writeFileSync(path.join(sessionDir, "session.json"), "{");
+  }],
+  ["upload lock alone", ({ legacyDir }) => {
+    fs.mkdirSync(path.join(legacyDir, ".uploads", ".upload.lock"), { recursive: true });
+  }],
+  ["desktop.ini and log writer lock", ({ legacyDir }) => {
+    fs.mkdirSync(path.join(legacyDir, "logs", ".writer.lock"), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
+  }],
+]) {
+  test("legacy directory blocks nested config before any mkdir: " + kind, t => {
+    const f = fixture(t, "win32");
+    prepare(f);
+    const nested = path.join(f.legacyDir, "nested");
+    const configPath = path.join(nested, "config.json");
+    const opts = fromEnv ? { ...f.opts, env: { AGY_IRIS_CONFIG: configPath } } : { ...f.opts, configPath };
+    assert.throws(() => resolveConfig(opts), { code: "CONFIG_INVALID" });
+    assert.equal(fs.existsSync(nested), false);
+    assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, opts), { code: "CONFIG_INVALID" });
+    assert.equal(fs.existsSync(nested), false);
+  });
+}
 
 test("R8-P2-01: read-only resolveConfig checks only selected root while writes keep full boundary precheck", t => {
   const { home, opts } = fixture(t, "linux");

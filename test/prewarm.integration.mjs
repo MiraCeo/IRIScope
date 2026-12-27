@@ -57,7 +57,13 @@ function snapshot(root, exclude) {
 }
 
 function fixture(t) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-prewarm-")));
+  let session;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-prewarm-"));
+  t.after(() => {
+    try { session?.close(); }
+    finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+  const dir = fs.realpathSync.native(tmp);
   const options = {
     home: dir, env: {}, vaultDir: path.join(dir, "vault"), legacyDir: path.join(dir, "legacy"),
     configPath: path.join(dir, "prefs", "config.json"), pluginDir: path.join(dir, "plugin"),
@@ -71,11 +77,8 @@ function fixture(t) {
   }
   const config = resolveConfig(options);
   const vault = new IrisVault(config.root);
-  const session = new PrewarmSession(), paneId = randomUUID();
-  t.after(() => {
-    session.close();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-  });
+  session = new PrewarmSession();
+  const paneId = randomUUID();
   const binding = { config, options, state: { retired: false } };
   let revision = 0;
   function submit(paneId, revision, ...items) {

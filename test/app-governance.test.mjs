@@ -11,12 +11,6 @@ import { createAliasEditor } from "../app/governance.mjs";
 import { bindPreview, dismissPreview, HOVER_DWELL_MS, setHoverDwellMs } from "../app/hover-preview.mjs";
 import { PillSet } from "../app/pills.mjs";
 import { dom, find, fire, image, mountApp, project, root, selectCard, thread } from "./app-fixture.mjs";
-import { upgradeCases, upgradeVault } from "./upgrade-vault.mjs";
-
-for (const release of upgradeCases) {
-  test(`${release.version} vault → 0.5.8 governance → verify, rebuild-index, verify leaves surviving bytes intact`,
-    t => upgradeVault(t, release));
-}
 
 const sha = image.sha256;
 const target = { ...image, pixelOpsSupported: true, format: "png" };

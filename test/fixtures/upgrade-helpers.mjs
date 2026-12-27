@@ -1,4 +1,4 @@
-// Shared by the default suite and the dedicated historical upgrade processes.
+// Shared by current-version integration tests and the historical upgrade processes.
 // All writable state, including each historical module graph, belongs to one test.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../../scripts/deployment.mjs";
+import { RELEASE_VERSION } from "./app-protocol-fixtures.mjs";
 import { release012Rev, release057Files, release057Modules, releaseAtLeast, upgradeModules } from "../upgrade-vault.mjs";
 import { extractHistoricalFiles, hasHistoricalObject, historicalGit, historicalInstaller } from "./historical-deployment.mjs";
 
@@ -73,7 +74,7 @@ export async function assertLegacy012ManifestUpgrade(t) {
   assert.equal(result.mode, "in-place");
   assert.equal(read(result.backupPath, hiddenLock), original);
   assert.equal(fs.existsSync(path.join(target, hiddenLock)), false);
-  assert.equal(json(target, manifest).version, "0.5.8");
+  assert.equal(json(target, manifest).version, RELEASE_VERSION);
 }
 
 export async function assertManifestUpgrade(t, { version, rev, extras }) {
@@ -114,7 +115,7 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
     try { result = deployRuntime(root, target, vault); }
     finally { busy.mock.restore(); }
     assert.equal(result.mode, mode);
-    assert.equal(result.version, "0.5.8");
+    assert.equal(result.version, RELEASE_VERSION);
     assert.equal(fs.existsSync(path.join(target, hiddenLock)), false);
     const { files, version: installed } = json(target, manifest);
     assert.equal(installed, result.version);
@@ -195,7 +196,7 @@ export async function interruptedUpgrade(t, version, load) {
     assert.deepEqual(snapshotTree(record.backupPath), before);
     const live = snapshotTree(target);
     assert.equal(live[manifest], phase === "committed" ? record.newManifestDigest : record.oldManifestDigest);
-    assert.equal(json(target, manifest).version, phase === "committed" ? "0.5.8" : version);
+    assert.equal(json(target, manifest).version, phase === "committed" ? RELEASE_VERSION : version);
     if (phase === "committed") {
       for (const mod of ["governance", ...upgradeModules]) {
         const name = mod + ".mjs";
@@ -234,7 +235,7 @@ function rollbackAndRetry(t, mode, target, vault, before) {
     const result = deployRuntime(root, target, vault);
     assert.equal(result.mode, mode);
     assert.equal(result.published, true);
-    assert.equal(result.version, "0.5.8");
+    assert.equal(result.version, RELEASE_VERSION);
     const control = json(target, manifest);
     assert.equal(control.version, result.version);
     for (const mod of upgradeModules) {
@@ -308,7 +309,10 @@ export function assertLegacy012Rollback(t) {
     pkg.scripts.test = "node --test test/*.test.mjs";
     save(pkgFile, pkg);
     const server = path.join(base, "src", "mcp-server.mjs");
-    fs.writeFileSync(server, fs.readFileSync(server, "utf8").replace('version: "0.5.8"', 'version: "0.1.2"'));
+    const original = fs.readFileSync(server, "utf8");
+    const legacy = original.replace(`version: "${RELEASE_VERSION}"`, 'version: "0.1.2"');
+    assert.notEqual(legacy, original, "expected the current SERVER_INFO version in the staged server");
+    fs.writeFileSync(server, legacy);
   }
   // Actual hidden lock from an offline npm ci of 7e41dea, not the current
   // development node_modules or the root package-lock.json.
@@ -329,7 +333,7 @@ export function assertLegacy012Rollback(t) {
     assert.equal(fs.existsSync(path.join(target, hidden)), false);
     assert.deepEqual(fs.readFileSync(path.join(result.backupPath, hidden)), fs.readFileSync(path.join(base, hidden)));
     assert.deepEqual(snapshotTree(result.backupPath), before);
-    assert.equal(json(target, manifest).version, "0.5.8");
+    assert.equal(json(target, manifest).version, RELEASE_VERSION);
     assert.equal(json(target, "package.json").dependencies["jpeg-js"], "0.4.4");
     assert.equal(deployRuntime(root, target).backupPath, undefined);
     assert.deepEqual(snapshotTree(result.backupPath), before);

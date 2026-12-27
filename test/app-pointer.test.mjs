@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { createPointer } from "../app/pointer.mjs";
 
 const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -128,7 +127,8 @@ function fixture(t, { fixed = true, columns, selected = [], fallback, aborted } 
     scope, snapshot, doc, win, hits, body, gallery };
 }
 
-test("ARMED leaves clicks intact through 5px; only the primary pointer can activate and finish", async t => {
+test("ARMED leaves clicks intact through 5px; only the primary pointer can activate and finish", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { cards, down, move, up, emit, engine, frames, log } = fixture(t);
   const { opener } = cards[0];
   for (const options of [{ button: 1 }, { button: 2 }, { isPrimary: false }]) {
@@ -166,7 +166,8 @@ test("ARMED leaves clicks intact through 5px; only the primary pointer can activ
   down(opener, 40, 160);
   move(40, 25);
   up(40, 25);
-  await delay(5);
+  assert.equal(emit("click", 40, 25, opener), true);
+  t.mock.timers.tick(1);
   assert.equal(emit("click", 40, 25, opener), false);
 });
 

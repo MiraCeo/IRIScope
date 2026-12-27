@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.5.8 — User Guide, CLI & Recovery
+# agy-iris v0.5.9 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -150,7 +150,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.5.8 reads v0.4.7 through v0.5.7 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.5.9 reads v0.4.6 through v0.5.8 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -172,7 +172,7 @@ The CLI, MCP server, and App share `~/.agy-iris/config.json`. Set `AGY_IRIS_CONF
 4. On Windows only, a one-time check for the legacy vault.
 5. `~/.agy-iris-vault` on all platforms.
 
-Temporary overrides are never persisted. On first use without an override, Windows records its legacy or home-vault choice even if language preferences already exist. A read-only `iris_index` call can resolve the path but does not save that choice. The installer never adopts archives; damaged legacy vaults or unavailable configured vaults are reported instead of silently replaced.
+Temporary overrides are never persisted. On first use without an override, Windows records its legacy or home-vault choice even if language preferences already exist. MCP `iris_index` and CLI `verify`, `index` and `note --read` resolve the path without saving that choice, taking a lock or writing a log. The installer never adopts archives; damaged legacy vaults or unavailable configured vaults are reported instead of silently replaced.
 
 ## Model tools and CLI
 
@@ -194,14 +194,14 @@ The model tools reject unknown arguments (`additionalProperties: false`). Omit u
 ```sh
 node src/cli.mjs inspect ./table.png --project report
 node src/cli.mjs index --project report
-node src/cli.mjs overview SHORT_ID --focus-box 0,0,320,180 --focus-box 320,180,320,180
-node src/cli.mjs overview SHORT_ID --layout fold --overlap 120
-node src/cli.mjs crop SHORT_ID --box 0,0,320,180 --box 320,180,320,180
-node src/cli.mjs crop SHORT_ID --grid 2x2 --no-pack
+node src/cli.mjs overview SHA_OR_PREFIX --focus-box 0,0,320,180 --focus-box 320,180,320,180
+node src/cli.mjs overview SHA_OR_PREFIX --layout fold --overlap 120
+node src/cli.mjs crop SHA_OR_PREFIX --box 0,0,320,180 --box 320,180,320,180
+node src/cli.mjs crop SHA_OR_PREFIX --grid 2x2 --no-pack
 node src/cli.mjs verify
 ```
 
-Use the returned `shortId` in place of `SHORT_ID`. Only original pixels or pixel-exact derivatives qualify for `verified-1:1`. JPEG and non-interlaced 8-bit PNG support local pixel operations within decode budgets (≤64 MP, ≤100 MiB); other supported originals can still be archived.
+Replace `SHA_OR_PREFIX` with the returned `sha256` or a unique prefix (8–64 hex characters). The 12-character `shortId` may be ambiguous. Only original pixels or pixel-exact derivatives qualify for `verified-1:1`. Supported JPEGs and non-interlaced 8-bit PNG support local pixel operations within decode budgets (≤64 MP, ≤100 MiB); other supported originals can still be archived.
 
 Stop if the overview is legible for the task. For wide images and long strips, `layout:"auto"` weighs canvas fill and scale gain when choosing a single view or 2–6 folded strips. A fold is navigation only, never 1:1 evidence. Request `layout:"pages"` for continuous reading or use `iris_crop` for unclear details. Keep supplied boxes exact; for new boxes, group nearby targets with generous margins. Default `overlap` is 120 source pixels for `overview --layout fold`, 120 output pixels for `overview --layout pages`, and 60 source pixels for `crop`. A crop grid expands on both sides of each internal boundary.
 
@@ -305,13 +305,14 @@ After `npm ci`, choose a command from the repository root:
 
 | Command | Coverage |
 | --- | --- |
-| `npm test` | Run `test/*.test.mjs` with key historical releases and the latest three: 7 versions for deployment and 5 each for vault governance, recovery and rollback. |
-| `npm run test:upgrade` | Run only the four upgrade suites in parallel: 27 versions for deployment and 16 for each other suite. |
-| `npm run test:all` | Run `test/*.test.mjs` with all historical upgrades. |
+| `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
+| `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
+| `npm run test:upgrade` | Four parallel suites: 28 installer versions and 17 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (81 cases). |
+| `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
 
-All three include v0.1.2 migration and rollback. The runner ignores inherited `AGY_IRIS_*` and `IRIS_UPGRADE_MATRIX` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
+Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
 
-CI runs the first two commands separately with full history on Ubuntu (Node.js 20/22/24), macOS (22) and Windows (22/24).
+All six CI jobs fetch full history and run the first three commands as separate steps on Ubuntu (Node.js 20/22/24), macOS (22) and Windows (22/24). They also check the bundle and simulate deployment. The staged `package.json` keeps only the `test`, `mcp` and `cli` scripts.
 
 ### Offline browser tests
 
@@ -343,7 +344,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.7`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.8`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 
