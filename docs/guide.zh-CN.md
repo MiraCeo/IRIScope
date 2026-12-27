@@ -1,6 +1,6 @@
 [English](guide.md) · 简体中文 · [返回 README](../README.zh-CN.md)
 
-# agy-iris v0.5.7 — 使用、CLI 与排障手册
+# agy-iris v0.5.8 — 使用、CLI 与排障手册
 
 本手册介绍 **IRIS Vault** 的[日常使用](#日常使用)、设置与资料库解析顺序、MCP/CLI 工具用法、恢复流程与部署迁移。版本历史见 [CHANGELOG.md](../CHANGELOG.md)，完整协议契约见 [SPEC.md](../SPEC.md)。
 
@@ -14,7 +14,7 @@
 
 ### `config.json` v1
 
-v0.5.7 可直接读取 v0.4.7 至 v0.5.6 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。
+v0.5.8 可直接读取 v0.4.7 至 v0.5.7 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。
 
 | 字段 | 取值与默认值 |
 | --- | --- |
@@ -199,9 +199,23 @@ App 调用 `iris_app_image`，指定 `tier: "model"`。与[后台预热](#后台
 
 修改后运行 `npm run build:app`，再用 `npm run build:app -- --check` 零写入核对。`npm test` 要求 **≤ 436 KiB** 且 `Other vendor: 0 B`；CI 构建检查要求逐字节一致且严格 **< 480 KiB**。本地构建达到 480 KiB（491,520 字节）警告，超过 512 KiB（524,288 字节）失败。两种命令都按应用、共享代码、第三方依赖、CSS、打包开销、HTML 外壳与内联转换差额报告字节数，并列出最大的 5 个 JS、3 个 CSS 输入模块。
 
+### Node.js 测试
+
+在仓库根目录运行 `npm ci` 后，按需选择：
+
+| 命令 | 覆盖范围 |
+| --- | --- |
+| `npm test` | 运行 `test/*.test.mjs`，升级测试选取关键历史版本和最近三个版本：部署 7 版，资料库治理、中断恢复、回滚各 5 版。 |
+| `npm run test:upgrade` | 仅并行运行四组升级测试：部署 27 版，其他三组各 16 版。 |
+| `npm run test:all` | 运行 `test/*.test.mjs`，覆盖全部历史升级。 |
+
+三条命令都包含 v0.1.2 迁移与回滚，忽略继承的 `AGY_IRIS_*` 和 `IRIS_UPGRADE_MATRIX`。在 Git 工作区或 CI 中缺少所需的历史对象会导致测试失败。只有不带 Git 历史的本地源码导出包可跳过相应用例或使用备用样本。
+
+CI 拉取完整历史，在 Ubuntu（Node.js 20/22/24）、macOS（22）和 Windows（22/24）上分步运行前两条命令。
+
 ### 离线浏览器验收
 
-`npm test` 只运行 Node.js 套件（`test/*.test.mjs`），不继承外部 `AGY_IRIS_*` 环境变量；CI 的升级测试必须能读取所需的 Git 历史对象。以下 Edge 脚本需**单独运行**。它们在隔离环境中用模拟宿主加载打包后的 `assets/app.html`，不需要安装插件或打开真实资料库。
+以下 Edge 脚本需**单独运行**。它们在隔离环境中用模拟宿主加载打包后的 `assets/app.html`，不需要安装插件或打开真实资料库。
 
 将 `IRIS_PLAYWRIGHT` 指向本机已有的 Playwright 包目录，`IRIS_CHROMIUM` 指向 Edge 可执行文件。只有图库对比脚本还需要本地历史标签 `v0.2.4`。在仓库根目录依次运行：
 
@@ -448,7 +462,7 @@ node src/cli.mjs verify
 
 安装依赖后先执行 `agy plugin validate --strict`。准备部署时运行 `node scripts/install.mjs`，默认目标为 `~/.gemini/config/plugins/agy-iris`；可用 `--target "../staging/agy-iris"` 指向独立目录。
 
-* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.6 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
+* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.7 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
 * **旧版迁移**：仅结构完整且无清单的 v0.1.2 可迁移。先在插件扫描目录的同级 `.agy-iris-backups/v0.1.2-…/` 完整备份并逐项校验；成功后保留并输出 `backupPath`。无清单原位升级仅允许清理已核验的历史 npm 隐藏锁 `node_modules/.package-lock.json`，其他旧独有文件仍阻止迁移。
 * **常规替换**：首次安装到不存在的目标只需一次重命名，然后在平台支持时同步父目录。已有目录（包括空目录）则先把旧目录移到暂存区的 `previous`，再把 `next` 移到目标。这是两次重命名，并非一次目录交换。发布前出错时，只有旧目录核验通过且目标为空缺才尝试回滚。发布后不再回滚。
 * **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。只删除旧清单确认且未改动的受管文件，最后提交清单。失败则还原旧文件、移除本次新增项并报错；回滚失败保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。

@@ -2,6 +2,13 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.8] - 2026-12-27
+
+### Changed
+
+- `npm test` runs the Node.js suite with representative upgrades. Use `npm run test:upgrade` for the full upgrade matrix alone or `npm run test:all` for the suite with every upgrade. CI runs the first two commands separately across six OS/Node.js combinations, now including Windows on Node.js 24.
+- Upgrade tests read historical files in verified Git batches and cover releases through v0.5.7. Vault v1, settings, dependencies and all 21 tool input schemas are unchanged.
+
 ## [0.5.7] - 2026-12-27
 
 ### Added
@@ -99,13 +106,13 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 ### Added
 
-- **1:1 crop sheets (P1):** By default, `iris_crop` packs two or more boxes or tiles onto PNG sheets up to 2000 × 2000 px using 2D MaxRects-BSSF. External `#1`, `#2`, … headers leave source pixels untouched. Each sheet’s `packedRegions` maps slots to original rectangles, which count separately toward `cropEvidence`. Set `pack: false` for individual PNGs. The CLI accepts `--pack` and `--no-pack`.
-- **Crop byte budget (M2):** `AGY_IRIS_MAX_CROP_BYTES` defaults to 256 MiB for managed PNGs and checksums, alongside the 120-file limit. Settings and Health & Log show the effective limits and their sources read-only.
+- **1:1 crop sheets:** By default, `iris_crop` packs two or more boxes or tiles onto PNG sheets up to 2000 × 2000 px using 2D MaxRects-BSSF. External `#1`, `#2`, … headers leave source pixels untouched. Each sheet’s `packedRegions` maps slots to original rectangles, which count separately toward `cropEvidence`. Set `pack: false` for individual PNGs. The CLI accepts `--pack` and `--no-pack`.
+- **Crop byte budget:** `AGY_IRIS_MAX_CROP_BYTES` defaults to 256 MiB for managed PNGs and checksums, alongside the 120-file limit. Settings and Health & Log show the effective limits and their sources read-only.
 
 ### Changed
 
-- **Foreground rendering (M1):** On a cold miss, IRIS checks the cache under the vault lock, releases it for decoding, rendering, encoding and hashing, then reacquires it to revalidate and publish. A fully cached render needs only the first lock visit.
-- **Thumbnail hits (M2):** Valid hits no longer take `thumbs/.cache.lock`, scan the directory or run eviction. Cold writes enforce the current limits. Stale hits refresh recency on Windows as well as macOS and Linux.
+- **Foreground rendering:** On a cold miss, IRIS checks the cache under the vault lock, releases it for decoding, rendering, encoding and hashing, then reacquires it to revalidate and publish. A fully cached render needs only the first lock visit.
+- **Thumbnail hits:** Valid hits no longer take `thumbs/.cache.lock`, scan the directory or run eviction. Cold writes enforce the current limits. Stale hits refresh recency on Windows as well as macOS and Linux.
 
 ## [0.4.8] - 2026-12-26
 
@@ -385,6 +392,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.5.8]: https://github.com/MiraCeo/agy-iris/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/MiraCeo/agy-iris/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/MiraCeo/agy-iris/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/MiraCeo/agy-iris/compare/v0.5.4...v0.5.5

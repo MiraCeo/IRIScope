@@ -1,10 +1,10 @@
-# agy-iris v0.5.7 规格说明（SPEC）
+# agy-iris v0.5.8 规格说明（SPEC）
 
 **IRIS = Immutable Raw Image Store**（不可变原始图像资料库）。
 
 `agy-iris` 是一个面向 **Antigravity（`agy`）** 的本地优先图像资料库与视觉路由插件。运行时为纯 JavaScript，提供 **CLI** 与 **标准 Stdio MCP** 两套入口，后者按客户端能力启用 MCP Apps。
 
-## 当前基线（v0.5.7）
+## 当前基线（v0.5.8）
 
 * **工具**：6 个模型工具 + 15 个 App 专用工具 = 21 个工具。`iris_sheet` 支持 `grid:"diff"` 和可选 `threshold`，对比两张原图的像素变化（§3.6、§4.0.1）。
 * **概览与焦点**：宽图和长条图按填充率与倍率增益选择单图或 2–6 段折叠。大图与同图选区可在一张画布中同时展示概览和 1:1 细节（§3.1、§3.2）。辅栏按可行布局推荐调用并按组预热（§4.1.4、§4.4）。
@@ -51,7 +51,7 @@
 | `showSeconds`（可选） | 布尔值，控制图库时间与自动占位名的秒数 | `true` |
 | `onboardingDismissed`（可选） | 布尔值，是否已关闭自动弹出的首次使用引导 | `false` |
 
-v0.5.7 可直接读 v0.4.6 至 v0.5.6 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。
+v0.5.8 可直接读 v0.4.6 至 v0.5.7 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。
 
 * 仅 Windows、无显式或环境覆盖、无已存 vaultDir 时，在运行期只读探测 `D:\agy-iris-vault`。仅有界面偏好仍需探测。按 `loadIndexRaw()` 语义识别有效 v1 数据，不调用 `loadIndex()`、不取库锁、不恢复或搬移档案。有效则保存旧库路径；无盘、目录不存在、空目录或与 IRIS 无关则保存跨平台默认值，以后挂载卷不触发切库。可识别但损坏或不可访问时要求恢复，不静默切库。部署只检查路径，不触发探测或保存。
 * **只读例外**：MCP `iris_index`（`adopt:false`）与 CLI `verify`（`forVerify:true`）按相同优先级只读解析，不保存首次选择，不创建配置目录、配置锁、epoch 或资料库。游标续页沿用原快照绑定的物理库，不因默认目录变化而改查新库。
@@ -348,10 +348,10 @@ O 为**原图像素**，必须小于 L。竖图分栏 C1…，横图分行 R1…
 
 展开后至少两片且未关闭拼图时，`src/canvas-pack.mjs` 按以下步骤规划，拼图最大 2000×2000 px。只平移，不旋转、不缩放；原始 RGBA 逐行复制到 `dst`。连同 20 px 外置标题栏无法放入的片强制独立输出，单片页及 `pack:false` 也使用无标题的独立图。可混合两种输出。
 
-1. **基线 B0 与上限 K**：先以 4 px 间隔运行二维 MaxRects-BSSF。按含标题的长边、面积降序和原序号升序放置，候选位置依次比较剩余短边、剩余长边、页号、y、x。各输出按所含最小原序号排列。B0 总输出数（含独立图）为 K；另记不同文件数上限，每张拼图计 1，独立图按原图矩形去重。
-2. **保序断行 DP**：只在连续区间内排版，行内从左到右，行间从上到下，不能跨越强制独立图。每行高为 20 px 加行内最大片高。按总高度、各行片高极差之和、最大行宽依次最小化，平局保留较早的末行起点。用 `tight` 求最少页数 p；若 p > K，直接用 B0。
+1. **基线与上限 K**：先以 4 px 间隔运行二维 MaxRects-BSSF。按含标题的长边、面积降序和原序号升序放置，候选位置依次比较剩余短边、剩余长边、页号、y、x。各输出按所含最小原序号排列。基线的总输出数（含独立图）为 K；另记不同文件数上限，每张拼图计 1，独立图按原图矩形去重。
+2. **保序断行 DP**：只在连续区间内排版，行内从左到右，行间从上到下，不能跨越强制独立图。每行高为 20 px 加行内最大片高。按总高度、各行片高极差之和、最大行宽依次最小化，平局保留较早的末行起点。用 `tight` 求最少页数 p；若 p > K，直接用基线布局。
 3. **间距与精确 Min-Max 分页 DP**：从宽至紧选择仍能排出 p 页的最宽公共档。多页时先最小化组内分页次数，再最小化非强制单片页数。在这两个优先级下做三遍 DP：第一遍最小化各页内容面积（Σw×h，不计标题和间距）的最大值；第二遍锁定该上限，再最小化单页片数峰值；第三遍锁定两项上限，回溯切点，平局让前页多放。例：13 个各自独立的 600×400 请求框排为 7+6，而非 12+1。
-4. **逐页放宽与回退**：切点固定后每张拼图独立选可放下该区间的最宽档，裁到实际内容边界加外边距，不补满画布。若保序方案超过 B0 的总输出数或不同文件数，整批回退 B0。回退可能打乱物理顺序，仍保留全部 `readId`。
+4. **逐页放宽与回退**：切点固定后每张拼图独立选可放下该区间的最宽档，裁到实际内容边界加外边距，不补满画布。若保序方案超过基线的总输出数或不同文件数，整批回退到基线布局。回退可能打乱物理顺序，仍保留全部 `readId`。
 
 | 间距档（px） | 外边距 | 列间隔 | 行间隔 |
 | :--- | ---: | ---: | ---: |
@@ -585,9 +585,9 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 * **概览与焦点**：按 `AGY_IRIS_OVERVIEW_MAX_SIDE` 复算 §4.4 的可行性，订阅键含 SHA 与有序原图框。用默认带标尺的 `auto` 概览加 `focusBoxes` 规划，即使已有核验记录也可预热。若生成计划回退为普通概览，不把该组标为 `ready`。
 * **独立整图**：与 `{layout:"auto",mode:"auto",ruler:true}` 相同，按 §3 读取 `AGY_IRIS_OVERVIEW_MAX_SIDE`，不显式传 overlap。跳过 `fitsReadFileSize`、`fitsLosslessReadFile` 或 `noteStatus:"verified-1:1"` 的整图。
 * **选区与整图拼排**：单框或同图多框共用 `iris_crop` 默认参数（`autoTile:true,maxTileSide:1800,overlap:60,pack:true`）及 `pk2` 拼图键。按完整选区分片，不用查看器中心预览。跨图组复用 `iris_sheet` 的 `grid:"pack"` 布局和 `sheet_sh1_<hash16>.png` 键。均遵守 §3 解码预算，不因原件较小或已核验而跳过；命中时不刷新 mtime。
-* **调度**：每面板最多 8 项，进程最多 16 个待预热意向，未完成意向 60 秒失效，失败不自动重试。单 Worker 串行冷解码，优先级 P0（模型已加入）→ P1（交互预览、区域、探测）→ P2（缩略图）→ P3（纯预热）。排队项无订阅即可移除；交互可抢占执行中的纯预热，终止后等 exit 再启动替代 Worker。按 `{workerGeneration,jobId,jobType}` 核对响应。切库时同步撤销旧库的纯预热，不因此报告 VAULT_BUSY；输入 EOF 或输出关闭时停止接收并中止纯预热。
+* **调度**：每面板最多 8 项，进程最多 16 个待预热意向，未完成意向 60 秒失效，失败不自动重试。单 Worker 串行冷解码，优先级从高到低为：模型已加入的任务 → 交互预览、区域、探测 → 缩略图 → 纯预热。排队项无订阅即可移除；交互可抢占执行中的纯预热，终止后等 exit 再启动替代 Worker。按 `{workerGeneration,jobId,jobType}` 核对响应。切库时同步撤销旧库的纯预热，不因此报告 VAULT_BUSY；输入 EOF 或输出关闭时停止接收并中止纯预热。
 * **计算与发布**：启动和发布前均检查活动上传、待恢复意图及异常库状态。Worker 在配置锁和库锁外检查受管路径、原件身份、SHA、图像头及预算，并完成解码与编码。同源多片只解码一次；跨图拼排逐页、逐图解码并复制，逐页传递和发布 PNG。仅发布时按配置锁 → 库锁顺序零等待尝试，复核物理库、持久化代数（含 A → B → A）、全部参与原件及笔记身份、缓存有效性及容量。只在 `count < maxCrops` 且剩余字节预算足够容纳 PNG 与 64 字节摘要时写入，绝不驱逐已有输出；临时 PNG 在原子重命名前设冷 mtime（当前时间减 60 秒），并配套写入摘要。前台可立即淘汰未使用的预热项，首次真实命中才按正常交付刷新保护时间。
-* **合并与交付**：现代 MCP 单请求的 `iris_inspect`、`iris_overview`、`iris_crop`、`iris_sheet`（`grid:"pack"`）完成参数验证、一次性路径解析与必要入库后，按物理库键、库代数、规范文件名、预期宽高及原件身份（跨图页取有序 SHA 和源文件身份摘要）匹配在途工作。精确命中才提升为 P0，在锁外异步等待；面板撤销订阅不取消已加入的模型请求。跨图请求等待期间保护全部源图和受管页，之后在锁内复核代数、原件及所有页面，按最新缺失清单补渲染。失败或未命中仍走正常前台渲染，不重复入库、不重选默认库。保持 CLI、旧协议批次及同步 `executeTool()` 契约。模型仍须正常复核缓存，经 OutputBatch 和 stdout 成功交付后才确认消费。
+* **合并与交付**：现代 MCP 单请求的 `iris_inspect`、`iris_overview`、`iris_crop`、`iris_sheet`（`grid:"pack"`）完成参数验证、一次性路径解析与必要入库后，按物理库键、库代数、规范文件名、预期宽高及原件身份（跨图页取有序 SHA 和源文件身份摘要）匹配在途工作。精确命中才提升至最高优先级，在锁外异步等待；面板撤销订阅不取消已加入的模型请求。跨图请求等待期间保护全部源图和受管页，之后在锁内复核代数、原件及所有页面，按最新缺失清单补渲染。失败或未命中仍走正常前台渲染，不重复入库、不重选默认库。保持 CLI、旧协议批次及同步 `executeTool()` 契约。模型仍须正常复核缓存，经 OutputBatch 和 stdout 成功交付后才确认消费。
 * **写入边界**：预热只产生可重建的 `crops/` 缓存，不直接写入 `logs/`、原件、笔记、索引、来源、计数、时间戳记录、观察、上传会话或消费水印。预热终态诊断通过独立有界内存队列延后记录操作日志（`source:"prewarm"`，复用 `overview`/`crop`/`sheet` 事件，`sheet` 不含 `ref`），由同一物理库下一次常规日志写入顺带落盘。不向 §4.4 的挂载文本添加路径，预热完成不调用 `updateModelContext()`。
 * **跨层失效**：预热与缩略图在 Worker 返回后、发布锁内核对源文件身份和 `deleteGen`，并分别复核 `cropGen` 或 `thumbGen`；模型渲染即使命中缓存也在锁内复查原件与删除代数。复用 `ready/direct/skip` 终态前检查待删除意图和 `deleteGen`，失败降为 `cold`，即使同一 SHA 已重新导入、attempt 未变也不复用旧状态。
 
@@ -618,7 +618,7 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 
 **确认与收据。** 等待异步解锁完成后，一次性消费令牌；匹配令牌尝试失败也不可重用。无效、过期或记录变化分别报 `DELETE_TOKEN_INVALID`、`DELETE_TOKEN_EXPIRED`、`DELETE_CONFLICT`。撤销该 SHA 的纯预热，检查前台工作和上传；依次持配置锁（`adopt:false`，不采纳首次选库结果） → `.vault.lock` → 同步尝试 `thumbs/.cache.lock`，持锁期间不 await。复查物理库、持久化 epoch、任务、上传、原件身份与内容、noteRev、索引投影及目录、分片、叶节点。拒绝链接、特殊节点和多硬链接文件（`UNSAFE_VAULT_ENTRY`）。
 
-明确删除记录时，目标 SHA 的受管缓存、全部多图拼图缓存及其摘要不按文件年龄过滤；日常清理和 LRU 淘汰的近期保护策略不变。删除绝不豁免 P0 前台工作、活动上传、待提交、上传状态不明或文件安全检查。成功收据含 `{ok:true,action:"confirmDelete",sha256,deleteGen,deleteCommitted,indexUpdated,noteRemoved,cacheCleared,pendingRecovery,retryable}`。`deleteGen` 为本次在库锁内持久递增后的值；递增后即便后续失败也保留，不能据此推断删除成功，须以 `deleteCommitted` 为准。部分完成时保留恢复和锁状态，即使 RPC id 超长也不截掉提交事实；`deleteCommitted:true` 后不得重删，若 `pendingRecovery:true` 则离线执行 `rebuild-index`。
+明确删除记录时，目标 SHA 的受管缓存、全部多图拼图缓存及其摘要不按文件年龄过滤；日常清理和 LRU 淘汰的近期保护策略不变。删除绝不豁免模型已加入的前台工作、活动上传、待提交、上传状态不明或文件安全检查。成功收据含 `{ok:true,action:"confirmDelete",sha256,deleteGen,deleteCommitted,indexUpdated,noteRemoved,cacheCleared,pendingRecovery,retryable}`。`deleteGen` 为本次在库锁内持久递增后的值；递增后即便后续失败也保留，不能据此推断删除成功，须以 `deleteCommitted` 为准。部分完成时保留恢复和锁状态，即使 RPC id 超长也不截掉提交事实；`deleteCommitted:true` 后不得重删，若 `pendingRecovery:true` 则离线执行 `rebuild-index`。
 
 治理日志只使用 `alias.set`、`metadata.patch`、`cache.clear`、`history.clear`、`record.delete`，来源为 `app`；除公共事件字段外仅按事件允许可信短 ref 和字节数。`history.clear`（「清理已发历史」）不含 ref、字节数、清空范围或计数。无预览日志，不记录令牌、路径、会话 ID、标题、标签、别名、来源明细、正文或原始错误消息。
 
@@ -652,7 +652,9 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 * **构建时裁剪**：esbuild 插件仅在打包浏览器 App 时转换锁定的依赖源码，不改写磁盘上的 `node_modules/`、依赖版本或服务端协议。核对 ext-apps 实际导出的 `LATEST_PROTOCOL_VERSION` 为 `2026-01-26`，仅移除 117 处纯字符串字面量 `.describe()`。将 MCP client 未使用的 `buildSchemas2026`（`2026-07-28`）及 Zod v4 两个模块中的 JSON Schema 转换器替换为调用时抛错的桩，保留运行时校验、Standard Schema 校验和 `aggregateChecks`。协议、导出、函数结构或转换命中数不符时构建失败。压缩时去除 `debugger` 和无用的 `console.debug/log/warn` 调用，保留错误日志。
 * **体积预算**：按最终 HTML 的 UTF-8 字节数计，`npm test` 发布回归上限为 **≤ 436 KiB（446,464 B）**，并要求 `Other vendor: 0 B`。通用构建门槛不变：从 480 KiB（491,520 B）起警告，超过 512 KiB（524,288 B）失败。`npm run build:app -- --check` 只在内存中构建，要求逐字节相同且严格 `< 480 KiB`，不改写产物或另存分析文件。
 * **字节归因**：从 esbuild `metafile.outputs[*].inputs[*].bytesInOutput` 汇总 App JS、Shared JS、MCP Apps SDK、Zod、Other vendor、App CSS；加上打包器开销（输出减输入贡献）、HTML 外壳（除占位符）与内联转换差额，合计必须等于最终文件长度。另列 JS 前 5 与 CSS 前 3 个输入，按贡献字节降序、同值按仓库相对路径升序，统一用 `/`，不含时间戳或绝对路径。Ubuntu Node 22 的 CI 步骤复用同一次检查输出生成摘要。
-* **验证范围**：`npm test` 按文件名排序枚举 `test/*.test.mjs`，清除继承的 `AGY_IRIS_*` 后交给当前 Node 的 `--test`。CI 缺少历史升级所需的 Git 提交对象必须失败；仅本地非 Git 源码导出允许降级。离线 Edge 测试需另行运行 `test/browser/delete-governance.mjs`、`test/browser/edge-gallery.mjs`、`test/browser/edge-pointer.mjs` 和 `test/browser/edge-ux-check.mjs`，通过模拟宿主检查实际交付的 `assets/app.html`。其中图库脚本须在无 HTTP 请求、无浏览器存储的条件下验证历史原位切换、按图合并与整图再次加入，辅栏清空本对话、健康页清空全部的请求、回执及日志，模型视角提示与选区定位，引导、显示设置的键盘焦点及英文日志表格宽度。
+* **Node.js 测试**：`npm test` 和 `npm run test:all` 按文件名排序运行 `test/*.test.mjs`，分别选取核心或全部升级用例。`npm run test:upgrade` 只并行运行部署、资料库治理、中断恢复和回滚四组完整升级测试。运行器清除继承的 `AGY_IRIS_*` 和 `IRIS_UPGRADE_MATRIX`，按命令指定 `core` 或 `full`。
+* **CI**：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）共 6 个任务，均拉取完整历史，分步运行 `npm test` 和 `npm run test:upgrade`。CI 或 Git 工作区缺少所需的历史对象必须失败，只有本地非 Git 源码导出允许降级。
+* **浏览器测试**：离线 Edge 测试需另行运行 `test/browser/delete-governance.mjs`、`test/browser/edge-gallery.mjs`、`test/browser/edge-pointer.mjs` 和 `test/browser/edge-ux-check.mjs`，通过模拟宿主检查实际交付的 `assets/app.html`。其中图库脚本须在无 HTTP 请求、无浏览器存储的条件下验证历史原位切换、按图合并与整图再次加入，辅栏清空本对话、健康页清空全部的请求、回执及日志，模型视角提示与选区定位，引导、显示设置的键盘焦点及英文日志表格宽度。
 * 热升级：每次非过期的成功 open 在同会话提前返回之前比较 server version 与编译时 IRIS_APP_VERSION；缺失、非字符串或不相等均展示可关闭的双语重启提示，按版本对在内存记住关闭状态。通信失败不视为版本不匹配。仅在 `capabilities.settings === true` 时显示 ⚙ 并调用设置工具。旧服务缺少引导字段时不自动弹窗；拒绝 `includeHistory` 时不影响待发送队列。
 * 语言：`app.connect()` 后先按宿主 locale 选择语言，随后加载偏好。仅 auto 跟随宿主切换，`/^zh/i` 为 zh，其余为 en。根元素 lang 同步为 zh-CN 或 en。静态控件、动态信息、无障碍标签及结构化错误码均在客户端本地化。目录生成名用 `nameKey`（library/unlinked/untitled/dated）及可选 `nameMs` 表示，大小或未分配项目用 `groupKey` 标记；保留稳定的回退文字与固定的 zh-CN 数字自然排序，界面语言不改变快照身份。保留中文默认文件名识别规则。真实项目名、用户或 AI 标题、文件名及笔记不翻译。
 * 独立设置页提供资料库目录、语言、悬停延迟、全页和辅栏各自的网格尺寸、时间精度及只读缓存上限。显示选项即时生效，保存失败恢复已保存的值。预览和保存前均检查非空草稿、上传、待发送或清空操作及未决回执。切库成功（reloadRequired）或另一界面在 open 或受保护操作发现代数改变时，即使会话相同也重新绑定：取消旧请求、关闭悬停，先将 active 置空再关闭详情，丢弃图库快照、导航栈、滚动恢复、健康页状态、队列票据和消费查询结果；不把旧草稿挂到新库。只改界面偏好不重置草稿。改延迟即调用 dismissPreview；0 禁用且不启动定时器。
@@ -776,11 +778,13 @@ iris_crop boxes=[{"x":${x},"y":${y},"w":${w},"h":${h}}]
 ## 5. 部署与迁移
 
 1. 规范化物理目标，Windows 统一小写。拒绝与配置目录、已保存或实际生效的资料库相交的目标，未作首次选择时也保护旧库路径。目标父目录独占创建 `.agy-iris-deploy-<SHA256(目标键)>.lock/`，用 UUID 核验所有权；覆盖检查、备份、替换、回滚与清理，不按时间或 PID 抢锁。
-2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
-   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.5.7",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8 和 v0.5.0–v0.5.6 按各自旧文件集核验，允许原位或替换升级。
+2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。暂存的 `package.json` 去掉 `build:app`、`test:upgrade` 和 `test:all` 脚本。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
+   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.5.8",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8 和 v0.5.0–v0.5.7 按各自旧文件集核验，允许原位或替换升级。
 3. 受管文件缺失可补齐。拒绝绝对/逃逸/重复路径、大小写冲突、损坏清单、本地修改和清单外文件。递归拒绝链接、源码 checkout、资料库（含 `.pending/`、`.iris-generations.json`、`conversation-aliases.json` 或 `conversation-history.json`）和锁。无清单的非空目录仅迁移合法 v0.1.2（按旧版 5 个模型工具核验）；在插件扫描目录同级 `.agy-iris-backups/` 完整备份并核对文件和目录，永久保留并返回 `backupPath`，不从旧目标推导所有权。
 
-**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.4（`043594b`）加入 `src/sheet.mjs`，v0.5.5（`5815971`）加入 `src/pack-grouping.mjs`，v0.5.6（`ee336bd`）沿用该文件集。对照 v0.5.2–v0.5.6 已有工具的输入 schema 时，只对 v0.5.6 之前的版本移除可选 `focusBoxes`，对已有 `iris_sheet` 的旧版移除可选 `threshold` 和网格枚举末项 `diff`；其余逐字节一致。升级测试还覆盖资料库校验与索引重建、回滚重试及中断恢复。
+**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.7（`37c318d`）新增 `diff`、`mcp-serializers` 和 `vault-schema` 模块，其 6 个模型工具与 15 个 App 工具的输入 schema 与当前版本逐字节相同。对照 v0.5.2–v0.5.6 的共有工具时，只排除当时尚未引入的 `focusBoxes`、`threshold` 和网格枚举项 `diff`。
+
+**升级测试**：部署覆盖上述 27 个清单版本；治理、中断恢复和回滚各覆盖 16 版（v0.3.2、v0.4.2–v0.4.8、v0.5.0–v0.5.7）。核心用例保留部署的 v0.1.3、v0.2.0、v0.3.2、v0.4.0 及另三组的 v0.3.2、v0.4.2，各组再按版本号取最近三版。三条命令均包含 v0.1.2 迁移与回滚。每例在独立临时目录中还原旧版：`git ls-tree -r -z` 核对路径和普通文件类型，`git cat-file --batch` 按对象 ID 批量读取并核对顺序、类型和字节数。
 
 ### 5.1 双重命名事务
 

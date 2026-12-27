@@ -28,6 +28,8 @@ jobs:
             node-version: 20
           - os: ubuntu-latest
             node-version: 24
+          - os: windows-latest
+            node-version: 24
 
     steps:
       - name: Checkout
@@ -58,8 +60,15 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Run full test suite
+      - name: Run core suite
+        env:
+          CI: "true"
         run: npm test
+
+      - name: Run full historical upgrade matrix
+        env:
+          CI: "true"
+        run: npm run test:upgrade
 
       - name: Verify simulated --target deployment
         shell: bash

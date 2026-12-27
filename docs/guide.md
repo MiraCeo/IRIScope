@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.5.7 — User Guide, CLI & Recovery
+# agy-iris v0.5.8 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -150,7 +150,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.5.7 reads v0.4.7 through v0.5.6 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.5.8 reads v0.4.7 through v0.5.7 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -299,9 +299,23 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 
 **Cache budgets.** Set `AGY_IRIS_MAX_CROP_BYTES` to a positive integer in bytes (default `268435456`) in the server environment and restart. Settings and Health & Log show the file and byte limits and their sources, not editable preferences. Foreground rendering releases the vault lock during image processing. Each managed overview, page, crop or sheet uses one slot; its PNG and checksum both count toward the byte budget. Eviction starts with the oldest eligible files and protects recent results for five seconds. The current foreground batch alone can exceed a very small byte budget after all eligible evictions. A thumbnail hit skips the writer lock and directory scan; the next cold write enforces changed thumbnail limits.
 
+### Node.js tests
+
+After `npm ci`, choose a command from the repository root:
+
+| Command | Coverage |
+| --- | --- |
+| `npm test` | Run `test/*.test.mjs` with key historical releases and the latest three: 7 versions for deployment and 5 each for vault governance, recovery and rollback. |
+| `npm run test:upgrade` | Run only the four upgrade suites in parallel: 27 versions for deployment and 16 for each other suite. |
+| `npm run test:all` | Run `test/*.test.mjs` with all historical upgrades. |
+
+All three include v0.1.2 migration and rollback. The runner ignores inherited `AGY_IRIS_*` and `IRIS_UPGRADE_MATRIX` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
+
+CI runs the first two commands separately with full history on Ubuntu (Node.js 20/22/24), macOS (22) and Windows (22/24).
+
 ### Offline browser tests
 
-`npm test` runs the Node.js suite (`test/*.test.mjs`) without shell `AGY_IRIS_*` overrides. CI requires the historical Git objects for upgrade tests. The Edge scripts below run **separately** against the built `assets/app.html` in isolated contexts with mock hosts. They do not use an installed plugin or a live vault.
+The Edge scripts below run **separately** against the built `assets/app.html` in isolated contexts with mock hosts. They do not use an installed plugin or a live vault.
 
 Set `IRIS_PLAYWRIGHT` to an existing Playwright package directory and `IRIS_CHROMIUM` to the Edge executable. Only the gallery comparison requires the local `v0.2.4` tag. From the repository root:
 
@@ -329,7 +343,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.6`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.7`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

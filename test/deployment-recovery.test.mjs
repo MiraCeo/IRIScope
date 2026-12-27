@@ -1,63 +1,28 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../scripts/deployment.mjs";
-import { release057Modules, releaseAtLeast, upgradeCases } from "./upgrade-vault.mjs";
+import { diagnose, interruptedUpgrade, layout, legacyTarget, runInterrupted as run,
+  snapshotTree as snapshot } from "./fixtures/upgrade-helpers.mjs";
+import { upgradeCases } from "./upgrade-vault.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const worker = fileURLToPath(new URL("fixtures/interrupted-install.mjs", import.meta.url));
 const manifest = ".agy-iris-manifest.json";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const json = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const save = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 
-function snapshot(dir) {
-  return Object.fromEntries(fs.readdirSync(dir, { withFileTypes: true }).map(ent => {
-    const file = path.join(dir, ent.name);
-    return [ent.name, ent.isDirectory() ? snapshot(file) : sha(fs.readFileSync(file))];
-  }));
-}
-
-function layout(t) {
-  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-deploy-tx-")));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const parent = path.join(tmp, "plugins");
-  const target = path.join(parent, "agy-iris");
-  const canonical = process.platform === "win32" ? target.toLowerCase() : target;
-  const prefix = path.join(parent, ".agy-iris-deploy-" + sha(canonical));
-  return { target, canonical, tmp, lock: prefix + ".lock", tx: prefix + ".tx.json" };
-}
-
 function setup(t, legacy = false) {
   const state = layout(t);
   const { target } = state;
-  const control = path.join(target, manifest);
-  deployRuntime(root, target);
   if (legacy) {
-    fs.unlinkSync(control);
-    fs.unlinkSync(path.join(target, "assets", "app.html"));
-    const config = path.join(target, "mcp_config.json");
-    const legacyConfig = json(config);
-    delete legacyConfig.mcpServers.iris.tools.iris_sheet;
-    save(config, legacyConfig);
-    for (const mod of ["app-router", "app-catalog", "app-upload", "app-images", "image-worker", "prewarm",
-      "operation-log", "index-query", "consumption", "config", "governance", "conversation-aliases", "crop-evidence", "cache-maintenance",
-      "canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules]) {
-      fs.unlinkSync(path.join(target, "src", mod + ".mjs"));
-    }
-    for (const name of ["plugin.json", "package.json"]) {
-      const file = path.join(target, name);
-      const pkg = json(file);
-      pkg.version = "0.1.2";
-      if (pkg.dependencies) pkg.dependencies["jpeg-js"] = "^0.4.4";
-      save(file, pkg);
-    }
+    legacyTarget(state.tmp, { caret: true });
   } else {
+    const control = path.join(target, manifest);
+    deployRuntime(root, target);
     const prior = json(control);
     for (const rel of ["src/cli.mjs", "src/shared.mjs"]) {
       const file = path.join(target, rel);
@@ -67,50 +32,6 @@ function setup(t, legacy = false) {
     save(control, prior);
   }
   return { ...state, before: snapshot(target) };
-}
-
-function run({ tmp, target }, at) {
-  const log = path.join(tmp, "result");
-  const fd = fs.openSync(log, "w");
-  try {
-    const proc = spawnSync(process.execPath, [worker, target, at], {
-      stdio: ["ignore", fd, fd], cwd: tmp, windowsHide: true, timeout: 30_000,
-      env: { ...process.env, HOME: tmp, USERPROFILE: tmp, AGY_IRIS_VAULT: path.join(tmp, "vault"),
-        AGY_IRIS_CONFIG: path.join(tmp, "config", "config.json") },
-    });
-    assert.ifError(proc.error);
-    assert.equal(proc.status, at === "finalization" ? 1 : 86, fs.readFileSync(log, "utf8"));
-  } finally {
-    fs.closeSync(fd);
-  }
-  return fs.readFileSync(log, "utf8");
-}
-
-function diagnose({ target, tx }, phase) {
-  // In the double-rename gap there is no target. Compare the whole plugin
-  // parent to catch accidental fresh installs, journal changes and lost staging.
-  const parent = path.dirname(target);
-  const current = snapshot(parent);
-  const stamp = () => {
-    const { ino, mtimeNs } = fs.lstatSync(tx, { bigint: true });
-    return [ino, mtimeNs];
-  };
-  const original = stamp();
-  let details;
-  assert.throws(() => deployRuntime(root, target), err => {
-    if (Array.isArray(phase)) assert.ok(phase.includes(err.phase), err.message);
-    else assert.equal(err.phase, phase, err.message);
-    assert.equal(err.transactionPath, tx);
-    assert.equal(err.recovery, "offline-deployment-recovery");
-    assert.equal(err.retryable, false);
-    const record = json(tx);
-    if (record.mode !== "atomic" && err.phase !== "invalid") assert.equal(err.backupPath, record.backupPath);
-    details = err.details;
-    return true;
-  });
-  assert.deepEqual(snapshot(parent), current);
-  assert.deepEqual(stamp(), original);
-  return details;
 }
 
 function verifyStaleLock({ lock, tx, target }) {
@@ -326,49 +247,8 @@ for (const phase of ["unchanged", "partial", "committed"]) {
 }
 
 for (const { rev, version, load } of upgradeCases) {
-  test(`${rev.slice(0, 7)} v${version} → v0.5.7: interrupted in-place upgrades retain exact historical evidence on either side of manifest publication`,
+  test(`${rev.slice(0, 7)} v${version} → v0.5.8: interrupted in-place upgrades retain exact historical evidence on either side of manifest publication`,
     t => interruptedUpgrade(t, version, load));
-}
-
-async function interruptedUpgrade(t, version, load) {
-  const first = layout(t);
-  const history = await load(t, first.tmp, path.join(first.tmp, "vault"));
-  if (!history) return;
-  for (const [phase, state] of [["partial", first], ["committed", layout(t)]]) {
-    const { tmp, target, lock, tx } = state;
-    history.old.deployRuntime(history.source, target, path.join(tmp, "vault"));
-    const before = snapshot(target);
-    assert.equal(json(path.join(target, manifest)).version, version);
-    assert.equal(Boolean(before.src["governance.mjs"]), version !== "0.3.2");
-    assert.equal(Boolean(before.src["conversation-history.mjs"]), releaseAtLeast(version, "0.5.2"));
-    assert.equal(Boolean(before.src["verified-scope.mjs"]), releaseAtLeast(version, "0.5.3"));
-    assert.equal(Boolean(before.src["sheet.mjs"]), releaseAtLeast(version, "0.5.4"));
-    assert.equal(Boolean(before.src["pack-grouping.mjs"]), releaseAtLeast(version, "0.5.5"));
-    for (const mod of release057Modules) {
-      assert.equal(Boolean(before.src[mod + ".mjs"]), releaseAtLeast(version, "0.5.7"), mod);
-    }
-    run(state, phase);
-    const record = json(tx);
-    assert.equal(record.oldManifestDigest, before[manifest]);
-    assert.deepEqual(snapshot(record.backupPath), before);
-    const live = snapshot(target);
-    assert.equal(live[manifest], phase === "committed" ? record.newManifestDigest : record.oldManifestDigest);
-    assert.equal(json(path.join(target, manifest)).version, phase === "committed" ? "0.5.7" : version);
-    if (phase === "committed") {
-      for (const mod of ["governance", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules]) {
-        const name = mod + ".mjs";
-        assert.equal(live.src[name], sha(fs.readFileSync(path.join(root, "src", name))), name);
-      }
-      assert.notEqual(live.assets["app.html"], before.assets["app.html"]);
-      assert.equal(live.assets["app.html"], sha(fs.readFileSync(path.join(root, "assets/app.html"))));
-    }
-    // The fixture process has exited; simulate offline removal of its own lock only.
-    fs.unlinkSync(path.join(lock, "owner"));
-    fs.rmdirSync(lock);
-    diagnose(state, phase);
-    assert.deepEqual(snapshot(record.backupPath), before);
-    assert.equal(fs.existsSync(path.join(tmp, "vault")), false);
-  }
 }
 
 test("completed in-place deployment keeps its receipt, transaction and backup when tx unlink fails", t => {
@@ -402,7 +282,7 @@ test("CLI: migration success survives simultaneous staging cleanup and deploy un
   assert.equal(receipt.published, true);
   assert.equal(receipt.mode, "in-place");
   assert.equal(receipt.targetDir, state.target);
-  assert.equal(receipt.version, "0.5.7");
+  assert.equal(receipt.version, "0.5.8");
   assert.equal(receipt.cleanupCompleted, false);
   assert.equal(receipt.lockReleased, false);
   assert.equal(receipt.retryable, false);

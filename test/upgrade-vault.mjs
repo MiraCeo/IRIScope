@@ -10,8 +10,9 @@ import { conversationField } from "../src/consumption.mjs";
 import { readGenerations } from "../src/governance.mjs";
 import { createMcpHandler, MODEL_TOOLS } from "../src/mcp-server.mjs";
 import { IrisVault, sha256Buffer } from "../src/vault.mjs";
-import { historicalInstaller, release032, release032Files, release032Rev } from "./fixtures/historical-deployment.mjs";
+import { appRuntime, catalogRuntime, historicalInstaller, release032Files, release032Rev } from "./fixtures/historical-deployment.mjs";
 
+export const release012Rev = "7e41dea2018bda4e0ccb672fdbe76ac23f1ec9a7";
 export const release040Files = [...release032Files, "src/governance.mjs", "src/conversation-aliases.mjs",
   "src/crop-evidence.mjs", "src/cache-maintenance.mjs"];
 // 0.4.2 through 0.4.8 changed the shipped bytes, not the 0.4.1 runtime file set.
@@ -30,44 +31,94 @@ export const release053Rev = "1dcc75d503daf81305d1f30d54f09a25a3526502";
 export const release054Rev = "043594bc49ce7f9a6703597a74d89abfa52fb968";
 export const release055Rev = "5815971013f460a801cdc6006e8126f3f2a2dbc9";
 export const release056Rev = "ee336bdff25c26f5d19c4eb54681683a0cccbea9";
+export const release057Rev = "37c318d8cf1e268e096def65a8bd2085d43c2c67";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
 export const release054Files = [...release053Files, "src/sheet.mjs"];
 export const release055Files = [...release054Files, "src/pack-grouping.mjs"]; // Also shipped in 0.5.6.
 export const release057Modules = ["diff", "mcp-serializers", "vault-schema"];
+export const release057Files = [...release055Files, ...release057Modules.map(mod => "src/" + mod + ".mjs")];
+export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
-export const upgradeCases = [
-  { version: "0.3.2", rev: release032Rev, load: release032 },
-  { version: "0.4.2", rev: release042Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release042Rev, release041Files, options) },
-  { version: "0.4.3", rev: release043Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release043Rev, release041Files, options) },
-  { version: "0.4.4", rev: release044Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release044Rev, release041Files, options) },
-  { version: "0.4.5", rev: release045Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release045Rev, release041Files, options) },
-  { version: "0.4.6", rev: release046Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release046Rev, release041Files, options) },
-  { version: "0.4.7", rev: release047Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release047Rev, release041Files, options) },
-  { version: "0.4.8", rev: release048Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release048Rev, release041Files, options) },
-  { version: "0.5.0", rev: release050Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release050Rev, release050Files, options) },
-  { version: "0.5.1", rev: release051Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release051Rev, release050Files, options) },
-  { version: "0.5.2", rev: release052Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release052Rev, release052Files, options) },
-  { version: "0.5.3", rev: release053Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release053Rev, release053Files, options) },
-  { version: "0.5.4", rev: release054Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release054Rev, release054Files, options) },
-  { version: "0.5.5", rev: release055Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release055Rev, release055Files, options) },
-  { version: "0.5.6", rev: release056Rev, load: (t, tmp, vault, options) =>
-    historicalInstaller(t, tmp, vault, release056Rev, release055Files, options) },
-];
+
+// Register each installer once. The other three axes share the last pre-governance
+// writer and every release from the first eligible post-split writer onward.
+export const allDeploymentUpgradeCases = [
+  ["0.1.3", "1a9d9dc70cf0ddc34628ba05502309028675a194", []],
+  ["0.2.0", "ef8de66c1bb7fad31113d5ee9d5bdd5737c5f055", appRuntime],
+  ["0.2.1", "a56de7480619cef54b9825b328a4420d961c3b83", [...appRuntime, "src/index-query.mjs"]],
+  ["0.2.2", "c97ec44fa9b372cc85d5148f743d988a2ca5809e", [...appRuntime, "src/index-query.mjs", "src/consumption.mjs"]],
+  ["0.2.3", "f35172d423127afefb18ffbbd23ae667d5468784", catalogRuntime],
+  ["0.2.4", "cc846f338289a2ba421356c4ee764408da9b6831", catalogRuntime],
+  ["0.2.5", "25c1c50988de15d5cd5aaa64a4487d2481bd4636", catalogRuntime],
+  ["0.3.0", "1fd3685ddcbd1cadc67a0f1432637c09d5fb7f8b", [...catalogRuntime, "src/config.mjs"]],
+  ["0.3.1", "3fab1da65a3d3910eb7c1fe81d71865dd362f7e9", release032Files],
+  ["0.3.2", release032Rev, release032Files],
+  ["0.4.0", "4239c633b441a7e216a71cedd7b5a97d4d0761e4", release040Files],
+  ["0.4.1", "fb0b77c5164908e45752a4776dcab69f21283ea1", release041Files],
+  ["0.4.2", release042Rev, release041Files],
+  ["0.4.3", release043Rev, release041Files],
+  ["0.4.4", release044Rev, release041Files],
+  ["0.4.5", release045Rev, release041Files],
+  ["0.4.6", release046Rev, release041Files],
+  ["0.4.7", release047Rev, release041Files],
+  ["0.4.8", release048Rev, release041Files],
+  ["0.5.0", release050Rev, release050Files],
+  ["0.5.1", release051Rev, release050Files],
+  ["0.5.2", release052Rev, release052Files],
+  ["0.5.3", release053Rev, release053Files],
+  ["0.5.4", release054Rev, release054Files],
+  ["0.5.5", release055Rev, release055Files],
+  ["0.5.6", release056Rev, release055Files],
+  ["0.5.7", release057Rev, release057Files],
+].map(([version, rev, extras]) => ({ version, rev, extras }));
+
+export const allUpgradeCases = allDeploymentUpgradeCases
+  .filter(({ version }) => version === "0.3.2" || releaseAtLeast(version, "0.4.2"))
+  .map(({ version, rev, extras }) => ({
+    version, rev, load: (t, tmp, vault, options) => historicalInstaller(t, tmp, vault, rev, extras, options),
+  }));
+
+export const CORE_UPGRADE_ANCHORS = ["0.3.2", "0.4.2"];
+export const CORE_DEPLOYMENT_ANCHORS = ["0.1.3", "0.2.0", "0.3.2", "0.4.0"];
+
+export function selectCoreCases(allCases, permanentAnchors, recentCount = 3) {
+  if (!Number.isSafeInteger(recentCount) || recentCount < 0) throw new Error("Invalid recentCount");
+  const versions = new Map();
+  for (const { version } of allCases) {
+    const parts = typeof version === "string" ? version.split(".") : [];
+    if (parts.length !== 3 || !parts.every(n => /^(0|[1-9]\d*)$/.test(n) && Number.isSafeInteger(Number(n)))) {
+      throw new Error("Invalid release version: " + version);
+    }
+    if (versions.has(version)) throw new Error("Duplicate release version: " + version);
+    versions.set(version, parts.map(Number));
+  }
+  const selected = new Set();
+  for (const version of permanentAnchors) {
+    if (!versions.has(version)) throw new Error("Missing upgrade anchor: " + version);
+    if (selected.has(version)) throw new Error("Duplicate upgrade anchor: " + version);
+    selected.add(version);
+  }
+  const newest = [...versions].sort(([, a], [, b]) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+  for (const [version] of newest.slice(0, recentCount)) selected.add(version);
+  return allCases.filter(({ version }) => selected.has(version));
+}
+
+export function resolveUpgradeMatrixMode(env = process.env) {
+  const name = "IRIS_UPGRADE_MATRIX";
+  const keys = process.platform === "win32" ? Object.keys(env).filter(k => k.toUpperCase() === name) : [name];
+  if (keys.length > 1) throw new Error("Duplicate IRIS_UPGRADE_MATRIX keys");
+  const mode = env[keys[0] ?? name];
+  if (mode === undefined) return "core";
+  if (mode === "core" || mode === "full") return mode;
+  throw new Error(`Invalid IRIS_UPGRADE_MATRIX: ${JSON.stringify(mode)} (expected core or full)`);
+}
+
+const full = resolveUpgradeMatrixMode() === "full";
+export const upgradeCases = full ? allUpgradeCases : selectCoreCases(allUpgradeCases, CORE_UPGRADE_ANCHORS);
+export const deploymentUpgradeCases = full ? allDeploymentUpgradeCases
+  : selectCoreCases(allDeploymentUpgradeCases, CORE_DEPLOYMENT_ANCHORS);
 
 const read = file => fs.readFileSync(file);
 const snapshot = dir => fs.readdirSync(dir, { recursive: true }).sort().map(name => {
@@ -193,7 +244,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     return body.data;
   };
   const { version, vaultEpoch } = await app("open");
-  assert.equal(version, "0.5.7");
+  assert.equal(version, "0.5.8");
   const manage = (action, args) => app("manage", { vaultEpoch, action, ...args });
   const folders = await app("list", { scope: "all", view: "folders" });
   const detail = await app("detail", { sha256: edit.sha256 });
