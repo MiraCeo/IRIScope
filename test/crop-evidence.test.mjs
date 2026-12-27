@@ -11,6 +11,7 @@ import { PNG } from "pngjs";
 import { setLocale } from "../app/i18n.mjs";
 import { createViewer } from "../app/viewer.mjs";
 import { consumption, conversationField } from "../src/consumption.mjs";
+import { readConversationHistory } from "../src/conversation-history.mjs";
 import { CropEvidenceTracker } from "../src/crop-evidence.mjs";
 import { createMcpHandler, serializeReceipt, startStdioServer } from "../src/mcp-server.mjs";
 import { readOperations } from "../src/operation-log.mjs";
@@ -309,6 +310,77 @@ test("grid and autoTile use delivered regions, while an oversize autoTile:false 
   const grid = await checkSheet(tool("crop", { ref, grid: { cols: 4, rows: 2, overlap: 0 } }), 8);
   const items = grid.map(region => ({ sha256: ref, region }));
   assert.ok(consumption.query(vault.physicalKey, thread, items).consumed.every(value => value === null));
+});
+
+function checkOverviewReads(vault, ref, expected) {
+  const regions = entries => entries.filter(item => item.sha256 === ref).map(item => item.region);
+  const items = expected.map(region => ({ sha256: ref, region }));
+  const { consumed } = consumption.query(vault.physicalKey, thread, items);
+  assert.ok(consumed.every(n => n !== null && n === consumed[0]));
+  assert.deepEqual(regions(consumption.history(vault.physicalKey, thread)), expected);
+  const persisted = readConversationHistory(vault.root).conversations.get(thread);
+  assert.deepEqual(regions(persisted.entries), expected);
+}
+
+test("confirmed overview focus credits only delivered 1:1 regions; history also credits the overview", async t => {
+  const { session, png, vault } = fixture(t);
+  const tracker = new CropEvidenceTracker(), record = t.mock.method(tracker, "record");
+  const { stage, write } = session(tracker);
+  const { sha256: ref } = png(2300, 160);
+  const a = rect(0, 0, 12, 8), b = rect(30, 1, 13, 10);
+  const focusBoxes = [{ ...rect(-2.5, 0, 14, 8), label: "长".repeat(4000) }, b, a];
+  const batch = await stage(tool("overview", { ref, layout: "single", maxSide: 512, focusBoxes }));
+  const data = body(batch.finish());
+  assert.equal(data.composite, "overview-focus");
+  assert.equal(data.labelsOmitted, true);
+  assert.deepEqual(data.focusRegions.map(r => r.region), [a, b, a]);
+  assert.equal(record.mock.callCount(), 0);
+  assert.deepEqual(consumption.history(vault.physicalKey, thread), []);
+  assert.equal((await write(ref, a)).cropEvidence, "unverified");
+  await batch.confirmDelivery();
+  await batch.confirmDelivery();
+  assert.equal(record.mock.callCount(), 1);
+  assert.deepEqual(record.mock.calls[0].arguments[1], [a, b]);
+  assert.equal((await write(ref, a)).cropEvidence, "covered");
+  assert.equal((await write(ref, b)).cropEvidence, "covered");
+  assert.equal((await write(ref, rect(15))).cropEvidence, "unverified");
+  assert.equal((await write(ref)).cropEvidence, "unverified");
+  assert.equal((await write(ref, a, {}, "other")).cropEvidence, "unverified");
+  checkOverviewReads(vault, ref, [null, a, b]);
+});
+
+test("overview focus fallback credits only the full read, never ROI consumption or evidence", async t => {
+  const { session, png, vault } = fixture(t);
+  const tracker = new CropEvidenceTracker(), record = t.mock.method(tracker, "record");
+  const { stage } = session(tracker);
+  for (const [reason, width, options, box] of [
+    ["DIRECT_ORIGINAL", 64, { ruler: false }, rect(2)],
+    ["NATIVE_OVERVIEW", 64, {}, rect(2)],
+    ["FOLD_LAYOUT", 2300, {}, rect(2)],
+    ["INSUFFICIENT_SPACE", 2300, { layout: "single" }, rect(0, 0, 2000, 10)],
+  ]) {
+    const { sha256: ref } = png(width, 160);
+    const batch = await stage(tool("overview", { ref, maxSide: 512, ...options, focusBoxes: [box] }));
+    const data = body(batch.finish());
+    assert.equal(data.focusFallbackReason, reason);
+    assert.deepEqual(data.unpackedFocusBoxes, [{ readId: "#1", region: box }]);
+    await batch.confirmDelivery();
+    checkOverviewReads(vault, ref, [null]);
+    assert.equal(record.mock.callCount(), 0);
+  }
+});
+
+test("explicit full-size focus remains a rectangle distinct from the overview read, not full evidence", async t => {
+  const { session, png, vault } = fixture(t);
+  const tracker = new CropEvidenceTracker(), record = t.mock.method(tracker, "record");
+  const { stage } = session(tracker);
+  // The ruler forces scaling, but the narrow original and header fit in the right band.
+  const { sha256: ref } = png(64, 232), full = rect(0, 0, 64, 232);
+  const batch = await stage(tool("overview", { ref, maxSide: 256, layout: "single", focusBoxes: [full] }));
+  assert.equal(body(batch.finish()).composite, "overview-focus");
+  await batch.confirmDelivery();
+  checkOverviewReads(vault, ref, [null, full]);
+  assert.equal(record.mock.callCount(), 0);
 });
 
 test("only pixelExact pages count, with original horizontal and vertical coreRegion ownership, not u or readRegion", async t => {

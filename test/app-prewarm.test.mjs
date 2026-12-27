@@ -140,6 +140,47 @@ test("crop-pack entry replaces a cold single; swapping boxes changes the attempt
   assert.deepEqual(badges(cards), ["就绪", "就绪"]);
 });
 
+test("overview-focus prewarm and retry group the full image with its ROIs, not unrelated cards", async t => {
+  const { capture, cards, calls, clock, updates } = terminalSetup(t);
+  const first = { x: 90, y: 25, w: 300, h: 100 }, second = { ...first, x: 5 };
+  await capture.attach(detail, first);
+  await capture.attach(small("b"));
+  await capture.attach(detail, second);
+  await clock.fire();
+  const independent = calls[0].items[1];
+  calls[0].finish(["ready", "direct", "ready"]);
+  await tick();
+
+  await capture.attach(detail);
+  const count = updates.length;
+  assert.ok(updates.at(-1).content[0].text.endsWith("focusBoxes=" + JSON.stringify([first, second])));
+  assert.deepEqual(badges(cards), ["", "直读", "", ""]);
+  await clock.fire();
+  const focus = calls[1];
+  const expected = attempt => [
+    { ...full, region: first, attempt }, independent, { ...full, region: second, attempt }, { ...full, attempt },
+  ];
+  assert.deepEqual(focus.items, expected(focus.revision));
+  focus.finish(["cold", "direct", "cold", "cold"]);
+  await tick();
+  find(cards[2], "queue-retry-warm").onclick();
+  const retry = calls[2];
+  assert.ok(retry.revision > focus.revision);
+  assert.deepEqual(retry.items, expected(retry.revision));
+  assert.deepEqual(badges(cards), ["预热中", "直读", "预热中", "预热中"]);
+  retry.finish(["ready", "direct", "ready", "ready"]);
+  await tick();
+  assert.deepEqual(badges(cards), ["就绪", "直读", "就绪", "就绪"]);
+  assert.equal(updates.length, count);
+
+  await capture.setFull([detail], false);
+  assert.deepEqual(calls[3].items, [independent]);
+  assert.match(updates.at(-1).content[0].text, /Packed crop group 1/);
+  await clock.fire();
+  assert.deepEqual(calls[4].items, expected(calls[4].revision).slice(0, 3));
+  calls[4].finish(["ready", "direct", "ready"]);
+});
+
 test("a cold member excludes its whole pack; retry refreshes that pack alone, never the composer", async t => {
   const { capture, cards, calls, clock, updates } = terminalSetup(t);
   await capture.setFull([small("b"), small("c")], true);

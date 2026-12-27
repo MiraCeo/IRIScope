@@ -7,7 +7,7 @@ import { cacheEvents } from "./cache-maintenance.mjs";
 import { readVaultEpoch, tryPrewarmPublish } from "./config.mjs";
 import { readGenerations } from "./governance.mjs";
 import { needsImageProbe, pixelOpsSupported } from "./headers.mjs";
-import { fitsDirect, planCropArtifacts, planOverviewArtifact, validCache } from "./imaging.mjs";
+import { clampMaxSide, fitsDirect, planCropArtifacts, planOverviewArtifact, validCache } from "./imaging.mjs";
 import { recordOperation } from "./operation-log.mjs";
 import { planQueuePacking, QUEUE_CROP_MAX_TILE, QUEUE_CROP_OVERLAP } from "./pack-grouping.mjs";
 import { checkNode, physicalKey, sourceFileIdentity } from "./shared.mjs";
@@ -234,13 +234,14 @@ function checkedNote(vault, row) {
   if (matchesAppHeader(note, row)) return note;
 }
 
-function eligible(vault, { sha256, region, boxes }) {
+function eligible(vault, { sha256, region, boxes, overviewFocus }) {
   // Never call resolveRef/loadIndex: neither path ingestion nor pending
   // recovery belongs in background work. A stale projection is a miss.
   const row = appIndex(vault).items[sha256];
   const note = checkedNote(vault, row);
   if (!note) return;
-  if (!region && !boxes) {
+  if (overviewFocus && needsImageProbe(row)) return;
+  if (!region && !boxes && !overviewFocus) {
     if (row.noteStatus === "verified-1:1" || note.observations.some(o => o.level === "verified-1:1")) return "skip";
     // Reading a whole blob (e.g. a small WebP) needs no pixel decoder,
     // but still requires the archived original to exist intact on disk.
@@ -255,12 +256,15 @@ function eligible(vault, { sha256, region, boxes }) {
 const expectedImage = ({ sha256, format, width, height, bytes }) => ({ sha256, format, width, height, bytes });
 const sameImage = (expected, row) => row && Object.keys(expected).every(key => expected[key] === row[key]);
 
-function plan(vault, row, { region, boxes = region && [region] }) {
+function plan(vault, row, { region, boxes = region && [region], overviewFocus }) {
   const artifacts = boxes
     ? planCropArtifacts(row, {
       boxes, autoTile: true, maxTileSide: QUEUE_CROP_MAX_TILE, overlap: QUEUE_CROP_OVERLAP,
     }, vault.maxCrops)
-    : [planOverviewArtifact(row, { layout: "auto", mode: "auto", ruler: true }, vault.maxCrops)];
+    : [planOverviewArtifact(row, { layout: "auto", mode: "auto", ruler: true, focusBoxes: overviewFocus }, vault.maxCrops)];
+  // Geometry can change between accepting the queue and dispatch. A plain
+  // overview is not a cache hit for any of the requested 1:1 regions.
+  if (overviewFocus && artifacts[0].plan.composite !== "overview-focus") return;
   if (!artifacts.length || artifacts.some(a => !a.name)) return; // no direct-blob events
   return { artifacts, file: vault.absPath(row.blobRelPath), expected: expectedImage(row) };
 }
@@ -301,11 +305,13 @@ function start(intent, selection) {
   const { expected, file, artifacts } = planned;
   const source = sourceFileIdentity(file, expected.bytes);
   const { kind, plan: layoutPlan } = artifacts[0];
+  const event = kind === "overview" ? "overview" : "crop";
   return startArtifacts(intent, vault, {
     artifacts, worker: { file, expected, source }, sources: [{ file, bytes: expected.bytes, source }],
     stamp, version, revalidate: () => sameImage(expected, eligible(vault, selection)),
-    event: kind === "packed-crop" ? "crop" : kind,
-    log: { bytes: expected.bytes, ref: expected.sha256.slice(0, 8), strategy: layoutPlan?.layout ?? "crop" },
+    event,
+    log: { bytes: expected.bytes, ref: expected.sha256.slice(0, 8),
+      strategy: event === "overview" ? layoutPlan?.layout ?? "single" : "crop" },
   });
 }
 
@@ -703,7 +709,7 @@ function queueGroups({ config, options }, canonical) {
         sha256, region, width: row?.width, height: row?.height,
         pixelOpsSupported: Boolean(row && !needsImageProbe(row) && pixelOpsSupported(row)),
       };
-    })).byIndex;
+    }), { maxSide: clampMaxSide() }).byIndex;
   } catch { return []; } // Missing or stale projections cannot authorize grouping.
 }
 
@@ -732,6 +738,10 @@ function paneSelections(binding, items) {
       const groupShas = indices.map(j => canonical[j].sha256);
       selection = { groupShas };
       key = JSON.stringify([...identity, "sheet-pack", groupShas]);
+    } else if (group?.kind === "overview-focus") {
+      const overviewFocus = group.roiIndices.map(j => canonical[j].region);
+      selection = { sha256: item.sha256, overviewFocus };
+      key = JSON.stringify([...identity, "overview-focus", item.sha256, overviewFocus.map(regionKey)]);
     } else if (group?.kind === "crop") {
       const boxes = indices.map(j => canonical[j].region);
       selection = { sha256: item.sha256, boxes };

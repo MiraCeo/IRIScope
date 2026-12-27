@@ -11,6 +11,7 @@ import {
   cacheDigest, planCropArtifacts, planIntervals, planOverviewArtifact, planOverviewLayout,
   prepareCropRef, prepareOverviewRef, renderAreaWindow, renderCropPixels, renderOverviewPixels,
 } from "../src/imaging.mjs";
+import { bestFold, shouldAutoFold } from "../src/pack-grouping.mjs";
 import { InvalidParamsError, IrisVault } from "../src/vault.mjs";
 
 function pattern(width, height) {
@@ -79,6 +80,110 @@ test("transferable v4 plans reproduce foreground filenames, pixels and name-boun
   }
 });
 
+test("focus bands preserve the entire single view, the centered divider and every 1:1 RGBA byte", t => {
+  for (const bottom of [true, false]) {
+    const { vault, file, src } = fixture(t, bottom ? 960 : 580, bottom ? 580 : 960);
+    const boxes = Array.from({ length: 8 }, (_, i) => ({ x: i * 43, y: i * 61, w: 80, h: 20 }));
+    boxes[0].label = "focus";
+    const opts = { maxSide: 512 };
+    const item = vault.resolveRef(file);
+    const single = renderOverviewPixels(src, planOverviewArtifact(item, opts));
+    const { width: w, height: h } = single;
+    for (let n = 1; n <= 8; n++) {
+      const focusBoxes = boxes.slice(0, n);
+      const artifact = planOverviewArtifact(item, { ...opts, focusBoxes });
+      const { plan, width, height } = artifact;
+      assert.equal(plan.focusBand, bottom ? "bottom" : "right");
+      assert.ok(width <= opts.maxSide && height <= opts.maxSide);
+      assert.equal(plan.focusPlacements.length, n);
+      if (n !== 1 && n !== 8) continue;
+      const receipt = generateOverview(vault, item, { ...opts, focusBoxes });
+      evidence(receipt, false);
+      assert.equal(receipt.composite, "overview-focus");
+      assert.equal(receipt.layout, "single");
+      assert.equal(receipt.idMode, "request-v1");
+      assert.match(receipt.rulerNote, /scaled overview.*never verified-1:1.*focusRegions.*unscaled/);
+      assert.deepEqual(receipt.overviewRegion, { mode: "overview", dst: { x: 0, y: 0, w, h } });
+      assert.deepEqual(receipt.focusRegions, plan.focusRegions);
+      assert.equal(receipt.focusRegions.length, n);
+      assert.equal(receipt.focusPlacements, undefined);
+      const png = PNG.sync.read(fs.readFileSync(receipt.outputPath));
+      assert.deepEqual([png.width, png.height], [width, height]);
+      assert.deepEqual(cropRgba(png, 0, 0, w, h).data, single.data);
+      const pixel = (x, y) => [...png.data.subarray((y * width + x) * 4, (y * width + x + 1) * 4)];
+      for (let d = 0; d < 12; d++) {
+        const color = d === 5 || d === 6 ? [75, 85, 99, 255] : [209, 213, 219, 255];
+        for (let u = 0; u < (bottom ? width : height); u++) {
+          assert.deepEqual(bottom ? pixel(u, h + d) : pixel(w + d, u), color);
+        }
+      }
+      for (const [i, region] of receipt.focusRegions.entries()) {
+        const { label, ...box } = boxes[i], { dst } = region;
+        assert.deepEqual(region, {
+          slot: "#" + (i + 1), readId: "#" + (i + 1), ...(label && { label }),
+          mode: "1:1", pixelExact: true, region: box, dst,
+        });
+        assert.deepEqual([dst.w, dst.h], [box.w, box.h]);
+        assert.ok(bottom ? dst.y - 20 >= h + 12 : dst.x >= w + 12);
+        assert.deepEqual(pixel(dst.x, dst.y - 20), [31, 41, 55, 255]);
+        assert.deepEqual(pixel(dst.x, dst.y - 1), [107, 114, 128, 255]);
+        assert.deepEqual(cropRgba(png, dst.x, dst.y, dst.w, dst.h).data, cropRgba(src, box.x, box.y, box.w, box.h).data);
+      }
+      const { x, y } = receipt.focusRegions[0].dst;
+      assert.deepEqual(pixel(x + 17, y), [17, 0, 117, 0]); // hidden RGB is not composited onto gray
+    }
+  }
+});
+
+test("focus cache identity ignores labels but separates origins, duplicates, order, scale mode and ruler", t => {
+  const { vault, file } = fixture(t, 900, 520);
+  const item = vault.resolveRef(file);
+  const a = { x: 1, y: 2, w: 80, h: 16 }, b = { ...a, x: 2 };
+  const opts = { maxSide: 512 };
+  const key = (focusBoxes, extra) => planOverviewArtifact(item, { ...opts, ...extra, focusBoxes }).name;
+  assert.match(key([a]), /^[a-f0-9]{64}_ov_v4_of1_[a-f0-9]{16}\.png$/);
+  assert.equal(new Set([key([a]), key([b]), key([a, a]), key([a, b]), key([b, a]),
+    key([a], { mode: "integer" }), key([a], { ruler: false }), key([a], { maxSide: 513 })]).size, 8);
+  const first = generateOverview(vault, item, { ...opts, focusBoxes: [a, a] });
+  const second = generateOverview(vault, item, { ...opts, focusBoxes: [a, { ...a, label: "different" }] });
+  assert.equal(second.outputPath, first.outputPath);
+  assert.equal(second.cached, true);
+  assert.deepEqual(second.focusRegions.map(r => [r.readId, r.label]), [["#1", undefined], ["#2", "different"]]);
+  const alt = planOverviewLayout([520, 400], {
+    ...opts, mode: "integer", focusBoxes: [{ ...a, h: 330 }],
+  });
+  assert.ok(alt.overviewWidth > alt.overviewHeight);
+  assert.equal(alt.focusBand, "right"); // preferred bottom band is too short
+});
+
+test("focus validation precedes direct transport, folding and fallback, which reuse ordinary cache keys", () => {
+  const clipped = { x: -0.5, y: 1.1, w: 10, h: 8, label: "corner" };
+  for (const format of ["webp", "gif", "bmp"]) {
+    const item = { width: 64, height: 64, format, bitDepth: 8 };
+    const direct = planOverviewArtifact(item, { ruler: false, focusBoxes: [clipped] });
+    assert.equal(direct.name, null);
+    assert.equal(direct.plan.focusFallbackReason, "DIRECT_ORIGINAL");
+    assert.throws(() => planOverviewArtifact(item, { ruler: false, focusBoxes: [{ ...clipped, x: 64 }] }), InvalidParamsError);
+  }
+  for (const [width, height, reason, box] of [
+    [640, 90, "FOLD_LAYOUT", clipped], [140, 90, "NATIVE_OVERVIEW", clipped],
+    [640, 400, "INSUFFICIENT_SPACE", { x: 0, y: 0, w: 500, h: 100 }],
+  ]) {
+    const item = { width, height }, opts = { maxSide: 256 };
+    const { plan, name } = planOverviewArtifact(item, { ...opts, focusBoxes: [box] });
+    assert.equal(plan.focusFallback, true);
+    assert.equal(plan.focusFallbackReason, reason);
+    assert.equal(name, planOverviewArtifact(item, opts).name);
+    assert.equal(plan.focusRegions, undefined);
+    assert.deepEqual(plan.unpackedFocusBoxes, [box === clipped
+      ? { readId: "#1", label: "corner", region: { x: 0, y: 1, w: 10, h: 9 } }
+      : { readId: "#1", region: box }]);
+    for (const invalid of [null, { ...clipped, w: Infinity }, { ...clipped, x: width }, { ...clipped, y: height }]) {
+      assert.throws(() => planOverviewArtifact(item, { ...opts, focusBoxes: [box, invalid] }), InvalidParamsError);
+    }
+  }
+});
+
 test("direct and paginated overviews expose no joinable single-PNG artifacts", t => {
   const { vault, file } = fixture(t, 100, 300);
   const direct = prepareOverviewRef(vault, file, { ruler: false, maxSide: 400 });
@@ -126,6 +231,47 @@ test("shared intervals and automatic layout honor exact 1.25× gain, ruler and t
   assert.equal(plan(1440, 2880, { maxSide: 2000 }).layout, "single"); // R=2, not enough gain
   assert.equal(plan(300, 300, { layout: "fold" }).layout, "fold");
   assert.equal(plan(40, 400).layout, "single"); // long axis must strictly exceed T
+});
+
+test("wide auto-fold uses the fill gate, including the exact 3/8 to 3/7 boundary", () => {
+  for (const [w, h, p, q] of [[3440, 1440, 2, 3], [3840, 1600, 3, 5], [5120, 2160, 3, 7], [6880, 2880, 1, 3]]) {
+    const size = [w, h], opts = { maxSide: 2000 };
+    const plan = planOverviewLayout(size, opts);
+    assert.equal(plan.layout, "fold");
+    assert.equal(plan.foldCount, 2);
+    assert.deepEqual(plan.scale, { p, q });
+    evidence(plan, false);
+    assert.equal(planOverviewLayout(size, { ...opts, layout: "single" }).layout, "single");
+    assert.equal(planOverviewLayout(size, { ...opts, ruler: false }).layout, "single");
+  }
+  for (const size of [[2560, 1080], [3840, 2160]]) {
+    assert.equal(planOverviewLayout(size, { maxSide: 2000 }).layout, "single");
+  }
+  const bounds = { axis: "x", maxSide: 2000, long: 5120 };
+  const m = 1e15;
+  const one = { finalWidth: 2000, finalHeight: 1099, ratio: { p: 3 * m, q: 8 * m } };
+  const fold = { scale: { p: 3 * m, q: 7 * m } };
+  assert.equal(shouldAutoFold(one, fold, bounds), true);
+  assert.equal(shouldAutoFold(one, { scale: { p: 3 * m - 1, q: 7 * m } }, bounds), false);
+  assert.equal(shouldAutoFold({ ...one, finalHeight: 1100 }, fold, bounds), false);
+  assert.equal(shouldAutoFold({ ...one, ratio: { p: 13, q: 20 } }, { scale: { p: 3, q: 4 } }, bounds), false);
+});
+
+test("k=5,6 need 120px after charging each strip's ruler and gutters on both axes", () => {
+  for (const axis of ["x", "y"]) {
+    const size = axis === "y" ? [512, 21600] : [21600, 512];
+    const min = k => k * (120 + (axis === "y" ? 52 : 28)) + (k - 1) * 4;
+    for (const [maxSide, k] of [[min(5) - 1, 4], [min(5), 5], [min(6) - 1, 5], [min(6), 6], [2000, 6]]) {
+      const plan = planOverviewLayout(size, { maxSide });
+      assert.equal(plan.foldCount, k, axis + " at " + maxSide);
+      assert.ok(plan.finalWidth <= maxSide && plan.finalHeight <= maxSide);
+      assert.equal(plan.strips.length, k);
+      evidence(plan, false);
+    }
+  }
+  const tiny = { short: 1, long: 1, maxSide: 2000, axis: "x" };
+  assert.equal(bestFold({ ...tiny, overlap: 0 }), null);
+  assert.equal(bestFold({ ...tiny, overlap: 1 }), null);
 });
 
 test("overviewRef rejects invalid combinations, over-budget images and page counts before ingest", (t) => {

@@ -16,7 +16,7 @@ function printHelp() {
 
 Usage:
   agy-iris inspect <path-or-ref...> [--overview|--no-overview] [--client agy] [--via local-path] [--conversation-id <cid>] [--project <name>] [--tag <t>] [--user-title "..."] [--vault <dir>]
-  agy-iris overview <ref> [--layout auto|single|fold|pages] [--overlap 120] [--ruler|--no-ruler] [--mode auto|integer] [--max-side 2000] [--vault <dir>]
+  agy-iris overview <ref> [--layout auto|single|fold|pages] [--focus-box x,y,w,h ...] [--overlap 120] [--ruler|--no-ruler] [--mode auto|integer] [--max-side 2000] [--vault <dir>]
   agy-iris crop <ref> --box x,y,w,h [--box ...] [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
   agy-iris crop <ref> --grid COLSxROWS [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
   agy-iris sheet --refs <r1,r2,...> [--grid ${SHEET_GRIDS.join("|")}] [--vault <dir>]
@@ -30,6 +30,7 @@ Usage:
   agy-iris mcp [--vault <dir>]
 
 Options with values also accept --name=value. Use -- to end options.
+Overview accepts 1..8 repeated --focus-box values with auto or single layout.
 Stop all writers before using --repair-links to remove verified publication temp hardlinks.
 Crop overlap always defaults to 60 px (120 suggested for long strips).
 Crop grids extend each internal edge by overlap, sharing 2×overlap.
@@ -76,6 +77,7 @@ const definitions = {
   "--ruler": ["ruler", "overview", true], "--no-ruler": ["ruler", "overview", false],
   "--layout": ["layout", "overview"], "--mode": ["mode", "overview"],
   "--max-side": ["maxSide", "overview", integer],
+  "--focus-box": ["focusBoxes", "overview", parseBoxString, true],
   "--overlap": ["overlap", "overview crop", integer],
   "--box": ["boxes", "crop", parseBoxString, true], "--grid": ["grid", "crop sheet", String],
   "--refs": ["refs", "sheet", raw => raw.split(",").map(ref => ref.trim())],

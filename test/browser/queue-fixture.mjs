@@ -85,7 +85,7 @@ export async function runQueueTest(exercise, { prewarm = false } = {}) {
     await context.addInitScript(() => {
       if (window === top) return;
       window.storageAccess = [];
-      for (const key of ["localStorage", "sessionStorage", "indexedDB"]) {
+      for (const key of ["localStorage", "sessionStorage", "indexedDB", "caches"]) {
         Object.defineProperty(window, key, { get() { window.storageAccess.push(key); } });
       }
     });

@@ -26,7 +26,7 @@ import { intersectBox, prepareCropRef, prepareOverviewRef } from "./imaging.mjs"
 import { INDEX_FIELDS, IndexQueries, scanIndex } from "./index-query.mjs";
 import { inspectTotalBytes, recordResult, resultDiagnostics } from "./operation-log.mjs";
 import { drainPendingUnlocks, joinPrewarm, joinSheetPrewarm, pendingUnlockFor, PrewarmSession } from "./prewarm.mjs";
-import { checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
+import { ANTIGRAVITY_LOSSLESS_MAX_SIDE, checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
 import { MAX_SHEET_ITEMS, SHEET_GRIDS, SHEET_HEADER_HEIGHT, SheetQueries, prepareSheet } from "./sheet.mjs";
 import { InvalidParamsError, IrisVault, releaseStatus } from "./vault.mjs";
 
@@ -34,7 +34,7 @@ export { InvalidParamsError, truncateUtf8Safe };
 
 export const SERVER_INFO = {
   name: "agy-iris",
-  version: "0.5.5",
+  version: "0.5.6",
 };
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-03-26", "2024-11-05"];
@@ -62,6 +62,13 @@ const browseFilters = {
   includeObservations: { type: "boolean", default: false, description: "Also search note text; requires nonempty query." },
 };
 const coordinates = ["x", "y", "w", "h"];
+const box = {
+  type: "object", additionalProperties: false,
+  properties: {
+    x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" }, label: string,
+  },
+  required: coordinates,
+};
 const observation = {
   level: { type: "string", enum: ["overview", "verified-1:1"] },
   content: string,
@@ -99,6 +106,10 @@ export const TOOLS = [
         overlap: { ...integer, description: "Fold: source px. Pages: output px. Default 120." },
         mode: { type: "string", enum: ["auto", "integer"], description: "Auto: rational/area fit. Integer: strict 1/k BOX." },
         maxSide: { ...integer, description: "256..2000 px including any ruler." },
+        focusBoxes: {
+          type: "array", minItems: 1, maxItems: 8, items: box,
+          description: "Auto/single only. Request 1:1 insets; only returned focusRegions are delivered. Use iris_crop for unpackedFocusBoxes.",
+        },
         ...source, ...common,
       },
       required: ["ref"],
@@ -111,16 +122,7 @@ export const TOOLS = [
       type: "object", additionalProperties: false,
       properties: {
         ref,
-        boxes: {
-          type: "array", minItems: 1, maxItems: 32,
-          items: {
-            type: "object", additionalProperties: false,
-            properties: {
-              x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" }, label: string,
-            },
-            required: coordinates,
-          },
-        },
+        boxes: { type: "array", minItems: 1, maxItems: 32, items: box },
         grid: {
           type: "object", additionalProperties: false,
           properties: {
@@ -536,12 +538,31 @@ function finishManifest(compact, result) {
   return modelJson(compact);
 }
 
-function serializeOverview(result, vaultDir) {
+export function serializeOverview(result, vaultDir) {
   if (result.layout === "pages") return serializePages(result, vaultDir);
-  const direct = fit(result, MAX_INLINE_BYTES);
-  if (direct) return direct;
-  const outputPath = path.relative(vaultDir, result.outputPath);
-  return serializeBoundedJson({ ...result, outputPath, relativeToVault: true });
+  let text = fit(result, MAX_INLINE_BYTES);
+  if (text) return text;
+  const out = { ...result, outputPath: path.relative(vaultDir, result.outputPath), relativeToVault: true };
+  text = fit(out, MAX_INLINE_BYTES);
+  if (text) return text;
+
+  // Preserve the complete ordered manifest, including duplicates and destinations.
+  for (const key of ["focusRegions", "unpackedFocusBoxes"]) {
+    if (!out[key]?.some(r => r.label !== undefined)) continue;
+    out[key] = out[key].map(({ label, ...row }) => row);
+    out.labelsOmitted = true;
+  }
+  if (out.labelsOmitted) {
+    text = fit(out, MAX_INLINE_BYTES);
+    if (text) return text;
+  }
+  const compact = {
+    ...fields(out, ["sha256", "shortId", "outputPath", "relativeToVault", "layout", "strategy", "composite",
+      "focusBand", "focusFallback", "focusFallbackReason", "pixelExact", "maxNoteLevel", "idMode", "originalSize",
+      "outputSize", "cached", "overviewRegion", "focusRegions", "unpackedFocusBoxes", "labelsOmitted", ...COMMIT_FIELDS]),
+    truncated: true,
+  };
+  return finishManifest(compact, result);
 }
 
 const COMMIT_FIELDS = [
@@ -966,7 +987,8 @@ function runBoundModel(name, a, action, page, config, vault, context, queries, a
         const file = vault.absPath(blobRelPath);
         const sourceIdentity = sourceFileIdentity(file, bytes);
         context.source = { file, identity: sourceIdentity };
-        if (evidence && (name === "iris_crop" || a.layout === "pages")) {
+        if (evidence && (name === "iris_crop" || a.layout === "pages" ||
+            (name === "iris_overview" && Array.isArray(a.focusBoxes)))) {
           evidence.source = { blobRelPath, bytes, sourceIdentity };
         }
       } catch { /* Missing or unverifiable source: deliver normally without proof. */ }
@@ -1117,6 +1139,22 @@ function recordEvidence(vault, evidence, sha256, source, regions) {
   } catch { /* Delivery already succeeded; evidence is best effort. */ }
 }
 
+// Use the renderer's clipped regions, not the requested boxes or scaled overview.
+function deliveredFocus(data, forEvidence = false) {
+  if (data.focusFallback || data.composite !== "overview-focus" || !Array.isArray(data.focusRegions)) return [];
+  if (forEvidence) {
+    const [w, h] = data.outputSize.split("x").map(Number);
+    if (!(Math.max(w, h) <= ANTIGRAVITY_LOSSLESS_MAX_SIDE)) return [];
+  }
+  const unique = new Map();
+  for (const { region } of data.focusRegions) {
+    // An explicit whole-image ROI is still a distinct consumption key, never a full-image proof.
+    if (forEvidence && region.x === 0 && region.y === 0 && region.w + "x" + region.h === data.originalSize) continue;
+    unique.set(historyItemKey({ sha256: data.sha256, region }), region);
+  }
+  return [...unique.values()];
+}
+
 // One delivery (a single model call or a legacy array) owns its reservations
 // until the writer takes its turn. Never change the shape of its envelope.
 // Retain actual absolute paths, not potentially relative/compacted JSON fields.
@@ -1244,7 +1282,8 @@ class OutputBatch {
               : tile.packed && Array.isArray(tile.packedRegions)
                 ? tile.packedRegions.map(r => r.region)
                 : [tile.region])
-            : data.layout === "pages" && data.pixelExact === true ? data.pages.map(page => page.coreRegion) : [];
+            : data.layout === "pages" && data.pixelExact === true ? data.pages.map(page => page.coreRegion)
+              : deliveredFocus(data, true);
           recordEvidence(vault, evidence, data.sha256, evidence.source, regions);
         } catch { /* Best effort. Never alter delivery or consumption on a tracker failure. */ }
       }
@@ -1274,7 +1313,9 @@ class OutputBatch {
           // Repeat its exact clipping/rounding on the original request only.
           const [width, height] = data.originalSize.split("x").map(Number);
           items = boxes.map(box => ({ sha256: data.sha256, region: intersectBox(box, width, height) }));
-        } else items = [data];
+        } else {
+          items = [null, ...deliveredFocus(data)].map(region => ({ sha256: data.sha256, region }));
+        }
         vault.assertNoDeletePending();
         if (readGenerations(vault.root).deleteGen !== deleteGen) continue;
         const consumedAt = consumption.record(key, conversation, startedSeq, items, sources, { clearEpoch: historyClearEpoch });

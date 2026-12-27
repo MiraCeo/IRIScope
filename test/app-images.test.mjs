@@ -277,6 +277,24 @@ test("model direct plans describe a 1:1 original without an overview artifact", 
   assert.equal(post.mock.callCount(), 0);
 });
 
+test("App focus boxes must be exact and in bounds before direct and unsupported model shortcuts", async t => {
+  const { ingest, get } = fixture(t);
+  const direct = ingest(png(1, 1));
+  const unsupported = ingest(Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"));
+  const region = { x: 0, y: 0, w: 1, h: 1 }, valid = { focusBoxes: [region] };
+  for (const item of [direct, unsupported]) {
+    assert.deepEqual(await get(item, "model", valid), await get(item, "model"));
+    for (const focusBoxes of [null, [], Array(9).fill(region), [null], [region, { ...region, x: 1 }],
+      [{ ...region, x: -1, w: 2 }], [{ ...region, w: 2 }], [{ ...region, h: 0.5 }], [{ ...region, y: 0.5 }]]) {
+      await assert.rejects(get(item, "model", { focusBoxes }), { code: "INVALID_PARAMS" });
+    }
+  }
+  for (const tier of ["thumb", "preview", "original", "region", "model"]) {
+    const args = tier === "model" || tier === "region" ? { ...valid, region } : valid;
+    await assert.rejects(get(direct, tier, args), { code: "INVALID_PARAMS" });
+  }
+});
+
 test("model single and fold chunks match the ruled overview byte-for-byte without publishing it", async t => {
   const { vault, ingest, get } = fixture(t);
   const previous = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
@@ -322,6 +340,10 @@ test("model single and fold chunks match the ruled overview byte-for-byte withou
     assert.equal(last.eof, true);
     assert.equal(last.nextOffset, expected.length);
     assert.deepEqual(Buffer.concat([decode(first), decode(last)]), expected);
+    // Fallback must retain the exact ordinary model shape, not focusCount: 0.
+    assert.deepEqual(await get(item, "model", {
+      maxBytes: 23, focusBoxes: [{ x: 0, y: 0, w: src.width, h: src.height }],
+    }), first);
     await assert.rejects(get(item, "model", { offset: expected.length + 1 }), { code: "INVALID_PARAMS" });
     await assert.rejects(get(item, "model", { region: { x: 0, y: 0, w: 1, h: 1 } }), { code: "INVALID_PARAMS" });
   }

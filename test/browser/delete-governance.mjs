@@ -139,14 +139,33 @@ function host({ html, aux, locale, sha256, other, scratch, conversationIds, rev,
 const browser = await chromium.launch({ executablePath: process.env.IRIS_CHROMIUM,
   headless: true, ignoreDefaultArgs: ["--hide-scrollbars"],
   args: ["--disable-background-networking", "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND"] });
-const report = { browser: browser.version(), sha256: createHash("sha256").update(html).digest("hex"), cases: [], http: [] };
+const report = { browser: browser.version(), sha256: createHash("sha256").update(html).digest("hex"), cases: [], http: [], storage: [] };
+
+async function offlineContext(width, height, locale) {
+  const context = await browser.newContext({ offline: true, viewport: { width, height }, locale, serviceWorkers: "block" });
+  context.setDefaultTimeout(6000);
+  await context.route(/^https?:/i, route => { report.http.push(route.request().url()); return route.abort(); });
+  await context.addInitScript(() => {
+    if (window === top) { window.storageAccess = []; return; }
+    for (const key of ["localStorage", "sessionStorage", "indexedDB", "caches"]) {
+      Object.defineProperty(window, key, { get() { top.storageAccess.push(key); } });
+    }
+  });
+  return context;
+}
+
+async function closeOffline(context) {
+  try {
+    for (const page of context.pages()) report.storage.push(...await page.evaluate(() => window.storageAccess));
+    assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
+    assert.deepEqual(report.storage, []);
+  } finally { await context.close(); }
+}
 
 async function check(width, height, aux, locale) {
   const narrow = width < 480, zh = locale === "zh-CN";
   const tag = [aux ? "aux" : "global", width + "x" + height, locale].join("-");
-  const context = await browser.newContext({ offline: true, viewport: { width, height }, locale, serviceWorkers: "block" });
-  context.setDefaultTimeout(6000);
-  await context.route(/^https?:/i, route => { report.http.push(route.request().url()); return route.abort(); });
+  const context = await offlineContext(width, height, locale);
   const page = await context.newPage(), errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const shot = name => page.screenshot({ path: join(out, tag + "-" + name + ".png") });
@@ -347,17 +366,14 @@ async function check(width, height, aux, locale) {
     await shot("failure");
     console.error(tag, errors, await page.evaluate(() => window.audit?.errors));
     throw err;
-  } finally { await context.close(); }
+  } finally { await closeOffline(context); }
 }
 
 // Full toolbar path: only the outer host is synthetic. The iframe runs the
 // release HTML, including selection, the queue, the coordinator and the SDK.
 async function checkShippedBatch(batch, confirmations, survivor, result) {
   const tag = "batch-shipped-" + batch;
-  const context = await browser.newContext({ offline: true, viewport: { width: 1080, height: 900 },
-    locale: "en-US", serviceWorkers: "block" });
-  context.setDefaultTimeout(6000);
-  await context.route(/^https?:/i, route => { report.http.push(route.request().url()); return route.abort(); });
+  const context = await offlineContext(1080, 900, "en-US");
   const page = await context.newPage(), errors = [];
   page.on("pageerror", e => errors.push(e.message));
   try {
@@ -430,7 +446,7 @@ async function checkShippedBatch(batch, confirmations, survivor, result) {
     await page.screenshot({ path: join(out, tag + "-failure.png") });
     console.error(tag, errors, await page.evaluate(() => window.audit));
     throw error;
-  } finally { await context.close(); }
+  } finally { await closeOffline(context); }
 }
 
 // Retain the isolated, in-memory coordinator check for duplicate targets
@@ -449,9 +465,7 @@ async function checkBatch() {
   });
   const source = ext => outputFiles.find(file => file.path.endsWith(ext)).text;
   const shell = `<style>${source(".css")}</style><button>Delete</button><script>${source(".js")}</script>`;
-  const context = await browser.newContext({ offline: true, viewport: { width: 360, height: 720 }, serviceWorkers: "block" });
-  context.setDefaultTimeout(6000);
-  await context.route(/^https?:/i, route => { report.http.push(route.request().url()); return route.abort(); });
+  const context = await offlineContext(360, 720);
   const page = await context.newPage(), errors = [];
   page.on("pageerror", e => errors.push(e.message));
   try {
@@ -505,7 +519,7 @@ async function checkBatch() {
     assert.ok(audit.requests.slice(3).every(a => a.expectedRev === rev && !Object.hasOwn(a, "forceProtectedCrops")));
     assert.deepEqual([...audit.errors, ...errors], []);
     report.cases.push({ tag: "batch-source", sizes: [2, 1] });
-  } finally { await context.close(); }
+  } finally { await closeOffline(context); }
 }
 
 try {
@@ -520,7 +534,8 @@ try {
   await checkShippedBatch("partial", [scratch, sha256, other], sha256, "Deleted: 2 · Failed: 1 · Skipped: 0 · Recovery pending: 0");
   await checkShippedBatch("jump", [scratch], sha256, "Deleted: 1 · Failed: 0 · Skipped: 2 · Recovery pending: 0");
   assert.deepEqual(report.http, []);
-  console.log("Passed:", report.cases.length, "delete governance;", report.http.length, "HTTP requests");
+  console.log("Passed:", report.cases.length, "delete governance;", report.http.length, "HTTP requests,",
+    report.storage.length, "storage accesses");
 } finally {
   writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2));
   await browser.close();

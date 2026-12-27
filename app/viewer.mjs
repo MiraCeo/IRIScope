@@ -53,7 +53,7 @@ async function picture(ctx, args, signal) {
     img.src = url;
     await img.decode();
     signal.throwIfAborted();
-    return { img, meta };
+    return { img, meta, release };
   } catch (err) {
     release();
     throw err;
@@ -236,8 +236,12 @@ function workspace(ctx, detail, target, initialRegion) {
     setCollapsed(!prompt.hidden);
     layout();
   }, true);
-  let model, original, promptDetail, promptRegion, pill;
+  let model, modelKey, modelReqSeq = 0, original, promptDetail, promptRegion, pill;
   const activeRegion = () => roi || (selected && selected.region !== full ? selected.region : null);
+  const modelFocusBoxes = () => {
+    const r = activeRegion();
+    return backend && Math.max(image.width, image.height) > 2000 && r ? [r] : null;
+  };
   function syncPrompt() {
     const region = activeRegion();
     if (strip.hidden || (promptRegion === region && promptDetail === detail)) return;
@@ -250,11 +254,23 @@ function workspace(ctx, detail, target, initialRegion) {
     resetScroll();
   }
   const modelBtn = button(key("模型视角"), null, action(async () => {
-    if (!model) {
-      const result = await picture(ctx, { sha256, tier: "model" }, signal);
-      if (signal.aborted) return;
-      const { strategy, strips, renderedSize = result.meta.renderedSize, cached, pixelExact } = result.meta.modelView;
-      const route = strategy === "fold" ? msg("折叠概览 · {0}段", strips) :
+    const on = strip.hidden;
+    const focusBoxes = modelFocusBoxes(), nextKey = JSON.stringify(focusBoxes);
+    const seq = ++modelReqSeq;
+    if (on && (!model || modelKey !== nextKey)) {
+      const result = await picture(ctx, { sha256, tier: "model", ...(focusBoxes && { focusBoxes }) }, signal);
+      // A card or selection can change while the new bitmap decodes.
+      if (signal.aborted || seq !== modelReqSeq || nextKey !== JSON.stringify(modelFocusBoxes())) {
+        result.release?.();
+        return;
+      }
+      model?.release?.();
+      model?.img?.remove();
+      header.replaceChildren();
+      modelKey = nextKey;
+      const { strategy, strips, focusCount, renderedSize = result.meta.renderedSize, cached, pixelExact } = result.meta.modelView;
+      const focus = strategy === "overview-focus";
+      const route = focus ? msg("概览 + {0} 处 1:1", focusCount) : strategy === "fold" ? msg("折叠概览 · {0}段", strips) :
         strategy === "single" ? msg("单图概览") : strategy === "direct" ? msg("原图直读 · 模型直接无损查看") :
         msg("不支持像素裁切 · 仅提供路径与元数据");
       header.append(div("tag", route), div("tag", renderedSize.width + "×" + renderedSize.height));
@@ -266,11 +282,10 @@ function workspace(ctx, detail, target, initialRegion) {
         // Its coordinate space has no original-image scale or EXIF.
         result.transform = { originalSize: renderedSize, renderedSize, scale: { p: 1, q: 1 } };
       }
-      header.append(div("tag", pixelExact ? "1:1" : msg("仅概览")),
+      header.append(div("tag", focus ? msg("含 1:1 焦点") : pixelExact ? "1:1" : msg("仅概览")),
         button(key("复制文本"), "copy", action(() => ctx.copyPath(pill.text, "modelText"))), collapse);
       model = result;
     }
-    const on = strip.hidden;
     strip.hidden = !on;
     modelBtn.setAttribute("aria-pressed", String(on));
     syncPrompt();

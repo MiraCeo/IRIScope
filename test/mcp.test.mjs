@@ -13,7 +13,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import {
   InvalidParamsError, MAX_INLINE_BYTES, TOOLS, createMcpHandler, executeTool, resolveNoteAction,
-  serializeBoundedJson, serializeCrops, serializePages, serializeReceipt,
+  serializeBoundedJson, serializeCrops, serializeOverview, serializePages, serializeReceipt,
 } from "../src/mcp-server.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -282,6 +282,58 @@ test("overview schema, incompatible options and PAGE_LIMIT_EXCEEDED fail before 
   for (const name of ["index.json", "blobs", "notes", "crops"]) assert.equal(fs.existsSync(path.join(vaultDir, name)), false);
 });
 
+test("overview focusBoxes schema and incompatible requests fail before ingest", t => {
+  const { vaultDir, png, call } = fixture(t);
+  const { required, properties } = TOOLS.find(tool => tool.name === "iris_overview").inputSchema;
+  assert.deepEqual(required, ["ref"]);
+  const { minItems, maxItems, items } = properties.focusBoxes;
+  assert.deepEqual([minItems, maxItems, items.required, items.properties.label.type], [1, 8, ["x", "y", "w", "h"], "string"]);
+  const ref = png("focus-invalid", 64, 64), box = { x: 0, y: 0, w: 2, h: 2 };
+  for (const focusBoxes of [null, [], Array(9).fill(box), [{}], [{ ...box, label: 1 }], [{ ...box, id: 1 }],
+    [{ ...box, w: 0 }], [box, { ...box, x: 64 }]]) {
+    assert.throws(() => call("iris_overview", { ref, ruler: false, focusBoxes }), InvalidParamsError);
+  }
+  for (const layout of ["fold", "pages"]) {
+    assert.throws(() => call("iris_overview", { ref, layout, focusBoxes: [box] }), InvalidParamsError);
+  }
+  assert.equal(fs.existsSync(path.join(vaultDir, "index.json")), false);
+});
+
+test("overview focus manifests keep paths, all delivered or unpacked regions and recovery facts within 8000 bytes", t => {
+  const { vaultDir, png, call } = fixture(t);
+  const ref = png("focus", 2300, 160), label = '标题"\\'.repeat(1000);
+  const longRoot = path.join(path.parse(vaultDir).root, "深".repeat(4000));
+  const flags = { archiveCommitted: true, noteCommitted: true, indexUpdated: false, pendingRecovery: true,
+    recovery: "rebuild-index", lockReleased: false, lockRecovery: "offline-lock-recovery", retryable: false };
+  for (const key of ["focusRegions", "unpackedFocusBoxes"]) {
+    const w = key === "focusRegions" ? 16 : 2200;
+    const focusBoxes = Array.from({ length: 8 }, (_, i) => ({ x: i, y: 0, w, h: 8, label: "a" }));
+    const args = { layout: "single", maxSide: 512, ref, focusBoxes };
+    const data = call("iris_overview", args);
+    assert.deepEqual(data[key].map(r => r.label), Array(8).fill("a"));
+    const file = path.relative(vaultDir, data.outputPath);
+    const relative = boundedJson(serializeOverview({ ...data, outputPath: path.join(longRoot, file) }, longRoot));
+    assert.deepEqual(relative, { ...data, outputPath: file, relativeToVault: true });
+
+    const stripped = call("iris_overview", { ...args, focusBoxes: focusBoxes.map(b => ({ ...b, label })) });
+    const rows = data[key].map(({ label, ...row }) => row);
+    assert.deepEqual(stripped[key], rows);
+    assert.equal(stripped.outputPath, file);
+    assert.equal(stripped.labelsOmitted, true);
+    assert.equal(stripped.truncated, undefined);
+    const raw = { ...data, ...flags, [key]: data[key].map(r => ({ ...r, label })), pendingError: "\u0001".repeat(4000) };
+    const compact = boundedJson(serializeOverview(raw, vaultDir));
+    assert.equal(compact.truncated, true);
+    assert.equal(compact.relativeToVault, true);
+    assert.equal(compact.labelsOmitted, true);
+    assert.equal(compact.outputPath, file);
+    assert.deepEqual(compact[key], rows);
+    assert.equal(raw[key][0].label, label);
+    for (const k of [...Object.keys(flags), "sha256", "layout", "strategy", "pixelExact", "maxNoteLevel", "overviewRegion",
+      "composite", "focusBand", "focusFallback", "focusFallbackReason"]) assert.deepEqual(compact[k], raw[k]);
+  }
+});
+
 test("iris_note: one compact batch receipt, strict alternatives and no replay after index failure", (t) => {
   const { vaultDir, png, call } = fixture(t);
   const ref = png("note", 2400, 1);
@@ -359,7 +411,7 @@ test("H6: advertised model schemas are closed recursively; unknown keys fail bef
     } } : {};
     const init = run({ jsonrpc: "2.0", id: 1, method: "initialize",
       params: { ...initParams, protocolVersion: "2025-11-25", capabilities } });
-    assert.equal(init.result.serverInfo.version, "0.5.5");
+    assert.equal(init.result.serverInfo.version, "0.5.6");
     run({ jsonrpc: "2.0", method: "notifications/initialized" });
     const tools = run({ jsonrpc: "2.0", id: 2, method: "tools/list" }).result.tools;
     assert.equal(tools.length, ui ? 21 : 6);

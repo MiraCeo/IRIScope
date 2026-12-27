@@ -48,6 +48,8 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
     width: 640, height: 360, bytes: 6144, lastSeenAt: date, pixelOpsSupported: true,
     noteStatus: ["overview", "verified-1:1", "none"][i % 3],
   }));
+  const focus = model === "overview-focus";
+  if (focus) Object.assign(images[0], { width: 3840, height: 2160 });
   if (model === "unsupported") Object.assign(images[0], { pixelOpsSupported: false, browserPreviewEligible: !metadataOnly });
   // Three reads of one original: two distinct selections and a repeat.
   const history = historyROI ? [historyROI, { ...historyROI, x: 168 }, historyROI].map((region, i) => ({
@@ -223,17 +225,18 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
         window.imageCalls++;
         if (a.tier === "model") {
           window.modelRequests.push(a);
-          const rendered = model === "single" || model === "fold";
+          const rendered = model === "single" || model === "fold" || focus;
           const base64 = rendered ? thumbs[3] : "", bytes = atob(base64).length;
           const renderedSize = rendered ? { width: 320, height: 180 } : { width: 640, height: 360 };
           return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
             renderedSize, scale: { p: 1, q: model === "single" ? 2 : 1 },
             modelView: { strategy: model, renderedSize, strips: model === "fold" ? 3 : 1,
+              ...(focus && { focusCount: a.focusBoxes?.length }),
               pixelExact: model === "direct", cached: model === "fold" } });
         }
         const base64 = thumbs[parseInt(a.sha256, 16) % thumbs.length], bytes = atob(base64).length;
         return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
-          renderedSize: { width: 320, height: 180 }, scale: { p: 1, q: 2 },
+          renderedSize: { width: 320, height: 180 }, scale: { p: 1, q: focus && a.sha256 === images[0].sha256 ? 12 : 2 },
           exifOrientation: a.sha256 === images[0].sha256 && window.lastList.groupBy ? 6 : 1 });
       }
       case "iris_app_detail": {
@@ -1908,6 +1911,31 @@ async function checkModel(page, f, { model, metadataOnly }) {
   assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
 }
 
+async function checkOverviewFocus(page, f) {
+  const { image, button, toggle, strip } = await openModel(f);
+  const sha = "1".padStart(64, "0"), roi = { x: 80, y: 40, w: 120, h: 60 };
+  const cards = f.locator(".viewer-card");
+  await image.waitFor();
+  await button("加入整图").click();
+  await f.waitForSelector(".capture-state[data-status=attached]", { state: "attached" });
+  await cards.first().click();
+  await toggle.click();
+  await strip.waitFor();
+  assert.deepEqual(await strip.locator(".viewer-tag").allTextContents(),
+    ["概览 + 1 处 1:1", "320×180", "按需渲染", "含 1:1 焦点"]);
+  await button("加入选区").click();
+  await page.waitForFunction(() => window.draft?.length === 2);
+  const [full, part] = await page.evaluate(() => window.draft.map(item => item.text));
+  assert.match(full, /Packed overview-focus group 1/);
+  assert.ok(full.endsWith("iris_overview ref=" + sha + " focusBoxes=" + JSON.stringify([roi])));
+  assert.ok(part.endsWith("ref=" + sha + "\nbox=" + JSON.stringify(roi)));
+  await cards.nth(1).click(); // Changing the selection must not fetch a new bitmap on close.
+  await toggle.click();
+  await strip.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.modelRequests.map(a => [a.sha256, a.tier, a.offset, a.focusBoxes])),
+    [[sha, "model", 0, [roi]]]);
+}
+
 async function checkPackedSheet(page, f) {
   const tiles = f.locator("#images .tile:not(.folder)");
   const refs = ["2", "1"].map(n => n.padStart(64, "0"));
@@ -2084,6 +2112,7 @@ try {
   await checkRelease("2A-metadata", { aux: true, model: "unsupported", metadataOnly: true }, checkModel);
   await checkRelease("2A-layout", { aux: true, model: "direct", height: 560 }, checkModelLayout);
   await checkRelease("sheet-pack", { aux: true }, checkPackedSheet);
+  await checkRelease("overview-focus", { aux: true, model: "overview-focus" }, checkOverviewFocus);
   await checkRelease("3A-empty", { aux: true, emptyVault: true }, checkGuide);
   await checkRelease("3A-nonempty", { aux: false }, checkGuide);
   await checkRelease("3A-empty-thread", { aux: true, emptyThread: true }, checkGuide);

@@ -480,6 +480,8 @@ export const en = {
   "复制文本": "Copy text",
   "展开或收起提示文本": "Toggle prompt text",
   "折叠概览 · {0}段": "Folded overview · {0} strips",
+  "概览 + {0} 处 1:1": "Overview + {0} at 1:1",
+  "含 1:1 焦点": "Includes 1:1 focus",
   "单图概览": "Single overview",
   "原图直读 · 模型直接无损查看": "Direct · model sees the lossless original",
   "不支持像素裁切 · 仅提供路径与元数据": "Pixel cropping unavailable · path and metadata only",

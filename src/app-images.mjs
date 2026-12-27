@@ -7,8 +7,8 @@ import { appIndex } from "./app-catalog.mjs";
 import { THUMB_RE, tryThumbLock } from "./cache-maintenance.mjs";
 import { readGenerations } from "./governance.mjs";
 import { nativePreviewEligible, needsImageProbe, parseImageHeader, pixelOpsSupported } from "./headers.mjs";
-import { cacheDigest, fitsDirect, planAppScale, planOverviewArtifact, saveCacheBytes, validCache } from "./imaging.mjs";
-import { ANTIGRAVITY_LOSSLESS_MAX_SIDE, TRANSIENT_FS_CODES, checkNode, sourceFileIdentity } from "./shared.mjs";
+import { cacheDigest, fitsDirect, intersectBox, planAppScale, planOverviewArtifact, saveCacheBytes, validCache } from "./imaging.mjs";
+import { ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, TRANSIENT_FS_CODES, checkNode, sourceFileIdentity } from "./shared.mjs";
 
 export { nativePreviewEligible, tryThumbLock };
 
@@ -411,7 +411,8 @@ export function modelViewFor(item, artifact) {
     };
   }
   return {
-    strategy: plan.layout, layout: plan.layout, scaleStrategy: plan.strategy,
+    strategy: plan.composite ?? plan.layout, layout: plan.layout, scaleStrategy: plan.strategy,
+    ...(plan.composite === "overview-focus" && { focusCount: plan.focusRegions.length }),
     ruler: Boolean(plan.ruler), strips: plan.layout === "fold" ? plan.foldCount : 1,
     renderedSize: { width, height },
     scale: plan.layout === "single" && plan.ratio ? { ...plan.ratio } : { p: 1, q: 1 },
@@ -452,7 +453,23 @@ function readModelCache(vault, artifact, offset, maxBytes) {
   }
 }
 
-function planImage(item, tier, region) {
+function planImage(item, tier, region, focusBoxes) {
+  if (focusBoxes !== undefined) {
+    if (tier !== "model" || region !== undefined || !Array.isArray(focusBoxes) ||
+        focusBoxes.length < 1 || focusBoxes.length > 8) throw failure("INVALID_PARAMS");
+    // App selections are exact, not requests to round or clip like iris_overview.
+    try {
+      for (const box of focusBoxes) {
+        const clipped = intersectBox(box, item.width, item.height);
+        if (["x", "y", "w", "h"].some(k => !Number.isSafeInteger(box[k]) || box[k] !== clipped[k])) {
+          throw failure("INVALID_PARAMS");
+        }
+      }
+    } catch (err) {
+      if (err instanceof InvalidParamsError) throw failure("INVALID_PARAMS");
+      throw err;
+    }
+  }
   if (tier === "region") {
     const { x, y, w, h } = region ?? {};
     if (![x, y, w, h].every(Number.isSafeInteger) || x < 0 || y < 0 || w < 1 || h < 1 ||
@@ -463,14 +480,14 @@ function planImage(item, tier, region) {
   if (tier === "model") {
     const artifact = !pixelOpsSupported(item) ? null
       : fitsDirect(item) ? planOverviewArtifact(item, { ruler: false, maxSide: ANTIGRAVITY_LOSSLESS_MAX_SIDE })
-      : planOverviewArtifact(item);
+      : planOverviewArtifact(item, focusBoxes ? { focusBoxes } : {});
     const modelView = modelViewFor(item, artifact);
     return { artifact, modelView, renderedSize: modelView.renderedSize, scale: modelView.scale ?? { p: 1, q: 1 } };
   }
   return planAppScale(item, tier === "thumb" ? 320 : tier === "preview" ? 2000 : Infinity);
 }
 
-export async function getAppImage(vault, { sha256, tier, region, offset = 0, maxBytes = MAX_CHUNK },
+export async function getAppImage(vault, { sha256, tier, region, focusBoxes, offset = 0, maxBytes = MAX_CHUNK },
   signal, acceptedThumbGen, acceptedDeleteGen) {
   signal?.throwIfAborted();
   if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
@@ -488,7 +505,7 @@ export async function getAppImage(vault, { sha256, tier, region, offset = 0, max
   const thumbGen = tier === "thumb" ? acceptedThumbGen ?? readGenerations(vault.root).thumbGen : undefined;
   if (needsImageProbe(item)) item = { ...item, ...await probeAppImage(vault, item, signal) };
   signal?.throwIfAborted();
-  const { artifact, ...plan } = planImage(item, tier, region);
+  const { artifact, ...plan } = planImage(item, tier, region, focusBoxes);
   let mimeType = tier === "original" ? item.mimeType : "image/png";
   let chunk, totalBytes;
   if (tier === "original") {

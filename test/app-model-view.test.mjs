@@ -6,10 +6,12 @@ import { readImage } from "../app/bridge.mjs";
 import { createViewer } from "../app/viewer.mjs";
 import { makePill } from "../app/pills.mjs";
 import { setLocale } from "../app/i18n.mjs";
+import { planAppScale } from "../src/imaging.mjs";
 
 const roi = { x: 420, y: 130, w: 80, h: 40 };
 const other = { x: 320, y: 90, w: 88, h: 20 };
 const size = { width: 720, height: 360 };
+const large = { width: 3840, height: 2160 };
 const scale = { p: 1, q: 1 };
 
 test("Model tier: only an empty final model response skips Blob creation; normal chunk checks still apply", async () => {
@@ -31,15 +33,23 @@ test("Model tier: only an empty final model response skips Blob creation; normal
   await assert.rejects(readImage(() => ({ ...part, totalBytes: 20 * 1024 ** 2 + 1 }), request), /分片信息无效/);
 });
 
-async function setup(t, strategy, loadModel, decode = async () => {}, previewSize = size) {
+function focusView({ focusBoxes }) {
+  const renderedSize = { width: 1972, height: focusBoxes ? 1200 : 1108 };
+  const view = focusBoxes ? { strategy: "overview-focus", focusCount: focusBoxes.length } : { strategy: "single" };
+  return { blob: new Blob(["view"]), renderedSize, modelView: { ...view, renderedSize, pixelExact: false } };
+}
+
+async function setup(t, strategy, loadModel, decode = async () => {}, {
+  originalSize = strategy === "overview-focus" ? large : size, previewSize,
+} = {}) {
   const { viewer: root } = dom(t);
-  const make = document.createElement, calls = [], copied = [], added = [], revoked = [], urls = [];
+  const make = document.createElement, calls = [], requests = [], copied = [], added = [], revoked = [], urls = [];
   document.createElement = tag => Object.assign(make(tag), { clientWidth: 400, decode });
   t.mock.method(URL, "createObjectURL", () => "blob:" + urls.push(1));
   t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
-  const native = strategy === "unsupported", rendered = ["fold", "single"].includes(strategy);
+  const native = strategy === "unsupported", rendered = ["fold", "single", "overview-focus"].includes(strategy);
   const detail = {
-    ...image, image: { ...image, ...size, format: native ? "bmp" : "png" },
+    ...image, image: { ...image, ...originalSize, format: native ? "bmp" : "png" },
     userTitle: "长".repeat(70), pixelOpsSupported: !native, browserPreviewEligible: native, sources: [],
     observations: [other, "full"].map(region => ({ region, text: "verified", level: "overview" })), obsTotal: 2,
   };
@@ -48,12 +58,17 @@ async function setup(t, strategy, loadModel, decode = async () => {}, previewSiz
     root, aux: true, call: async () => detail, selection: () => ({ canAttach: true }),
     queued: key => queued?.key === key ? queued : null,
     copyPath: (...args) => copied.push(args), attach: (...args) => added.push(args), notify: assert.fail,
-    loadImage: async ({ sha256, tier }, signal) => {
+    loadImage: async (args, signal) => {
+      const { sha256, tier } = args;
       assert.equal(sha256, detail.sha256);
       calls.push(tier);
-      if (tier !== "model") return { blob: new Blob(["source"]), renderedSize: previewSize, scale, exifOrientation: rendered ? 6 : 1 };
-      if (loadModel) return loadModel(signal);
-      const renderedSize = rendered ? { width: 940, height: 310 } : size;
+      if (tier !== "model") {
+        const preview = planAppScale(originalSize, native ? Infinity : 2000);
+        return { blob: new Blob(["source"]), ...preview, renderedSize: previewSize ?? preview.renderedSize, exifOrientation: rendered ? 6 : 1 };
+      }
+      requests.push(args);
+      if (loadModel) return loadModel(signal, args);
+      const renderedSize = rendered ? { width: 940, height: 310 } : originalSize;
       return { blob: rendered ? new Blob(["view"]) : null, renderedSize, scale: { p: 1, q: 3 },
         modelView: { strategy, renderedSize, strips: 3, cached: strategy === "fold", pixelExact: strategy === "direct" } };
     },
@@ -69,7 +84,7 @@ async function setup(t, strategy, loadModel, decode = async () => {}, previewSiz
   const toggle = btn("模型视角");
   assert.equal(toggle.getAttribute("aria-pressed"), "false");
   assert.deepEqual(calls, [native ? "original" : "preview"]);
-  return { detail, calls, copied, added, revoked, urls, viewer, root, btn, get, stage, strip, toggle,
+  return { detail, calls, requests, copied, added, revoked, urls, viewer, root, btn, get, stage, strip, toggle,
     source: get(".viewer-image"), prompt: get("pre"), badges: () => strip.querySelectorAll(".viewer-tag").map(n => n.textContent) };
 }
 
@@ -151,8 +166,88 @@ for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " us
   assert.deepEqual(revoked, ["blob:1", "blob:2"]);
 });
 
+test("Model View: focus follows the active ROI on open, never on close, and replaces exactly one Blob", async t => {
+  let finish;
+  const { requests, badges, root, get, toggle, viewer, revoked, strip, source } = await setup(t, "overview-focus",
+    (_, args) => args.focusBoxes?.[0].x === other.x
+      ? new Promise(resolve => { finish = () => resolve(focusView(args)); }) : focusView(args));
+  const [region, full] = root.querySelectorAll(".viewer-card");
+  const base = { sha256: image.sha256, tier: "model" };
+  await toggle.click();
+  const first = get(".viewer-image");
+  assert.deepEqual(requests, [{ ...base, focusBoxes: [roi] }]);
+  assert.deepEqual(badges(), ["概览 + 1 处 1:1", "1972×1200", "按需渲染", "含 1:1 焦点"]);
+  t.after(() => setLocale("zh"));
+  setLocale("en");
+  assert.deepEqual(badges(), ["Overview + 1 at 1:1", "1972×1200", "Rendered on demand", "Includes 1:1 focus"]);
+  setLocale("zh");
+  await toggle.click();
+  await toggle.click();
+  assert.equal(get(".viewer-image"), first);
+  region.click();
+  await toggle.click();
+  assert.ok(strip.hidden && !source.hidden);
+  assert.equal(requests.length, 1);
+  const pending = toggle.click();
+  assert.deepEqual(requests[1], { ...base, focusBoxes: [other] });
+  assert.deepEqual(revoked, []);
+  assert.ok(first.parentNode && first.hidden);
+  finish();
+  await pending;
+  assert.equal(first.parentNode, null);
+  assert.deepEqual(revoked, ["blob:2"]);
+  assert.equal(root.querySelectorAll(".viewer-image").length, 2);
+  assert.equal(badges().length, 4);
+  full.click();
+  await toggle.click();
+  assert.equal(requests.length, 2);
+  await toggle.click();
+  assert.deepEqual(requests[2], base);
+  assert.deepEqual(badges(), ["单图概览", "1972×1108", "按需渲染", "仅概览"]);
+  assert.deepEqual(revoked, ["blob:2", "blob:3"]);
+  viewer.close();
+  assert.deepEqual(revoked.sort(), ["blob:1", "blob:2", "blob:3", "blob:4"]);
+});
+
+test("Model View: an ROI cleared during fetch discards the decoded view without opening the strip", async t => {
+  let finish;
+  const { viewer, toggle, strip, revoked, source, get, requests } = await setup(t, "overview-focus",
+    (_, args) => new Promise(resolve => { finish = () => resolve(focusView(args)); }));
+  const pending = toggle.click();
+  assert.ok(viewer.clearRegion());
+  finish();
+  await pending;
+  assert.ok(strip.hidden && !source.hidden);
+  assert.equal(get(".viewer-image"), source);
+  assert.deepEqual(revoked, ["blob:2"]);
+  const reopen = toggle.click();
+  assert.ok(!Object.hasOwn(requests[1], "focusBoxes"));
+  finish();
+  await reopen;
+  assert.ok(!strip.hidden);
+});
+
+test("Model View: a late same-key completion cannot replace or release the winning request", async t => {
+  const pending = [];
+  const { toggle, revoked, get, strip, viewer } = await setup(t, "overview-focus",
+    (_, args) => new Promise(resolve => pending.push(() => resolve(focusView(args)))));
+  const slow = toggle.click();
+  // Dispatch a second event explicitly; a normal click is suppressed while busy.
+  const fast = fire(toggle, "click").result;
+  pending[1]();
+  await fast;
+  const winner = get(".viewer-image");
+  pending[0]();
+  await slow;
+  assert.deepEqual(revoked, ["blob:3"]);
+  assert.equal(get(".viewer-image"), winner);
+  assert.ok(!strip.hidden && !winner.hidden);
+  viewer.close();
+  assert.deepEqual(revoked.sort(), ["blob:1", "blob:2", "blob:3"]);
+});
+
 for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy + " reuses the existing image", async t => {
-  const { calls, btn, detail, get, stage, toggle, source, prompt, badges, urls } = await setup(t, strategy);
+  const { requests, btn, detail, get, stage, toggle, source, prompt, badges, urls } = await setup(t, strategy);
   await toggle.click();
   assert.equal(get(".viewer-image"), source);
   assert.equal(urls.length, 1);
@@ -173,8 +268,21 @@ for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy
   }
   await toggle.click();
   await toggle.click();
-  assert.equal(calls.filter(tier => tier === "model").length, 1);
+  assert.deepEqual(requests, [{ sha256: image.sha256, tier: "model" }]);
 });
+
+for (const [strategy, originalSize] of [["direct", { width: 2000, height: 1100 }], ["unsupported", large]]) {
+  test("Model View: " + strategy + " never sends or keys by the selected observation", async t => {
+    const { requests, toggle, root } = await setup(t, strategy, null, undefined, { originalSize });
+    const [region, full] = root.querySelectorAll(".viewer-card");
+    region.click();
+    await toggle.click();
+    await toggle.click();
+    full.click();
+    await toggle.click();
+    assert.deepEqual(requests, [{ sha256: image.sha256, tier: "model" }]);
+  });
+}
 
 test("Model View: short screens collapse the prompt and keep a clipped direct ROI visible at the same zoom", async t => {
   const { stage, strip, prompt, toggle, btn, get } = await setup(t, "direct");
@@ -288,7 +396,7 @@ test("Model View: native decode failure leaves the hint and metadata route avail
 });
 
 test("Model View: a zero-size or metadata-only preview never shows orphan observation badges", async t => {
-  const { viewer, detail, get, toggle } = await setup(t, "unsupported", null, undefined, { width: 0, height: 0 });
+  const { viewer, detail, get, toggle } = await setup(t, "unsupported", null, undefined, { previewSize: { width: 0, height: 0 } });
   assert.ok(get(".viewer-marks").hidden);
   await toggle.click();
   assert.ok(get(".viewer-marks").hidden);

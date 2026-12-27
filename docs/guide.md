@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.5.5 — User Guide, CLI & Recovery
+# agy-iris v0.5.6 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -12,7 +12,11 @@ This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI
 - **Full page:** opens **Folders** at the vault root, or switch to **Overview** to browse the whole collection grouped by date, project, or size (or ungrouped). Search metadata first, then enable observation-text search when needed. Open **Health & Log** to inspect storage, `crops/` slot occupancy (`used / limit`) and 5-second protection counts, warnings, and recent operations (annotated with zero-privacy `ref`, `source`, `cached`, `strategy` tags); both Health summary and on-demand App verification are strictly zero-write.
 - **Viewer:** defaults to pan mode. Scroll to zoom around the pointer, drag to pan, or hold `Shift` to draw a region. Use [Model view](#model-view-in-details) to preview what the model sees and copy the selection prompt. Compare overview (`overview`) and verified (`verified-1:1`) bounding boxes against observations. Reveal originals in the OS file manager on Windows (`explorer.exe`) and macOS (`open -R`), or open the containing directory on Linux (`xdg-open`). Copy the raw path from Details if no launcher is available.
 
-**Grouping happens when you attach items.** For images that support pixel operations, IRIS suggests one `iris_sheet({refs,grid:"pack"})` call per group of two or more whole images that can share 1:1 pages in queue order. Two or more distinct regions of the same image share one `iris_crop({ref,boxes})` call if they total at most 32 tiles after splitting. The first attachment carries the suggestion; each keeps its own `ref` and, for regions, `box`. Only include items still attached. Other items keep their individual prompts.
+**Grouping happens when you attach items.** For images that support pixel operations, the first attachment in each group suggests one call. Every item keeps its own `ref` and, for regions, `box`. Include only items still attached.
+
+- **Large image and its regions:** If all regions fit beside the scaled overview, use [`iris_overview({ref,focusBoxes})`](#overview-with-11-details). The selection can come first. If you remove the full image, use `iris_crop` instead.
+- **Regions only or no room beside the overview:** Two or more distinct regions of the same image share one `iris_crop({ref,boxes})` call if they total at most 32 tiles after splitting.
+- **Whole images:** Use `iris_sheet({refs,grid:"pack"})` for two or more images that can share 1:1 pages in queue order.
 
 With a conversation connected and the queue empty and idle, the side pane shows a **44px upload strip** if there are gallery cards or [sent items](#reuse-sent-items). Click the strip to pick files. Dragging a gallery image to an empty queue expands the strip only after you drop it. With items queued, the upload area and tray stay at 216px combined (194px in windows under 600px high) as you switch tabs. Upload progress rows take extra space.
 
@@ -30,13 +34,14 @@ If a write fails, the model still gets the result. Unsaved entries can remain in
 
 ### Model view in Details
 
-Open an image and click **Model view**. The route and dimensions describe the whole image. The single-item prompt updates live as you select, change or clear a region. Click **Copy text** to copy the prompt body without the display label. Previewing or copying does not queue the image.
+Open an image and click **Model view**. For a supported image over 2000 px on the long edge, select an area first to request a 1:1 detail. Reopen Model view after changing or clearing the selection to refresh the canvas. The single-item prompt updates immediately. **Copy text** copies just the prompt body. Neither action queues the image.
 
 In short windows the prompt starts collapsed. Expand it to read from the beginning; changing the selection resets the scroll position. Only queued regions show a number, matching the queue. If a layout change pushes your selection off-screen, the viewer pans it back into view. Images without a preview show no observation boxes.
 
 | Route | What you see |
 | --- | --- |
 | `direct` | The original image, with selection still available. |
+| `overview-focus` | A scaled overview with the selected area at 1:1 below it or to its right. |
 | `single` / `fold` | A single overview or a canvas of folded strips. Toggle Model view off to draw a box on the original; the viewer restores its previous controls and selection. |
 | `unsupported` | Path and metadata only for the model. A browser preview does not imply pixel operations are supported. |
 
@@ -125,7 +130,7 @@ Whole images and regions are removed from all local drafts. IRIS also tries to r
 
 Once the host has accepted the attachment and the side pane has recorded its read baseline, the App can prepare the same files the model would request. It waits for uploads and receipt checks to settle. Opening the viewer keeps queued work; removing an item, clearing the queue or switching conversations or vaults withdraws the corresponding requests.
 
-- **Grouped attachments:** prepare the same packed pages or multi-box crops as the suggested call. A matching foreground call can reuse work in progress. Reordering a group changes its layout; moving unrelated items does not restart it.
+- **Grouped attachments:** prepare packed pages, multi-box crops or an overview with 1:1 details. The server checks available space using `AGY_IRIS_OVERVIEW_MAX_SIDE`. A plain overview never marks missing details ready. A matching foreground call can reuse work in progress.
 - **Ungrouped whole image:** prepare the default `auto` overview for eligible images over 2000 px on the long edge unless already marked `verified-1:1`. It uses `AGY_IRIS_OVERVIEW_MAX_SIDE` and never generates pages automatically.
 - **Single selection:** prepare the entire 1:1 box, even on a small or verified image. For example, a 1900×900 selection splits into two overlapping 980×900 tiles (`#1.1`, `#1.2`) stacked on **one** 1012×1904 sheet, byte-for-byte identical to the default foreground crop. The viewer’s local preview shows only the center.
 
@@ -145,7 +150,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.5.5 reads v0.4.7 through v0.5.4 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.5.6 reads v0.4.7 through v0.5.5 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -176,7 +181,7 @@ Temporary overrides are never persisted. On first use without an override, Windo
 | `iris_inspect` | Archive local paths (1–20 items) or inspect references. [Check note coverage](#checking-note-coverage) and reuse verified observations before reading pixels. |
 | `iris_index` | Find past images by metadata, `[since, until)` time range, or observation text. Continue with `nextCursor` until `null`. After deletion, restart an expired query (`CURSOR_EXPIRED`). |
 | `iris_sheet` | [Browse or compare images](#comparing-images) in equal cells, or pack whole images at 1:1 in reading order. |
-| `iris_overview` | Build a `single` overview, a multi-column `fold` navigation canvas, or ordered `pages` for long images. |
+| `iris_overview` | Build a `single` overview with optional 1:1 details, a `fold` navigation canvas or ordered `pages`. |
 | `iris_crop` | Read 1:1 native-resolution regions (boxes or grid, max 32 tiles). The [crop receipt](#reading-a-crop-receipt) maps request IDs to unrotated original pixel coordinates. For path imports, `client`, `project` and `conversationId` record the source. |
 | `iris_note` | Read a note or batch-append 1–32 observations with evidence level (`overview` / `verified-1:1`) and coordinates. |
 
@@ -189,6 +194,7 @@ The model tools reject unknown arguments (`additionalProperties: false`). Omit u
 ```sh
 node src/cli.mjs inspect ./table.png --project report
 node src/cli.mjs index --project report
+node src/cli.mjs overview SHORT_ID --focus-box 0,0,320,180 --focus-box 320,180,320,180
 node src/cli.mjs overview SHORT_ID --layout fold --overlap 120
 node src/cli.mjs crop SHORT_ID --box 0,0,320,180 --box 320,180,320,180
 node src/cli.mjs crop SHORT_ID --grid 2x2 --no-pack
@@ -197,7 +203,14 @@ node src/cli.mjs verify
 
 Use the returned `shortId` in place of `SHORT_ID`. Only original pixels or pixel-exact derivatives qualify for `verified-1:1`. JPEG and non-interlaced 8-bit PNG support local pixel operations within decode budgets (≤64 MP, ≤100 MiB); other supported originals can still be archived.
 
-Stop if the overview is legible for the task. A fold is navigation only, never 1:1 evidence. Request `layout:"pages"` for continuous reading or use `iris_crop` for unclear details and required 1:1 checks. Keep supplied boxes exact; for new boxes, group nearby targets with generous margins. Default `overlap` is 120 source pixels for `overview --layout fold`, 120 output pixels for `overview --layout pages`, and 60 source pixels for `crop`. A crop grid expands on both sides of each internal boundary.
+Stop if the overview is legible for the task. For wide images and long strips, `layout:"auto"` weighs canvas fill and scale gain when choosing a single view or 2–6 folded strips. A fold is navigation only, never 1:1 evidence. Request `layout:"pages"` for continuous reading or use `iris_crop` for unclear details. Keep supplied boxes exact; for new boxes, group nearby targets with generous margins. Default `overlap` is 120 source pixels for `overview --layout fold`, 120 output pixels for `overview --layout pages`, and 60 source pixels for `crop`. A crop grid expands on both sides of each internal boundary.
+
+### Overview with 1:1 details
+
+For a large screenshot, try `iris_overview({ref,focusBoxes:[{x:0,y:0,w:320,h:180}]})`. Supply 1–8 boxes in original, unrotated pixels with `layout:"auto"` or `"single"` (CLI: repeat `--focus-box x,y,w,h`). Use `"single"` to prevent automatic folding. Each box must intersect the image.
+
+- **`composite:"overview-focus"`:** Read `outputPath`. Match each numbered detail to `focusRegions[].readId` in request order. Use `dst` to find it on the canvas and `region` for notes. Only checked 1:1 details qualify for `verified-1:1`, never the scaled overview. In a connected conversation, confirmed MCP delivery counts the whole image and each distinct delivered region separately for the queue and Sent.
+- **`focusFallback:true`:** A direct original, native overview, automatic fold or insufficient space leaves **all** boxes unpacked. Only the whole image counts as read. For a separate crop on a supported image, pass `unpackedFocusBoxes.map(b => b.region)` as `boxes` to `iris_crop`.
 
 ### Comparing images
 
@@ -264,7 +277,7 @@ Batch inspection omits scope for verified items. Check just the relevant SHA wit
 
 Scope measures the note’s claims, **not** pixel delivery. Even `full` can coexist with `cropEvidence: "unverified"`.
 
-For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, pixel-exact page cores or exact packed images for that area in the same session and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
+For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, `focusRegions`, pixel-exact page cores or exact packed images for that area in the same session and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
 
 ## Local architecture & build
 
@@ -307,7 +320,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.4`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.5`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

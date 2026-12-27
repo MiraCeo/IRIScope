@@ -12,7 +12,7 @@ import { beginUpload, commitUpload, writeChunk } from "../src/app-upload.mjs";
 import { resolveConfig } from "../src/config.mjs";
 import { consumption } from "../src/consumption.mjs";
 import { MAX_DECODE_FILE_BYTES, pixelOpsReason } from "../src/headers.mjs";
-import { encodePng, generateCrops, generateOverview, prepareCropRef, validCache } from "../src/imaging.mjs";
+import { encodePng, generateCrops, generateOverview, prepareCropRef, prepareOverviewRef, validCache } from "../src/imaging.mjs";
 import { readOperations, recordOperation } from "../src/operation-log.mjs";
 import { PrewarmSession, joinPrewarm, joinSheetPrewarm, resetPrewarmDiagnostics, revokePrewarm } from "../src/prewarm.mjs";
 import { generateSheet, prepareSheet } from "../src/sheet.mjs";
@@ -184,6 +184,51 @@ for (const format of ["png", "jpeg"]) {
     }
   });
 }
+
+test("overview-focus joins one ordered artifact at the configured maxSide, even for a verified direct-size image", async t => {
+  const { vault, config, wait, ingest, jobs } = fixture(t);
+  // At 512 this is a scaled overview. Using the default 2000 instead would
+  // skip the verified full selection and warm a separate crop pack.
+  const item = ingest(image(960, 600));
+  vault.appendNote(item.sha256, { level: "verified-1:1", full: true, content: "checked" });
+  assert.equal(vault.loadIndexRaw().items[item.sha256].noteStatus, "verified-1:1");
+  const focusBoxes = [{ x: 300, y: 90, w: 100, h: 45 }, { x: 10, y: 20, w: 80, h: 32 }];
+  const [a, b] = focusBoxes.map(box => selection(item, box));
+  const items = [a, selection(item), b, a];
+  const watermark = consumption.query(vault.physicalKey, "A", items);
+  const pending = wait(...items);
+  await new Promise(setImmediate);
+  const plan = prepareOverviewRef(vault, item.sha256, { focusBoxes });
+  assert.equal(plan.artifacts[0].plan.composite, "overview-focus");
+  const reversed = prepareOverviewRef(vault, item.sha256, { focusBoxes: [b.region, a.region] });
+  assert.equal(joinPrewarm(vault, config, reversed.item, reversed.artifacts), undefined);
+  const joined = joinPrewarm(vault, config, plan.item, plan.artifacts);
+  assert.ok(joined instanceof Promise);
+  const decode = t.mock.method(PNG.sync, "read");
+  await joined;
+  const result = plan.render();
+  assert.deepEqual((await pending).states, Array(4).fill("ready"));
+  assert.equal(result.cached, true);
+  assert.equal(decode.mock.callCount(), 0);
+  assert.deepEqual(result.focusRegions.map(p => p.region), focusBoxes);
+  assert.deepEqual(jobs.map(j => j.names), [[path.basename(result.outputPath)]]);
+  assert.deepEqual(consumption.query(vault.physicalKey, "A", items), watermark);
+  fs.unlinkSync(result.outputPath + ".sha256");
+  assert.deepEqual((await wait(...items)).states, Array(4).fill("cold"));
+  assert.deepEqual(flush(vault).map(e => [e.event, e.strategy, e.cached]), [["overview", "single", false]]);
+});
+
+test("overview-focus never reports an ordinary fallback as ready if the maxSide changes before dispatch", async t => {
+  const { vault, wait, ingest, jobs } = fixture(t);
+  const item = ingest(image(960, 600));
+  const items = [selection(item), selection(item, pixel)];
+  const pending = wait(...items);
+  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "2000"; // native overview, no focus band
+  assert.deepEqual((await pending).states, ["cold", "cold"]);
+  assert.deepEqual(jobs, []);
+  assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
+  assert.deepEqual(flush(vault), []);
+});
 
 test("crop-pack: same-image ROIs join the exact foreground pack, deduplicating boxes before assigning read IDs", async t => {
   const { vault, config, wait, ingest, jobs } = fixture(t);

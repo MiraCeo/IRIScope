@@ -103,7 +103,7 @@ export function makePill(item, region = null, number = 1) {
 // so every member still names its own source and, for crops, its own box.
 export function formatModelContext(items) {
   const { groups, byIndex } = planQueuePacking(items);
-  const counts = { sheet: 0, crop: 0 };
+  const counts = { sheet: 0, crop: 0, "overview-focus": 0 };
   const numbers = groups.map(({ kind }) => ++counts[kind]);
   return items.map((item, i) => {
     let text = item.text;
@@ -112,17 +112,20 @@ export function formatModelContext(items) {
       const { kind, group, groupIndex, memberIndex, groupSize: k } = part;
       const { width, height, sha256, region } = item;
       const name = `${kind} group ${numbers[groupIndex]}`;
-      const crop = kind === "crop";
-      const source = crop ? "0-based unrotated pixels" : `image ${width}×${height}`;
+      const focus = kind === "overview-focus", sheet = kind === "sheet";
+      const source = region !== null ? "0-based unrotated pixels" : `image ${width}×${height}`;
       const detail = memberIndex ? `part of ${name} above if still attached`
-        : crop ? `${k} regions on same image` : `${k} images, 1:1 on <=2000×2000`;
+        : focus ? `overview + ${group.roiIndices.length} 1:1 regions on <=2000×2000`
+        : sheet ? `${k} images, 1:1 on <=2000×2000` : `${k} regions on same image`;
       text = `[agy-iris] Original ${source}. Packed ${name} (${memberIndex + 1}/${k}, ${detail}).\nref=${sha256}`;
-      if (crop) text += "\nbox=" + JSON.stringify(region);
+      if (region !== null) text += "\nbox=" + JSON.stringify(region);
       if (!memberIndex) {
-        const batch = JSON.stringify(group.indices.map(j => crop ? items[j].region : items[j].sha256));
-        text += crop
-          ? `\nRecommended single call (omit any removed boxes): iris_crop ref=${sha256} boxes=${batch}`
-          : `\nRecommended single call (omit any removed items): iris_sheet refs=${batch} grid="pack"`;
+        const indices = focus ? group.roiIndices : group.indices;
+        const batch = JSON.stringify(indices.map(j => sheet ? items[j].sha256 : items[j].region));
+        text += "\nRecommended single call (omit any removed ";
+        text += focus ? `boxes; if full image is removed, use iris_crop instead): iris_overview ref=${sha256} focusBoxes=${batch}`
+          : sheet ? `items): iris_sheet refs=${batch} grid="pack"`
+          : `boxes): iris_crop ref=${sha256} boxes=${batch}`;
       }
     }
     return { type: "text", text, _meta: { "com.google.antigravity/ui": { label: formatPillLabel(item) } } };

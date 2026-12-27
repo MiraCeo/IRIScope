@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PACK_GUTTER, PACK_HEADER_HEIGHT, PACK_MAX_SIDE, PACK_SPACING_TIERS, PACK_VERSION,
-  computeHeaderPlan, packRects2D, renderPackedCanvas,
+  computeHeaderPlan, packRects2D, packSinglePageOrdered, paintPackedPlacements, renderPackedCanvas,
 } from "../src/canvas-pack.mjs";
 import { drawText5x7, fillRect } from "../src/imaging.mjs";
 
@@ -90,6 +90,45 @@ test("one-page packing chooses the widest feasible tier at each width boundary",
     const [page] = verifyPacking(rects([[w, 1200], [w, 1200]]));
     assert.deepEqual([page.width, page.height], [2000, 1220 + 2 * margin]);
     assert.deepEqual(page.placements.map(p => p.dst.x), [margin, margin + w + gap]);
+  }
+});
+
+test("focus bands frame even one item, charge every header and never force a second page", () => {
+  const options = { maxWidth: 100, maxHeight: 70 };
+  const single = packSinglePageOrdered([{ w: 100, h: 50 }], options);
+  assert.deepEqual([single.width, single.height, single.tier], [100, 70, "tight"]);
+  const [p] = single.placements;
+  assert.deepEqual([p.slot, p.readId, p.slotY, p.dst], ["#1", "#1", 0, { x: 0, y: 20, w: 100, h: 50 }]);
+  for (const items of [[], Array(1), Array(9).fill({ w: 1, h: 1 }), [{ w: 0, h: 1 }], [{ w: 1.5, h: 5 }],
+    [{ w: 101, h: 1 }], [{ w: 1, h: 51 }], rects([[100, 15], [100, 12]])]) {
+    assert.equal(packSinglePageOrdered(items, options), null);
+  }
+  const pair = rects([[100, 15], [100, 11]]);
+  assert.equal(packSinglePageOrdered(pair, options).height, 70);
+  assert.equal(packSinglePageOrdered(pair, { ...options, gutter: 5 }), null);
+  assert.equal(packSinglePageOrdered(pair, { ...options, gutter: 6, headerHeight: 19 }).height, 70);
+});
+
+test("focus bands pick the widest feasible tier and preserve request order, not source indices", () => {
+  for (const [i, w] of [972, 980, 992, 998].entries()) {
+    const tier = PACK_SPACING_TIERS[i];
+    const items = rects([[w, 100], [w, 90]]).reverse();
+    const page = packSinglePageOrdered(items, { maxWidth: 2000, maxHeight: 160 });
+    assert.deepEqual([page.tier, page.width, page.height], [tier.name, 2000, 120 + 2 * tier.m]);
+    assert.deepEqual(page.placements.map(({ slotY, dst }) => [dst.x, slotY, dst.h]),
+      [[tier.m, tier.m, 90], [tier.m + w + tier.gx, tier.m, 100]]);
+  }
+  const duplicate = Object.freeze({ w: 60, h: 20 });
+  for (let n = 1; n <= 8; n++) {
+    const page = packSinglePageOrdered(Array(n).fill(duplicate), { maxWidth: 124, maxHeight: 172 });
+    assert.equal(page.placements.length, n);
+    for (const [i, p] of page.placements.entries()) {
+      assert.deepEqual([p.slot, p.readId, p.dst.y - p.slotY], ["#" + (i + 1), "#" + (i + 1), 20]);
+      assert.ok(p.dst.x + p.dst.w <= page.width && p.dst.y + p.dst.h <= page.height);
+      for (const q of page.placements.slice(0, i)) {
+        assert.ok(q.dst.y + q.dst.h + 4 <= p.slotY || (p.slotY === q.slotY && q.dst.x + q.dst.w + 4 <= p.dst.x));
+      }
+    }
   }
 });
 
@@ -357,6 +396,23 @@ test("custom short headers clip ink before the separator, even before the copy r
   const pixels = new DataView(data.buffer);
   for (let i = 9 * dst.w; i < 18 * dst.w; i++) {
     assert.equal(pixels.getUint32(i * 4), i < 10 * dst.w ? 0x6b7280ff : 0xd1d5dbff);
+  }
+});
+
+test("painting into a composite writes only header and content, never the surrounding canvas", () => {
+  const width = 160, height = 40, data = new Uint8Array(width * height * 4).fill(17);
+  const region = { x: 21, y: 12, w: 120, h: 5 };
+  const p = { readId: "#1", region, slotY: 7, dst: { ...region, x: 12, y: 27 } };
+  const copy = ({ dst }, buf, stride, x, y) => fillRect(buf, stride, height, x, y, dst.w, dst.h, 7, 8, 9, 0);
+  const opts = { fillRect, drawText: drawText5x7 };
+  paintPackedPlacements(data, width, height, [p], copy, opts);
+  const plain = renderPackedCanvas(width, height, [p], copy, opts);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      const inside = x >= 12 && x < 132 && y >= 7 && y < 32;
+      for (let i = offset; i < offset + 4; i++) assert.equal(data[i], inside ? plain.data[i] : 17);
+    }
   }
 });
 

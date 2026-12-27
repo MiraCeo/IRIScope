@@ -215,6 +215,11 @@ test("small BMP/GIF fit the size gate only; verified notes need explicit evidenc
       assert.equal(out.outputPath, item.blobPath);
       assert.equal(out.pixelExact, plan.pixelExact);
       assert.equal(out.maxNoteLevel, plan.maxNoteLevel);
+      const region = { x: 0, y: 0, w: 1, h: 1 };
+      const fallback = overviewRef(vault, item.sha256, { ...opts, focusBoxes: [region] });
+      assert.equal(fallback.outputPath, item.blobPath);
+      assert.equal(fallback.focusFallbackReason, "DIRECT_ORIGINAL");
+      assert.deepEqual(fallback.unpackedFocusBoxes, [{ readId: "#1", region }]);
     }
     assert.throws(() => vault.appendNote(item.sha256, { level: "verified-1:1", content: "unchecked" }), /region/);
     assert.equal(vault.readNote(item.sha256).note.observations.length, 0);

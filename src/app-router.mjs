@@ -104,6 +104,7 @@ export const APP_TOOLS = [
   }, ["sha256"])),
   tool("image", "Read a bounded image chunk.", object({
     sha256, tier: choice("thumb", "preview", "original", "region", "model"), region, offset,
+    focusBoxes: { type: "array", minItems: 1, maxItems: 8, items: selection },
     maxBytes: { ...integer(1, 524288), default: 524288 },
   }, ["sha256", "tier"])),
   tool("ingest_begin", "Reserve a lossless upload.", object({
@@ -682,6 +683,9 @@ function validateRequest(name, args) {
   if (name === "iris_app_image" && (args.tier === "region") !== !!args.region) {
     throw new InvalidParamsError("region is required only for the region tier");
   }
+  if (name === "iris_app_image" && args.focusBoxes !== undefined && (args.tier !== "model" || args.region !== undefined)) {
+    throw new InvalidParamsError("focusBoxes requires the model tier without region");
+  }
 }
 
 const fault = code => Object.assign(new Error(code), { code });
@@ -908,7 +912,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, conv
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, antigravity, version = "0.5.5", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, antigravity, version = "0.5.6", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

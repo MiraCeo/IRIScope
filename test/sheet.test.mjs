@@ -218,6 +218,40 @@ test("horizontal and vertical 1px strips fold into four ordered segments with 2p
   }
 });
 
+test("mini-fold uses the 656x470 cell axes, the inclusive 2:1 gate and the legacy 3:1 rule", t => {
+  const { image, run } = fixture(t);
+  const top = [25, 50, 75, 255], bottom = [250, 100, 20, 255];
+  const vertical = image(400, 1000, src => {
+    src.data.fill(Buffer.from(top), 0, src.data.length / 2);
+    src.data.fill(Buffer.from(bottom), src.data.length / 2);
+  });
+  const refs = [vertical, image(1000, 400), image(400, 800), image(401, 800), image(900, 300)].map(a => a.sha256);
+  const [sheet] = run("3x4", refs).sheets;
+  assert.deepEqual(sheet.slots.map(s => s.renderKind), ["fold", "fit", "fold", "fit", "fold"]);
+  // Two 320x400 strips at 4/5 scale, centered with exactly two pixels between them.
+  const canvas = decode(sheet);
+  for (const [x, color] of [[14, gray], [15, top], [334, top], [335, gray], [336, gray], [337, bottom], [656, bottom], [657, gray]]) {
+    assert.deepEqual(pixel(canvas, x, 63), color);
+  }
+  assert.deepEqual(pixel(canvas, 15, 62), gray);
+  assert.deepEqual(pixel(canvas, 15, 462), top);
+  assert.deepEqual(pixel(canvas, 15, 463), gray);
+});
+
+test("mini-fold uses the exact 23/20 gain boundary before thumbnail reuse, and rejects high single scales", t => {
+  const { image, run, vault } = fixture(t);
+  // 390x370: (184/400) / (2/5) = 23/20; adding one source row misses.
+  const edge = image(975, 400, src => src.data.fill(255));
+  makeThumb(vault, edge).publish();
+  const refs = [edge, image(975, 401), image(590, 220), image(600, 220)].map(a => a.sha256);
+  const [sheet] = run("5x5", refs).sheets;
+  assert.deepEqual(sheet.slots.map(s => s.renderKind), ["fold", "fit", "fit", "fold"]);
+  const canvas = decode(sheet);
+  for (const y of [28, 211, 214, 397]) assert.deepEqual(pixel(canvas, 150, y), [255, 255, 255, 255]);
+  for (const y of [212, 213]) assert.deepEqual(pixel(canvas, 150, y), gray);
+  assert.equal(run("5x5", refs).sheets[0].cached, true);
+});
+
 test("WebP, 16-bit and corrupt originals get labeled placeholders, not poisoned fit hits", t => {
   const { image, ingest, run } = fixture(t);
   const bad = image(), good = image();

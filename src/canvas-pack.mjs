@@ -259,9 +259,16 @@ function orderedPage(items, s, end, { tier, lines }, headerHeight) {
   return packedPage(entries, headerHeight, m);
 }
 
+function spacingTiers(gutter) {
+  return PACK_SPACING_TIERS
+    .filter(t => t.name === "tight" || (t.gx >= gutter && t.gy >= gutter))
+    .map(t => t.name === "tight" ? { ...t, gx: gutter, gy: gutter } : t);
+}
+
 function orderedPacking(items, options, deliveryLimit, strictOrder = false) {
   const { headerHeight, gutter, forced } = options;
-  const tight = planLines(items, { name: "tight", m: 0, gx: gutter, gy: gutter }, options);
+  const tiers = spacingTiers(gutter);
+  const tight = planLines(items, tiers.at(-1), options);
   const k = minimumPages(tight);
   if (k > deliveryLimit) return null;
   if (items.length === 1) return [standalone(items[0])];
@@ -273,8 +280,7 @@ function orderedPacking(items, options, deliveryLimit, strictOrder = false) {
   // Every wider tier is at least as restrictive as tight: if its minimum
   // is k, an exact k-page partition exists. Reuse these tables for upgrades.
   const plans = [];
-  for (const tier of PACK_SPACING_TIERS) {
-    if (tier.name !== "tight" && (tier.gx < gutter || tier.gy < gutter)) continue;
+  for (const tier of tiers) {
     const plan = tier.name === "tight" ? tight : planLines(items, tier, options);
     plans.push(plan);
     if (plan === tight || minimumPages(plan, packedOnly) === k) break;
@@ -287,7 +293,9 @@ function orderedPacking(items, options, deliveryLimit, strictOrder = false) {
   });
 }
 
-function assertValidPacking(items, outputs, limit, { maxWidth, maxHeight, headerHeight }) {
+function assertValidPacking(items, outputs, limit, {
+  maxWidth, maxHeight, headerHeight, minPlacements = 2, margin = 0,
+}) {
   if (outputs.length > limit) throw new Error("Packing exceeded the baseline page count");
   const unseen = new Set(items.map(item => item.index));
   function checkItem(item) {
@@ -299,13 +307,13 @@ function assertValidPacking(items, outputs, limit, { maxWidth, maxHeight, header
       continue;
     }
     const { width, height, placements } = page;
-    if (!(width >= 1 && width <= maxWidth && height >= 1 && height <= maxHeight && placements.length >= 2)) {
+    if (!(width >= 1 && width <= maxWidth && height >= 1 && height <= maxHeight && placements.length >= minPlacements)) {
       throw new Error("Invalid packed canvas");
     }
     for (const [i, { item, dst, slotY }] of placements.entries()) {
       checkItem(item);
       if (dst.w !== item.w || dst.h !== item.h || dst.y !== slotY + headerHeight ||
-          dst.x < 0 || slotY < 0 || dst.x + dst.w > width || dst.y + dst.h > height) {
+          dst.x < margin || slotY < margin || dst.x + dst.w > width - margin || dst.y + dst.h > height - margin) {
         throw new Error("Invalid packed placement");
       }
       for (let j = 0; j < i; j++) {
@@ -318,6 +326,26 @@ function assertValidPacking(items, outputs, limit, { maxWidth, maxHeight, header
     }
   }
   if (unseen.size) throw new Error("Missing packing index");
+}
+
+/** Focus bands have no standalone or second-page escape, even for a singleton. */
+export function packSinglePageOrdered(items, {
+  maxWidth, maxHeight, headerHeight = PACK_HEADER_HEIGHT, gutter = PACK_GUTTER,
+}) {
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  if (!Array.isArray(items) || items.length < 1 || items.length > 8 ||
+      ![maxWidth, maxHeight, headerHeight].every(positive) || !Number.isSafeInteger(gutter) || gutter < 0) return null;
+  const ordered = Array.from(items, (item, index) => ({ ...item, index, readId: "#" + (index + 1) }));
+  if (ordered.some(item => !positive(item.w) || !positive(item.h))) return null;
+  const options = { maxWidth, maxHeight, headerHeight, forced: new Set() };
+  for (const tier of spacingTiers(gutter)) {
+    const plan = planLines(ordered, tier, options);
+    if (!plan.lines[0][items.length]) continue;
+    const page = orderedPage(ordered, 0, items.length, plan, headerHeight);
+    assertValidPacking(ordered, [page], 1, { ...options, minPlacements: 1, margin: tier.m });
+    return { width: page.width, height: page.height, placements: page.placements, tier: tier.name };
+  }
+  return null;
 }
 
 /** Translate, never rotate or scale. Crop prefers order within B0 budgets; sheets require it. */
@@ -351,11 +379,9 @@ export function packRects2D(items, {
 }
 
 /** The injected painters and source-row copier keep packing independent of image codecs. */
-export function renderPackedCanvas(width, height, placements, copyPixels, {
+export function paintPackedPlacements(data, width, height, placements, copyPixels, {
   headerHeight = PACK_HEADER_HEIGHT, fillRect, drawText, showOrigin = true,
 } = {}) {
-  const data = new Uint8Array(width * height * 4);
-  fillRect(data, width, height, 0, 0, width, height, 209, 213, 219);
   for (const placement of placements) {
     const { slot, readId, region, dst, slotY } = placement;
     if (headerHeight > 0) {
@@ -377,5 +403,11 @@ export function renderPackedCanvas(width, height, placements, copyPixels, {
     }
     copyPixels(placement, data, width, dst.x, dst.y);
   }
+}
+
+export function renderPackedCanvas(width, height, placements, copyPixels, opts) {
+  const data = new Uint8Array(width * height * 4);
+  opts.fillRect(data, width, height, 0, 0, width, height, 209, 213, 219);
+  paintPackedPlacements(data, width, height, placements, copyPixels, opts);
   return { width, height, data };
 }

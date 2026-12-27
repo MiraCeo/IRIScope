@@ -14,8 +14,15 @@ import path from "node:path";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import {
-  PACK_HEADER_HEIGHT, PACK_VERSION, computeHeaderPlan, packRects2D, renderPackedCanvas,
+  PACK_HEADER_HEIGHT, PACK_VERSION, computeHeaderPlan, packRects2D, packSinglePageOrdered,
+  paintPackedPlacements, renderPackedCanvas,
 } from "./canvas-pack.mjs";
+import {
+  DEFAULT_STRIP_OVERLAP, FOCUS_BAND_GAP, OVERVIEW_GUTTER as GUTTER,
+  OVERVIEW_RULER_LEFT as RULER_LEFT, OVERVIEW_RULER_TOP as RULER_TOP,
+  QUEUE_PACK_MAX_SIDE as DEFAULT_OVERVIEW_MAX_SIDE, autoRatio, bestFold, focusBands,
+  planOverviewScale as overviewScale, planScaleToBounds as scaleToBounds, reduced, scaleStrategy, shouldAutoFold,
+} from "./pack-grouping.mjs";
 import { readGenerations } from "./governance.mjs";
 import {
   MAX_DECODE_FILE_BYTES, MAX_DECODE_PIXELS, parseImageHeader, pixelOpsReason, pixelOpsSupported,
@@ -30,11 +37,7 @@ export { MAX_DECODE_FILE_BYTES, MAX_DECODE_PIXELS };
 export const ALGO_VERSION = "v4";
 export const FOLD_VERSION = "f1";
 export const PAGES_VERSION = "pg1";
-export const GUTTER = 4;
-export const DEFAULT_STRIP_OVERLAP = 120;
-export const DEFAULT_OVERVIEW_MAX_SIDE = 2000;
-export const RULER_TOP = 28;
-export const RULER_LEFT = 52;
+export { GUTTER, DEFAULT_STRIP_OVERLAP, DEFAULT_OVERVIEW_MAX_SIDE, RULER_TOP, RULER_LEFT };
 export const DEFAULT_TILE_MAX_SIDE = 1800;
 export const DEFAULT_TILE_OVERLAP = 60;
 export const MAX_TILES_PER_CALL = 32;
@@ -389,56 +392,9 @@ export function clampMaxSide(maxSide = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE) {
   return Math.min(Math.max(value, 256), ANTIGRAVITY_LOSSLESS_MAX_SIDE);
 }
 
-function gcd(a, b) {
-  return b === 0 ? a : gcd(b, a % b);
-}
-
-function autoRatio(available, original) {
-  let best = null;
-  for (let q = 2; q <= 8; q++) {
-    for (let p = 1; p < q; p++) {
-      if (gcd(p, q) !== 1 || original * p > available * q) continue;
-      if (!best || p * best.q > best.p * q) best = { p, q };
-    }
-  }
-  // Compare p/q >= 0.95 * fit without rounding at an exact threshold.
-  return best && 20 * best.p * original >= 19 * available * best.q ? best : null;
-}
-
-// The ruler and gutter have already been charged. Internal bounds may be much smaller than 256.
+// Keep vault-specific defaults and error types outside the browser geometry.
 export function planScaleToBounds(w, h, availW, availH, mode = "auto") {
-  if (![w, h, availW, availH].every(n => Number.isSafeInteger(n) && n > 0)) {
-    throw new InvalidParamsError("Expected positive integer image dimensions and bounds");
-  }
-  if (w <= availW && h <= availH) {
-    return { strategy: "native-1:1", divisor: 1, ratio: { p: 1, q: 1 }, renderedWidth: w, renderedHeight: h };
-  }
-  const [available, original] = availW * h <= availH * w ? [availW, w] : [availH, h];
-  const ratio = mode === "integer"
-    ? { p: 1, q: Math.ceil(original / available) }
-    : autoRatio(available, original);
-  const scaled = n => ratio
-    ? Math.ceil(n * ratio.p / ratio.q)
-    : Math.max(1, Math.floor(n * available / original));
-  return {
-    strategy: scaleStrategy(ratio),
-    divisor: ratio ? ratio.q / ratio.p : Number((original / available).toFixed(4)),
-    ...(ratio && { ratio }),
-    renderedWidth: scaled(w),
-    renderedHeight: scaled(h),
-  };
-}
-
-function scaleStrategy(ratio) {
-  if (!ratio) return "area-fit";
-  const { p, q } = ratio;
-  if (p === q) return "native-1:1";
-  return p === 1 ? `integer-box-1/${q}` : `rational-area-${p}_${q}`;
-}
-
-function reduced(p, q) {
-  const d = gcd(p, q);
-  return { p: p / d, q: q / d };
+  return scaleToBounds(w, h, availW, availH, mode, InvalidParamsError);
 }
 
 // App previews have a single exact sampling grid, no ruler/fold/page margins.
@@ -450,15 +406,10 @@ export function planAppScale({ width, height }, maxSide) {
   return { scale, renderedSize: { width: scaled(width), height: scaled(height) } };
 }
 
-/** Keep the single planner independent of layout selection and cache limits. */
-export function planOverviewScale(origW, origH, opts = {}) {
-  const target = clampMaxSide(opts.maxSide);
-  const ruler = opts.ruler !== false;
-  const left = ruler ? RULER_LEFT : 0;
-  const top = ruler ? RULER_TOP : 0;
-  const plan = planScaleToBounds(origW, origH, target - left, target - top, opts.mode);
-  if (plan.strategy === "native-1:1") delete plan.ratio; // v3 public shape
-  return { ...plan, finalWidth: left + plan.renderedWidth, finalHeight: top + plan.renderedHeight, ruler };
+export function planOverviewScale(w, h, opts = {}) {
+  return overviewScale(w, h, {
+    maxSide: clampMaxSide(opts.maxSide), mode: opts.mode, ruler: opts.ruler !== false,
+  }, InvalidParamsError);
 }
 
 export function planIntervals(total, count, overlap = 0) {
@@ -472,12 +423,16 @@ export function planIntervals(total, count, overlap = 0) {
 }
 
 export function layoutOptions(opts) {
-  const { layout = "auto", mode = "auto", ruler = layout !== "pages", overlap = DEFAULT_STRIP_OVERLAP } = opts;
+  const { layout = "auto", mode = "auto", ruler = layout !== "pages", overlap = DEFAULT_STRIP_OVERLAP, focusBoxes } = opts;
   if (!["auto", "single", "fold", "pages"].includes(layout)) throw new InvalidParamsError("Invalid overview layout");
   if (!["auto", "integer"].includes(mode)) throw new InvalidParamsError("Invalid overview mode");
   if (typeof ruler !== "boolean") throw new InvalidParamsError("ruler must be boolean");
   if (layout === "fold" && !ruler) throw new InvalidParamsError("fold requires ruler:true");
   if (layout === "pages" && ruler) throw new InvalidParamsError("pages requires ruler:false");
+  if (focusBoxes !== undefined && (!Array.isArray(focusBoxes) || !focusBoxes.length || focusBoxes.length > 8 ||
+      (layout !== "auto" && layout !== "single"))) {
+    throw new InvalidParamsError("focusBoxes requires 1..8 boxes and layout auto or single");
+  }
   if ((layout === "auto" || layout === "single") && opts.overlap !== undefined) {
     throw new InvalidParamsError("overlap is only valid for fold or pages");
   }
@@ -488,7 +443,7 @@ export function layoutOptions(opts) {
   if (!Number.isSafeInteger(overlap) || overlap < 0 || overlap > Math.floor(maxSide / 2)) {
     throw new InvalidParamsError(`overlap must be an integer in 0..${Math.floor(maxSide / 2)}`);
   }
-  return { layout, mode, ruler, maxSide, overlap };
+  return { layout, mode, ruler, maxSide, overlap, ...(focusBoxes && { focusBoxes }) };
 }
 
 function evidence(pixelExact) {
@@ -535,25 +490,6 @@ function pageRegions(grid, short, long) {
   }));
 }
 
-function bestFold({ short, long, axis, mode, maxSide, overlap }) {
-  if (overlap >= long) return null;
-  const vertical = axis === "y";
-  const availLong = maxSide - (vertical ? RULER_TOP : RULER_LEFT);
-  let best = null;
-  for (let k = 2; k <= 4; k++) {
-    const slot = Math.floor((maxSide - (k - 1) * GUTTER) / k);
-    const availShort = slot - (vertical ? RULER_LEFT : RULER_TOP);
-    if (availShort < 1 || availLong < 1 || (!overlap && k > long)) continue;
-    const longest = Math.ceil((long - overlap) / k) + overlap;
-    const plan = planScaleToBounds(short, longest, availShort, availLong, mode);
-    const scale = plan.ratio ?? reduced(plan.renderedHeight, longest);
-    if (!best || scale.p * best.scale.q > best.scale.p * scale.q) {
-      best = { foldCount: k, strategy: plan.strategy, scale };
-    }
-  }
-  return best;
-}
-
 function foldLayout(options, best, limit) {
   const { short, long, axis, overlap } = options;
   const { foldCount, scale: { p, q } } = best;
@@ -583,12 +519,54 @@ function foldLayout(options, best, limit) {
   return plan;
 }
 
+function focusBox({ readId, label, x, y, w, h }) {
+  return { readId, ...(label && { label }), region: { x, y, w, h } };
+}
+
+function focusFallback(plan, boxes, reason) {
+  return boxes ? {
+    ...plan, focusFallback: true, focusFallbackReason: reason, unpackedFocusBoxes: boxes.map(focusBox),
+  } : plan;
+}
+
+function planFocus(single, boxes, maxSide) {
+  const { finalWidth: overviewWidth, finalHeight: overviewHeight } = single;
+  for (const [offsetX, offsetY] of focusBands(single, maxSide)) {
+    const packed = packSinglePageOrdered(boxes, { maxWidth: maxSide - offsetX, maxHeight: maxSide - offsetY });
+    if (!packed) continue;
+    const finalWidth = Math.max(overviewWidth, offsetX + packed.width);
+    const finalHeight = Math.max(overviewHeight, offsetY + packed.height);
+    const focusBand = offsetY ? "bottom" : "right";
+    const focusPlacements = packed.placements.map(({ slot, item, dst, slotY }) => ({
+      slot, ...focusBox(item), slotY: slotY + offsetY,
+      dst: { ...dst, x: dst.x + offsetX, y: dst.y + offsetY },
+    }));
+    // Translation preserves pairwise disjointness. Check the entire framed
+    // tile, not just its content, against the divider and final canvas.
+    if (finalWidth > maxSide || finalHeight > maxSide || focusPlacements.some(({ dst, slotY }) =>
+      slotY < (offsetY ? overviewHeight + FOCUS_BAND_GAP : 0) ||
+      dst.x < (offsetX ? overviewWidth + FOCUS_BAND_GAP : 0) ||
+      dst.x + dst.w > finalWidth || dst.y + dst.h > finalHeight)) {
+      throw new Error("Invalid overview focus band");
+    }
+    return {
+      ...single, composite: "overview-focus", focusBand, finalWidth, finalHeight,
+      overviewWidth, overviewHeight, focusPlacements,
+      focusRegions: focusPlacements.map(({ slotY, ...region }) => ({ ...region, mode: "1:1", pixelExact: true })),
+    };
+  }
+  return focusFallback(single, boxes, "INSUFFICIENT_SPACE");
+}
+
 function selectLayout(item, options, maxCrops) {
-  const { layout, maxSide, ruler } = options;
+  const { layout, maxSide, ruler, focusBoxes } = options;
   const { width, height } = item;
   if (![width, height].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new InvalidParamsError("Expected positive integer image dimensions");
   }
+  const focus = focusBoxes && Array.from(focusBoxes, (box, index) => ({
+    ...intersectBox(box, width, height), readId: "#" + (index + 1), index, groupId: index + 1,
+  }));
   const axis = height >= width ? "y" : "x";
   const short = Math.min(width, height);
   const long = Math.max(width, height);
@@ -618,14 +596,17 @@ function selectLayout(item, options, maxCrops) {
   if (layout === "fold" || (layout === "auto" && ruler && long > maxSide && long >= 2 * short)) {
     const fold = bestFold(bounds);
     if (!fold && layout === "fold") throw new InvalidParamsError("No feasible fold for this size and overlap");
-    const one = single.ratio ?? reduced(axis === "y" ? single.renderedHeight : single.renderedWidth, long);
-    if (fold && (layout === "fold" || 4 * fold.scale.p * one.q >= 5 * one.p * fold.scale.q)) {
-      return foldLayout(bounds, fold, limit);
+    if (layout === "fold" || shouldAutoFold(single, fold, bounds)) {
+      return focusFallback(foldLayout(bounds, fold, limit), focus, "FOLD_LAYOUT");
     }
   }
   // Size-only planning describes geometry. Real images must pass the format gate too.
   const pixelExact = directBlob && (item.format === undefined || fitsDirect(item));
-  return { ...single, layout: "single", directBlob, ...evidence(pixelExact) };
+  const plan = { ...single, layout: "single", directBlob, ...evidence(pixelExact) };
+  if (!focus) return plan;
+  if (directBlob) return focusFallback(plan, focus, "DIRECT_ORIGINAL");
+  if (single.strategy === "native-1:1") return focusFallback(plan, focus, "NATIVE_OVERVIEW");
+  return planFocus(plan, focus, maxSide);
 }
 
 export function planOverviewLayout(itemOrSize, opts = {}, maxCrops = MAX_TILES_PER_CALL) {
@@ -926,6 +907,21 @@ function renderSingle(src, plan) {
   return plan.ruler ? addOuterPixelRuler(rendered, src.width, src.height, plan.ratio) : rendered;
 }
 
+function renderOverviewFocus(src, plan) {
+  const { finalWidth: width, finalHeight: height, overviewWidth: w, overviewHeight: h } = plan;
+  const data = new Uint8Array(width * height * 4);
+  fillRect(data, width, height, 0, 0, width, height, 209, 213, 219);
+  const overview = renderSingle(src, plan);
+  copyRgbaRows(overview, { x: 0, y: 0, w, h }, data, width, 0, 0);
+  const inset = FOCUS_BAND_GAP / 2 - 1;
+  const divider = plan.focusBand === "bottom" ? [0, h + inset, width, 2] : [w + inset, 0, 2, height];
+  fillRect(data, width, height, ...divider, 75, 85, 99);
+  paintPackedPlacements(data, width, height, plan.focusPlacements,
+    ({ region }, dst, stride, x, y) => copyRgbaRows(src, region, dst, stride, x, y),
+    { fillRect, drawText: drawText5x7 });
+  return { width, height, data };
+}
+
 function renderPages(vault, item, plan, filePrefix, protectedPaths, pin) {
   const entries = plan.pages.map(page => ({
     path: path.join(vault.cropsDir, filePrefix + page.suffix),
@@ -942,6 +938,20 @@ function renderPages(vault, item, plan, filePrefix, protectedPaths, pin) {
   return { ...plan, pages, cropsDir: vault.cropsDir, filePrefix, ...status };
 }
 
+function focusCacheKey(plan, { maxSide, mode }) {
+  const { ratio, renderedWidth, renderedHeight, ruler } = plan;
+  const hash16 = createHash("sha256").update(JSON.stringify({
+    v: "of1",
+    ov: [plan.strategy, ratio ? [ratio.p, ratio.q] : null, renderedWidth, renderedHeight, ruler ? 1 : 0, maxSide, mode],
+    band: plan.focusBand, w: plan.finalWidth, h: plan.finalHeight, gap: FOCUS_BAND_GAP, hh: PACK_HEADER_HEIGHT,
+    p: plan.focusPlacements.map(({ readId, region, dst, slotY }) => [
+      readId, computeHeaderPlan(readId, region, dst.w, PACK_HEADER_HEIGHT).mode,
+      region.x, region.y, region.w, region.h, dst.x, dst.y, dst.w, dst.h, slotY,
+    ]),
+  })).digest("hex").slice(0, 16);
+  return "of1_" + hash16;
+}
+
 // Transferable plans contain only source geometry and canonical basenames.
 // Direct reads and pages have no single PNG to share with pre-warm.
 function overviewArtifact(item, options, maxCrops) {
@@ -952,7 +962,8 @@ function overviewArtifact(item, options, maxCrops) {
   if (plan.layout === "pages") {
     return { kind: "overview", plan, name: null, filePrefix: `${prefix}${PAGES_VERSION}_${tag}_` };
   }
-  const key = plan.layout === "fold" ? `${FOLD_VERSION}_${tag}_k${plan.foldCount}`
+  const key = plan.composite === "overview-focus" ? focusCacheKey(plan, options)
+    : plan.layout === "fold" ? `${FOLD_VERSION}_${tag}_k${plan.foldCount}`
     : `${plan.strategy.replace(/[^a-z0-9]/gi, "_")}_m${maxSide}_r${plan.ruler ? 1 : 0}`;
   return {
     kind: "overview", plan, name: plan.directBlob ? null : prefix + key + ".png",
@@ -966,6 +977,7 @@ export function planOverviewArtifact(item, opts = {}, maxCrops = MAX_TILES_PER_C
 
 export function renderOverviewPixels(src, { plan }) {
   if (plan.directBlob || plan.layout === "pages") throw new InvalidParamsError("Expected a single or folded PNG");
+  if (plan.composite === "overview-focus") return renderOverviewFocus(src, plan);
   return plan.layout === "fold" ? renderFold(src, plan) : renderSingle(src, plan);
 }
 
@@ -973,6 +985,11 @@ function renderOverview(vault, item, artifact, protectedPaths, pin) {
   const { plan } = artifact;
   const { sha256, width, height, exifOrientation = 1 } = item;
   const identity = { sha256, shortId: sha256.slice(0, 12), exifOrientation };
+  if (plan.focusFallback) {
+    identity.focusFallback = true;
+    identity.focusFallbackReason = plan.focusFallbackReason;
+    identity.unpackedFocusBoxes = plan.unpackedFocusBoxes;
+  }
   if (exifOrientation !== 1) {
     identity.orientationNote = `JPEG has EXIF Orientation=${exifOrientation}; coordinates refer to raw decoded pixel matrix.`;
   }
@@ -1014,6 +1031,12 @@ function renderOverview(vault, item, artifact, protectedPaths, pin) {
     ...result, renderedImageSize: `${plan.renderedWidth}x${plan.renderedHeight}`,
     divisor: plan.divisor, ...(plan.ratio && { ratio: plan.ratio }),
     rulerNote: plan.ruler ? "Ticks are original 0-based pixels. Crop only for illegible text or details." : null,
+    ...(plan.composite === "overview-focus" && {
+      composite: plan.composite, focusBand: plan.focusBand, idMode: "request-v1",
+      overviewRegion: { mode: "overview", dst: { x: 0, y: 0, w: plan.overviewWidth, h: plan.overviewHeight } },
+      focusRegions: plan.focusRegions,
+      rulerNote: "The scaled overview is never verified-1:1. Only focusRegions contain unscaled 1:1 pixels; use their original region coordinates for region-scoped verified-1:1 notes.",
+    }),
   };
 }
 

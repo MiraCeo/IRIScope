@@ -132,6 +132,26 @@ test("overview CLI: explicit layouts, overlap units, precision and structured pa
   assert.ok(rows.every(row => row.ref === pages.sha256.slice(0, 8)));
 });
 
+test("overview CLI: repeatable --focus-box preserves order and validates layout, count and scope", async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-cli-focus-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ref = path.join(tmp, "focus.png");
+  fs.writeFileSync(ref, PNG.sync.write(new PNG({ width: 2300, height: 160 })));
+  const box = "--focus-box=1,2,3,4";
+  assert.equal(parseArgs(["overview", ref, ...Array(8).fill(box)]).flags.focusBoxes.length, 8);
+  for (const flags of [["--focus-box", "1,2,0,4"], Array(9).fill(box), [box, "--layout", "fold"], [box, "--layout", "pages"]]) {
+    assert.throws(() => parseArgs(["overview", ref, ...flags]));
+  }
+  assert.throws(() => parseArgs(["crop", ref, box]), /only applies to overview/);
+  const out = JSON.parse(await runNode(tmp, [CLI_PATH, "overview", ref, "--vault", path.join(tmp, "vault"),
+    "--layout", "single", "--max-side", "512", "--focus-box", "-2,0,10,8", box]));
+  assert.equal(out.composite, "overview-focus");
+  assert.deepEqual(out.focusRegions.map(r => [r.readId, r.region]), [
+    ["#1", { x: 0, y: 0, w: 8, h: 8 }], ["#2", { x: 1, y: 2, w: 3, h: 4 }],
+  ]);
+  assert.ok(fs.existsSync(out.outputPath));
+});
+
 test("CLI end-to-end: inspect, overview, crop, note (--user-title & --project meta), index, verify, rebuild-index", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-iris-cli-"));
   const runCli = async args => JSON.parse(await runNode(tmp, [CLI_PATH, ...args]));

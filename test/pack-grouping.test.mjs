@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PACK_GUTTER, PACK_HEADER_HEIGHT, PACK_MAX_SIDE, PACK_SPACING_TIERS } from "../src/canvas-pack.mjs";
-import { DEFAULT_TILE_MAX_SIDE, DEFAULT_TILE_OVERLAP, MAX_TILES_PER_CALL, subdivideBox } from "../src/imaging.mjs";
+import {
+  DEFAULT_TILE_MAX_SIDE, DEFAULT_TILE_OVERLAP, MAX_TILES_PER_CALL, planOverviewArtifact, subdivideBox,
+} from "../src/imaging.mjs";
 import {
   QUEUE_CROP_MAX_TILE, QUEUE_CROP_MAX_TILES, QUEUE_CROP_OVERLAP,
   QUEUE_PACK_GUTTER, QUEUE_PACK_HEADER_HEIGHT, QUEUE_PACK_MAX_SIDE,
-  canFitSinglePack, estimateCropTiles, packSignature, planQueuePacking, tightMultiPageCount, tightPageFits,
+  canFitSinglePack, canPlanOverviewFocus, clipBox, estimateCropTiles, packSignature, planQueuePacking,
+  tightMultiPageCount, tightPageFits,
 } from "../src/pack-grouping.mjs";
 import { SHEET_HEADER_HEIGHT, SHEET_MAX_SIDE, planSheetPack } from "../src/sheet.mjs";
 
@@ -128,4 +131,75 @@ test("tile estimates match autoTile and the 32-tile cap applies atomically after
   const large = { ...image, region: box(54000) }; // 31 tiles
   assert.deepEqual(check([large, large, { ...image, region: box(1800) }]), [[0, 2]]);
   assert.deepEqual(check([large, { ...image, region: box(1801) }]), []);
+});
+
+test("only a queued large full image promotes its ordered, unique ROIs; other groups stay independent", () => {
+  const [full, b, c] = images([[3840, 2160], [300, 200], [400, 500]]);
+  const a = { ...full, region: { x: 1, y: 2, w: 100, h: 50 } };
+  const d = { ...a, sha256: full.sha256.toUpperCase(), region: { ...a.region, x: 123 } };
+  const queue = [d, b, full, a, c, full, d];
+  const [focus, sheet] = planQueuePacking(queue).groups;
+  assert.deepEqual(focus, {
+    kind: "overview-focus", sha256: full.sha256, fullIndex: 2, roiIndices: [0, 3], indices: [0, 2, 3],
+    key: JSON.stringify(["overview-focus", full.sha256, [[123, 2, 100, 50], [1, 2, 100, 50]]]),
+  });
+  assert.equal(sheet.kind, "sheet");
+  assert.deepEqual(check(queue), [[0, 2, 3], [1, 4]]);
+  assert.deepEqual(check([full, a]), [[0, 1]]);
+  assert.deepEqual(check([a]), []);
+  assert.equal(planQueuePacking([a, d]).groups[0].kind, "crop");
+  for (const overrides of [{ pixelOpsSupported: false }, { width: 3440, height: 1440 }, { width: 1600, height: 900 }]) {
+    const { groups, byIndex } = planQueuePacking([a, { ...full, ...overrides }, d]);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].kind, "crop");
+    assert.equal(byIndex[1], null);
+  }
+  const large = { ...a, region: { x: 0, y: 0, w: 2100, h: 1500 } };
+  assert.deepEqual(check([full, large, d]), [[1, 2]]);
+  const [small] = images([[980, 670]]);
+  const reduced = [small, { ...small, region: a.region }, b, c];
+  assert.equal(planQueuePacking(reduced).byIndex[0].kind, "sheet");
+  const plan = planQueuePacking(reduced, { maxSide: 512 });
+  assert.deepEqual(plan.groups.map(g => [g.kind, g.indices]), [["overview-focus", [0, 1]], ["sheet", [2, 3]]]);
+});
+
+test("focus feasibility clips half-open boxes and counts the last header pixel", () => {
+  const fits = boxes => canPlanOverviewFocus(3840, 2160, boxes);
+  // Single 1972×1108 leaves 880px below the gap, or just 16px at right.
+  const box = { x: 0, y: 1300, w: 2000, h: 861 };
+  assert.deepEqual(clipBox(box, 3840, 2160), { ...box, h: 860 });
+  assert.equal(fits([box]), true);
+  assert.equal(fits([{ ...box, y: 1299 }]), false);
+  assert.deepEqual(clipBox({ x: -1, y: -3, w: 3, h: 4 }, 8, 8), { x: 0, y: 0, w: 2, h: 1 });
+  for (const invalid of [null, [], Array(9).fill(box), [{ ...box, x: 3840 }], [box, { ...box, w: 0 }],
+    [undefined], [{ ...box, y: NaN }], [{ ...box, h: Infinity }], [{ ...box, label: 7 }]]) {
+    assert.equal(fits(invalid), false);
+  }
+  assert.equal(canPlanOverviewFocus(2000, 1600, [box]), false);
+});
+
+test("10,000 seeded large-image queues agree with backend auto composite feasibility", () => {
+  let seed = 0x1f056;
+  const rand = n => Math.floor(n * ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32));
+  const outcomes = new Set();
+  let mismatches = 0, first;
+  for (let i = 0; i < 10_000; i++) {
+    const maxSide = [256, 512, 1024, 2000, 256 + rand(1745)][i % 5];
+    const long = maxSide + 1 + rand(6000), short = 1 + rand(long);
+    const [width, height] = rand(2) ? [long, short] : [short, long];
+    const focusBoxes = Array.from({ length: 1 + rand(8) }, () => {
+      const span = i % 3 === 0 ? maxSide : Math.ceil(maxSide / 8);
+      const w = 1 + rand(span), h = 1 + rand(span);
+      return { x: rand(width + w - 1) - w + 1, y: rand(height + h - 1) - h + 1, w, h };
+    });
+    const predicted = canPlanOverviewFocus(width, height, focusBoxes, { maxSide });
+    const { plan } = planOverviewArtifact({ width, height }, { maxSide, focusBoxes });
+    outcomes.add(plan.focusBand ?? plan.focusFallbackReason);
+    if (predicted !== (plan.composite === "overview-focus")) {
+      first ??= { i, width, height, maxSide, focusBoxes, predicted, plan };
+      mismatches++;
+    }
+  }
+  assert.equal(mismatches, 0, JSON.stringify(first));
+  assert.deepEqual(outcomes, new Set(["bottom", "right", "INSUFFICIENT_SPACE", "FOLD_LAYOUT"]));
 });

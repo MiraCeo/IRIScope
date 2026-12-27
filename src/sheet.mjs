@@ -308,8 +308,7 @@ function gridKind(vault, item, dst, reuseThumbs, thumbGen) {
   if (item.reason || !pixelOpsSupported(item)) {
     return { renderKind: "placeholder", reason: item.reason ?? unsupportedReason(item) };
   }
-  const long = Math.max(item.width, item.height);
-  if (long >= 3 * Math.min(item.width, item.height) && long > Math.max(dst.w, dst.h)) return { renderKind: "fold" };
+  if (bestMiniFold(item.width, item.height, dst)) return { renderKind: "fold" };
   if (reuseThumbs && readThumb(vault, item, thumbGen)) return { renderKind: "thumb320" };
   return { renderKind: "fit" };
 }
@@ -421,21 +420,36 @@ function center(src, dst, data, width) {
   copyRgbaRows(src, regionOf(src), data, width, x, y);
 }
 
-// Split the long axis without overlap. Maximize the worst strip scale, using
-// fewer cuts on ties. Only the current strided view needs resampling.
-function miniFold(src, dst, data, width) {
-  const vertical = src.height > src.width, gap = 2;
-  const long = Math.max(src.width, src.height), short = Math.min(src.width, src.height);
+// Match fit()'s snapped ratios. For area-fit use the limiting axis before
+// rounding the other dimension down to an integer number of pixels.
+function fitScale(w, h, availW, availH) {
+  const { ratio } = planScaleToBounds(w, h, availW, availH);
+  if (ratio) return { p: BigInt(ratio.p), q: BigInt(ratio.q) };
+  return BigInt(availW) * BigInt(h) <= BigInt(availH) * BigInt(w)
+    ? { p: BigInt(availW), q: BigInt(w) } : { p: BigInt(availH), q: BigInt(h) };
+}
+
+// Use the actual header-free cell on both axes, including non-square grids.
+// Maximize the worst strip scale, retaining fewer cuts on ties.
+function bestMiniFold(w, h, dst) {
+  const long = Math.max(w, h), short = Math.min(w, h);
+  if (long < 2 * short) return null;
+  const vertical = h > w, gap = 2;
+  const cross = vertical ? dst.w : dst.h, along = vertical ? dst.h : dst.w;
   let best;
-  for (let k = 2; k <= 4; k++) {
-    const across = Math.floor(((vertical ? dst.w : dst.h) - (k - 1) * gap) / k);
-    const along = vertical ? dst.h : dst.w;
-    const span = Math.ceil(long / k);
-    const { ratio } = planScaleToBounds(short, span, across, along, "auto");
-    const scale = ratio ? ratio.p / ratio.q : Math.min(across / short, along / span);
-    if (!best || scale > best.scale) best = { k, across, along, scale };
+  for (let k = 2; k <= 4 && k <= long; k++) {
+    const across = Math.floor((cross - (k - 1) * gap) / k);
+    if (across < 1) break;
+    const { p, q } = fitScale(short, Math.ceil(long / k), across, along);
+    if (!best || p * best.q > best.p * q) best = { k, across, along, vertical, short, long, gap, p, q };
   }
-  const { k, across, along } = best;
+  if (!best || (long >= 3 * short && long > Math.max(dst.w, dst.h))) return best;
+  const one = fitScale(w, h, dst.w, dst.h);
+  return 20n * one.p < 13n * one.q && 20n * best.p * one.q >= 23n * one.p * best.q ? best : null;
+}
+
+function miniFold(src, dst, data, width) {
+  const { k, across, along, vertical, short, long, gap } = bestMiniFold(src.width, src.height, dst);
   const strips = planIntervals(long, k).map(([start, end]) => {
     const offset = vertical ? start * src.width : start;
     const view = {

@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# agy-iris v0.5.5
+# agy-iris v0.5.6
 
 Keep original images on disk and send Antigravity a reference to the exact image or region you want it to read. **IRIS** (Immutable Raw Image Store) deduplicates originals by SHA-256, builds overviews and multi-column fold canvases for navigation, and stores pixel-coordinated observations so you can reuse verified facts across conversations.
 
@@ -52,12 +52,13 @@ Restart Antigravity Desktop, enable **agy-iris**, and open **IRIS Vault** from t
 
 ## Highlights
 
-- **Queue several images or regions.** The side pane suggests one `iris_sheet` call for whole images that fit together at 1:1, or one `iris_crop` call for regions of the same image (up to 32 tiles). Each attachment keeps its own label and reference.
+- **[Read context and detail together](docs/guide.md#overview-with-11-details).** Queue a large image and its regions. If they fit, the side pane suggests one `iris_overview({ref,focusBoxes})` call. The `overview-focus` canvas shows the whole image at reduced scale and the selected details at 1:1. Only the details qualify for pixel verification.
+- **Queue several images or regions.** Whole images that fit together at 1:1 use `iris_sheet`. Regions alone use `iris_crop` (up to 32 tiles per call). Each attachment keeps its own label and reference.
 - **[Browse by sight](docs/guide.md#comparing-images).** Use `iris_sheet({project:"report"})` or `node src/cli.mjs sheet --project report` to preview up to 12 images by default. Browsing and equal-cell previews never clear queued items or add to Sent.
 - **Compare whole images at 1:1.** Pass existing `refs` with `grid:"pack"` to preserve order and scale. In a connected chat, confirmed lossless MCP deliveries count toward Sent and clear matching queue entries, even for originals returned separately.
 - **Follow a crop across sheets.** `iris_crop` keeps tiles in reading order when doing so needs no more outputs or distinct files than compact packing. Match the printed ID to `readId` in the [crop receipt](docs/guide.md#reading-a-crop-receipt), not the sheet-local `slot`. If box 2 splits into `#2.1` and `#2.2`, box 3 stays `#3` even when compact packing rearranges the tiles.
 - **Check a note before reusing it.** Single-image `iris_inspect` and `iris_note` report [`verifiedScope`](docs/guide.md#checking-note-coverage) for `verified-1:1` observations. Coverage describes what the note claims, not whether the model received those pixels. Request an overview or a 1:1 crop for gaps.
-- **Preview what the model can read.** [Model view in Details](docs/guide.md#model-view-in-details) shows the original (`direct`), an overview (`single` / `fold`), or path and metadata only (`unsupported`). The prompt follows your selection. **Copy text** copies it without queuing the image.
+- **Preview what the model can read.** Draw a selection before opening [Model view in Details](docs/guide.md#model-view-in-details) to check whether it fits alongside the overview. Wide images and long strips can fold into 2–6 rows or columns for navigation. **Copy text** copies the prompt without queuing the image.
 - **Reuse images after a restart.** [Sent](docs/guide.md#reuse-sent-items) groups up to 64 recent reads by image in the same vault and conversation. IRIS saves references in `conversation-history.json`, not images or chat messages. **↺ Queue again** adds the whole image, even if the model read only one region.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
@@ -100,7 +101,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 - **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Log → Clear all sent history** for the whole vault. Neither affects the queue, originals or notes.
 - **[Deletion](docs/guide.md#vault-controls-and-deletion):** **Quick delete** and **Delete record** open the same preview. Observations, a review level, a custom title or multiple conversations or projects require a second confirmation. Batch deletion skips replaced records and stops if the deletion count changes unexpectedly. Deletion affects **every conversation in this vault**, not the external source file.
 - **[Offline recovery](docs/guide.md#recovery-and-troubleshooting):** `node src/cli.mjs verify` checks the vault without writing and returns a JSON report. On `lockReleased:false`, keep the receipt and recover the lock offline. On `HARDLINK_REPAIR_REQUIRED`, stop all access, back up and inspect the vault before running `rebuild-index --repair-links`, then verify again.
-- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.5.4 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
+- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.5.5 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
 
 ## Platform Support
 
@@ -123,7 +124,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 ## Roadmap
 
-- **Planned image tools:** Fill-ratio–based chunking for wide images and `iris_diff` for image comparisons.
+- **Planned image tools:** `iris_diff` for image comparisons.
 - **Future workflows:** A daemon-free `agy-iris clip` CLI, cross-client reuse, inline verification cards and SEP-1865 `image` blocks when the host supports them.
 
 ## Documentation

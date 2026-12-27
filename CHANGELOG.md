@@ -2,6 +2,19 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.6] - 2026-12-27
+
+### Added
+
+- **Overview with 1:1 details:** `iris_overview` accepts 1–8 `focusBoxes` (CLI: repeat `--focus-box x,y,w,h`). When all fit, one PNG pairs the overview with numbered regions. Only the returned `focusRegions` count as 1:1 evidence. On fallback, use `iris_crop` for `unpackedFocusBoxes`.
+- **Side pane and Model view:** Queuing a large image with its regions can now suggest and pre-warm one `overview-focus` canvas. Regions alone still use crops. Open Model view with a selection to preview the result without queuing it.
+
+### Changed
+
+- **Wide images and long strips:** Automatic folding now considers canvas fill and scale gain, with up to six strips. Equal-cell sheets can also fold wide previews. Folds remain navigation only.
+- **Compatibility:** Upgrades from v0.5.5 (`5815971`) keep Vault v1, settings, dependencies and all 6 model and 15 App tools. Only `iris_overview` and `iris_app_image` gain an optional `focusBoxes` field.
+- **App bundle:** `assets/app.html` is **445,495 B (435.05 KiB)** with `Other vendor: 0 B`.
+
 ## [0.5.5] - 2026-12-27
 
 ### Added
@@ -359,6 +372,8 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.5.6]: https://github.com/MiraCeo/agy-iris/compare/v0.5.5...v0.5.6
+[0.5.5]: https://github.com/MiraCeo/agy-iris/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/MiraCeo/agy-iris/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/MiraCeo/agy-iris/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/MiraCeo/agy-iris/compare/v0.5.1...v0.5.2

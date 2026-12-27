@@ -456,6 +456,40 @@ test("formatModelContext: interleaved sheets, oversize originals and crops keep 
   assert.deepEqual(content.map(hostLabel), items.map(item => formatPillLabel(item)));
 });
 
+test("formatModelContext: overview-focus keeps full and ROI members self-contained in either order", () => {
+  const image = smallImage("a", 3000, 2000), full = makePill(image);
+  const roi1 = makePill(image, pixelBox), roi2 = makePill(image, { ...pixelBox, x: 120 }, 2);
+  for (const items of [[full, roi1], [roi1, full], [full, roi1, roi2]]) {
+    const content = formatModelContext(items);
+    const boxes = items.filter(item => item.region).map(item => item.region);
+    assert.deepEqual(content.map(hostLabel), items.map(item => item.label));
+    assert.deepEqual(content.map(block => block.text), items.map(({ region }, index) => {
+      const source = region ? "0-based unrotated pixels" : "image 3000×2000";
+      const detail = index ? "part of overview-focus group 1 above if still attached"
+        : `overview + ${boxes.length} 1:1 regions on <=2000×2000`;
+      return `[agy-iris] Original ${source}. Packed overview-focus group 1 (${index + 1}/${items.length}, ${detail}).\nref=${image.sha256}` +
+        (region ? "\nbox=" + JSON.stringify(region) : "") +
+        (index ? "" : "\nRecommended single call (omit any removed boxes; if full image is removed, use iris_crop instead): " +
+          "iris_overview ref=" + image.sha256 + " focusBoxes=" + JSON.stringify(boxes));
+    }));
+  }
+});
+
+test("formatModelContext: ROI-only and oversized focus selections retain the original crop path", () => {
+  const image = smallImage("a", 3000, 2000), full = makePill(image), first = makePill(image, pixelBox);
+  const second = makePill(image, { ...pixelBox, x: 120 }, 2);
+  const large = makePill(image, { x: 0, y: 0, w: 1900, h: 900 }, 2);
+  assert.equal(formatModelContext([first])[0].text, first.text);
+  for (const items of [[first, second], [full, first, large]]) {
+    const texts = formatModelContext(items).map(block => block.text);
+    assert.doesNotMatch(texts.join("\n"), /overview-focus|iris_overview/);
+    if (items[0] === full) assert.equal(texts.shift(), full.text);
+    assert.ok(texts[0].endsWith("iris_crop ref=" + image.sha256 + " boxes=" +
+      JSON.stringify([first.region, items.at(-1).region])));
+    assert.match(texts[1], /Packed crop group 1 \(2\/2,/);
+  }
+});
+
 test("formatModelContext: alternating 1:1 groups and two ROI sources number independently in queue order", () => {
   // The tall images can only share a row with each other; the wide pair needs two rows.
   const tall = id => makePill(smallImage(id, 900, 1500)), wide = id => makePill(smallImage(id, 1300, 550));

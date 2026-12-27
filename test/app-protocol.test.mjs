@@ -176,7 +176,7 @@ test("entrypoints do not leak between clients, resource is exact bundled text or
   ]);
   assert.ok(!session(standard).tools.some(t => t._meta?.[agy]));
   assert.deepEqual(await call("open", {}, "  CaseX  "), {
-    version: "0.5.5", appProtocol: 1, surfaceHints: ["aux_pane", "global"], conversationId: "CaseX",
+    version: "0.5.6", appProtocol: 1, surfaceHints: ["aux_pane", "global"], conversationId: "CaseX",
     vaultEpoch: 1, settingsRevision: 0, capabilities: { settings: true },
   });
   const [descriptor] = run(rpc(3, "resources/list")).result.resources;
@@ -226,6 +226,12 @@ test("P2-05: strict App schemas reject forged arguments and never fall back to C
     ["reveal", { sha256: "../image.png" }], ["image", { sha256, tier: "preview", region }],
     ["image", { sha256, tier: "model", region }], ["image", { sha256, tier: "model", ruler: false }],
     ["image", { sha256, tier: "region", region: { ...region, command: "cmd" } }],
+    ["image", { sha256, tier: "preview", focusBoxes: [region] }],
+    ["image", { sha256, tier: "region", region, focusBoxes: [region] }],
+    ["image", { sha256, tier: "model", region, focusBoxes: [region] }],
+    ["image", { sha256, tier: "model", focusBoxes: [] }],
+    ["image", { sha256, tier: "model", focusBoxes: Array(9).fill(region) }],
+    ["image", { sha256, tier: "model", focusBoxes: [{ ...region, label: "not an App selection" }] }],
     ["image", { sha256, tier: "original", maxBytes: 524289 }], ["list", { limit: 101 }],
     ["health", { mode: "recover" }], ["logs", { limit: 201 }], ["ingest_cancel", { uploadId: ".." }],
     ["ingest_begin", { originalName: "D:\\x.png", via: "app-picker", bytes: 1 }],
@@ -795,6 +801,34 @@ test("the App model tier reuses exactly iris_overview's default PNG, not the mod
   const cached = await call("image", args, "A");
   assert.deepEqual(cached, { ...first, modelView: { ...first.modelView, cached: true } });
   assert.doesNotMatch(JSON.stringify(cached), /outputPath|blobPath|cropsDir|artifact|_ov_/);
+});
+
+test("App model focus matches iris_overview without publishing or leaking private geometry", async t => {
+  const { tools, call, run, tmp, vault } = setup(t);
+  const { inputSchema } = tools.find(t => t.name === "iris_app_image");
+  assert.deepEqual(inputSchema.required, ["sha256", "tier"]);
+  const { minItems, maxItems, items } = inputSchema.properties.focusBoxes;
+  assert.deepEqual([minItems, maxItems, items.required], [1, 8, ["x", "y", "w", "h"]]);
+  const file = path.join(tmp, "focus.png");
+  const png = new PNG({ width: 2048, height: 1080 });
+  png.data.fill(128);
+  fs.writeFileSync(file, PNG.sync.write(png));
+  const { sha256 } = vault.ingestFile(file);
+  const focusBoxes = Array.from({ length: 8 }, (_, x) => ({ x, y: 3, w: 12, h: 5 }));
+  const args = { sha256, tier: "model", focusBoxes };
+  const invalid = await run(app("image", { ...args, focusBoxes: [{ ...focusBoxes[0], x: png.width - 1 }] }));
+  assert.equal(invalid.result.structuredContent.error.code, "INVALID_PARAMS");
+  const first = await call("image", args, "A");
+  const { strategy, layout, focusCount, pixelExact, maxNoteLevel, cached } = first.modelView;
+  assert.deepEqual([strategy, layout, focusCount, pixelExact, maxNoteLevel, cached],
+    ["overview-focus", "single", 8, false, "overview", false]);
+  assert.doesNotMatch(JSON.stringify(first), /outputPath|artifact|focusBoxes|focusRegions|focusPlacements|slotY|_ov_/);
+  assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
+  assert.deepEqual((await call("consumption", { items: [], includeHistory: true }, "A")).history, []);
+  const model = await run(tool("overview", "iris_overview", { ref: sha256, focusBoxes }));
+  const { outputPath } = JSON.parse(model.result.content[0].text);
+  assert.deepEqual(Buffer.from(first.base64, "base64"), fs.readFileSync(path.resolve(vault.root, outputPath)));
+  assert.deepEqual(await call("image", args, "A"), { ...first, modelView: { ...first.modelView, cached: true } });
 });
 
 test("P2-10: actual legacy Adam7 worker probe → router → gallery → native bytes, with no index rewrite", async t => {
