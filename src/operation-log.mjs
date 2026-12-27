@@ -254,9 +254,9 @@ function scan(vault, visit) {
 // Never restart at a drifting offset on a stale cursor, even after restart.
 const snapshots = new Map();
 const SNAPSHOT_TTL = 10 * 60_000;
-export function readOperations(vault, { cursor, offset = 0, limit = 100 } = {}) {
-  const now = performance.now();
-  for (const [key, snapshot] of snapshots) if (now - snapshot.used >= SNAPSHOT_TTL) snapshots.delete(key);
+export function readOperations(vault, { cursor, offset = 0, limit = 100, now = () => performance.now() } = {}) {
+  const time = now();
+  for (const [key, snapshot] of snapshots) if (time - snapshot.used >= SNAPSHOT_TTL) snapshots.delete(key);
   let key, window;
   if (cursor !== undefined) {
     const [snapshotId, anchor] = cursor.split(":");
@@ -285,7 +285,7 @@ export function readOperations(vault, { cursor, offset = 0, limit = 100 } = {}) 
   const nextOffset = end < total ? end : null; // compatibility for previous clients
   const nextCursor = nextOffset === null ? null : key + ":" + items.at(-1).id;
   if (cursor || nextCursor) {
-    window.used = now;
+    window.used = time;
     snapshots.set(key, window);
     if (snapshots.size > 5) snapshots.delete(snapshots.keys().next().value);
   }

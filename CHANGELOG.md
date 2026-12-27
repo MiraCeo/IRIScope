@@ -2,6 +2,19 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.7] - 2026-12-27
+
+### Added
+
+- **Before and after:** `iris_sheet` accepts two ordered refs with `grid:"diff"` (CLI: `sheet --refs before,after --grid diff`). The canvas highlights changes and pairs local 1:1 crops when they fit. The per-channel RGBA threshold defaults to 8; use `--threshold 0` for exact comparison. Only paired crops count as evidence for their respective images. Diff never adds to Sent.
+
+### Changed
+
+- **Memory use:** Local files over 4 MiB now stream through SHA-256. The App limits catalog and browsing snapshot caches by count and estimated size.
+- **Whole-image packing:** `grid:"pack"` now rejects images that do not support pixel operations instead of returning them as standalone paths.
+- **Compatibility:** Upgrades from v0.5.6 (`ee336bd`) preserve Vault v1, settings, runtime dependencies and all 6 model and 15 App tools.
+- **App bundle:** Only the embedded version changed. `assets/app.html` is **445,495 B (435.05 KiB)** with `Other vendor: 0 B`.
+
 ## [0.5.6] - 2026-12-27
 
 ### Added
@@ -372,6 +385,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.5.7]: https://github.com/MiraCeo/agy-iris/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/MiraCeo/agy-iris/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/MiraCeo/agy-iris/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/MiraCeo/agy-iris/compare/v0.5.3...v0.5.4

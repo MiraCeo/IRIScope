@@ -1,6 +1,6 @@
 [English](guide.md) · 简体中文 · [返回 README](../README.zh-CN.md)
 
-# agy-iris v0.5.6 — 使用、CLI 与排障手册
+# agy-iris v0.5.7 — 使用、CLI 与排障手册
 
 本手册介绍 **IRIS Vault** 的[日常使用](#日常使用)、设置与资料库解析顺序、MCP/CLI 工具用法、恢复流程与部署迁移。版本历史见 [CHANGELOG.md](../CHANGELOG.md)，完整协议契约见 [SPEC.md](../SPEC.md)。
 
@@ -14,7 +14,7 @@
 
 ### `config.json` v1
 
-v0.5.6 可直接读取 v0.4.7 至 v0.5.5 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。
+v0.5.7 可直接读取 v0.4.7 至 v0.5.6 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。
 
 | 字段 | 取值与默认值 |
 | --- | --- |
@@ -46,7 +46,7 @@ CLI、MCP 与 App 共用 `~/.agy-iris/config.json`；用 `AGY_IRIS_CONFIG` 指�
 | --- | --- |
 | `iris_inspect` | 按路径归档或检查已有引用。复用已核实的笔记前，先[查看笔记覆盖范围](#查看笔记覆盖范围)。 |
 | `iris_index` | 按元数据、时间或观察正文查图。 |
-| `iris_sheet` | [多图浏览与比较](#多图浏览与比较)：按等大网格预览，或按阅读顺序跨图 1:1 拼排。 |
+| `iris_sheet` | [多图浏览与比较](#多图浏览与比较)：等大网格预览、整图 1:1 拼排，或对照两版图片的像素差异。 |
 | `iris_overview` | 生成单图概览（可附 1:1 焦点）、折叠导航或有序分页。 |
 | `iris_crop` | 按未旋转的原件像素坐标精切一个或多个区域，按[切片回执](#如何读切片回执)中的请求编号找到原框。按路径入库时，可用 `client`、`project`、`conversationId` 标记来源。 |
 | `iris_note` | 读取笔记或追加带证据等级和坐标的观察。 |
@@ -191,6 +191,8 @@ App 调用 `iris_app_image`，指定 `tier: "model"`。与[后台预热](#后台
 
 `app/` 由开发依赖打包为单个自包含的 `assets/app.html`，只有一段内联脚本和一段内联样式，无远程资源、CDN、CSS `@import`、source map、`localStorage` 或 `IndexedDB`。仅在本地调试时可显式设置 `IRIS_APP_HTML` 覆盖 HTML 路径。部署按生产依赖白名单复制，不需要 SDK 或构建器。缩略图使用独立 `thumbs/`，默认 500 项、128 MiB（`AGY_IRIS_MAX_THUMBS`、`AGY_IRIS_MAX_THUMB_BYTES`），不占模型的 `crops/` 配额。缩略图命中时不获取写锁，也不扫描目录；调低上限后，下次冷写入才按新预算淘汰。
 
+**内存预算**：导入超过 4 MiB 的本地文件时，按 256 KiB 分块计算 SHA-256，摘要和 100 MiB 解码上限不变。App 的目录缓存目标为 8 个库、估算共 32 MiB，每库 4096 个导航节点。浏览快照最多 32 份、估算共 24 MiB，空闲 5 分钟过期。单份快照超限时仍返回当前页，但不保留快照。遇到 `SNAPSHOT_EXPIRED` 请刷新或缩小搜索范围。
+
 **切片缓存预算**：`crops/` 默认上限为 120 项（`AGY_IRIS_MAX_CROPS`）和 **256 MiB**（`AGY_IRIS_MAX_CROP_BYTES`，默认 `268435456`，单位为字节，须为正整数）。在服务环境中设置后重启。「设置」和「健康与日志」只读显示数量、字节上限及其来源。前台渲染在处理像素时释放资料库锁。每张受管概览、分页、切片或拼图占一个名额，PNG 和校验文件均计入字节数。优先淘汰最久未使用的条目，保护最近 5 秒的结果。字节预算过小时，淘汰所有可移除条目后允许当前前台批次自身超出字节预算。
 
 **构建时裁剪**：移除 SDK 的模式描述、未使用的 MCP `2026-07-28` 模式构建逻辑和 Zod 的 JSON Schema 导出代码，保留运行时校验。构建会检查依赖代码的结构是否符合预期，不改写 `node_modules`。
@@ -249,6 +251,7 @@ node test/browser/edge-ux-check.mjs      # 组内排序与整组重试
 | 从头到尾阅读 | `layout:"pages"`，按短边定全局比例，顺序读页 | `pixelExact:true` 的原生页才可逐字核实；缩放页只作 `overview` |
 | 精读局部小字 | `iris_crop`，按原图像素框 1:1 切片 | 读取未被宿主再缩放的原生像素后可记 `verified-1:1` |
 | 多图找图或对照 | `iris_sheet` 默认等大网格，`grid:"pack"` 按原尺寸拼排 | 等大网格只作导航；原尺寸拼排须逐项检查精度 |
+| 比较修改前后 | `iris_sheet({refs:[before,after],grid:"diff"})` | 只按各自的 1:1 裁片核验，不能把差异图当成原图 |
 
 默认 `layout:"auto"` 根据画布填充率和缩放倍率增益，选择单图或 2–6 段折叠导航图，不自动分页。所有裁切框和笔记坐标都以**未按 EXIF 旋转的原图左上角为 (0,0)**。折叠图的标尺与 `strips[].src` 是原图坐标，`dst` 只是拼图上的内容位置。可按 `readingBands` 选择原图区域。
 
@@ -274,7 +277,7 @@ node test/browser/edge-ux-check.mjs      # 组内排序与整组重试
 
 范围只反映笔记记录的区域，**不证明像素已交付**。即使是 `full`，也可能同时返回 `cropEvidence: "unverified"`。
 
-拼图按实际交付的每个原图区域分别计算覆盖，不把区域之间的空白算作证据。无法一次无损直读的图片，新增 `verified-1:1` 观察带 `cropEvidence`。`covered` 表示当前连接、同一对话近 15 分钟内已交付的 1:1 切片、`focusRegions`、原生分页核心区或按 1:1 拼排的整图完整覆盖了目标；`unverified` 表示无法确认覆盖。该提示不证明内容正确，也不阻止保存。
+拼图按实际交付的每个原图区域分别计算覆盖，不把区域之间的空白算作证据。无法一次无损直读的图片，新增 `verified-1:1` 观察带 `cropEvidence`。`covered` 表示当前连接、同一对话近 15 分钟内已交付的 1:1 切片、`focusRegions`、原生分页核心区、按 1:1 拼排的整图或成对差异裁片完整覆盖了目标；`unverified` 表示无法确认覆盖。该提示不证明内容正确，也不阻止保存。
 
 ## 找回之前聊过的图（MCP）
 
@@ -304,17 +307,23 @@ iris_index({stats:true})                                  // 单独获取全库�
 iris_sheet({project:"report", query:"发票 四月"})        // 按索引条件找图
 iris_sheet({cursor:nextCursor, grid:"2x2"})              // 续页，放大网格，最多 4 张
 iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"pack"}) // 按原尺寸比较两张已入库图片
+iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"diff", threshold:0}) // 精确比较
 ```
 
 * **浏览**：省略 `refs`。默认 `grid:"auto"` 每页最多 12 张，按本页实际张数选最小的 `2x2`、`3x4`、`4x4` 或 `5x5` 网格。指定固定网格时，默认数量与上限都是网格容量。`auto` 和 `pack` 的 `limit` 均默认 12，最多 25。
 * **续页**：把最新的非空 `nextCursor` 交给 `iris_sheet`，与 `iris_index` 不通用。深搜可能返回空页且不出图，仍要看游标。不要重传筛选项，也不要重复或并发使用同一游标。显式传 `grid` 而不传 `limit` 时，页大小按新网格重置。遇到 `CURSOR_EXPIRED` 重新查询。
-* **对照**：把示例中的 `refs` 换成本库 1–25 个无歧义的 SHA 前缀（8–64 位十六进制），不可超过网格容量。按传入顺序排版，保留重复项。不接受路径，不与筛选、`limit` 或游标混用。新文件先用 `iris_inspect` 入库。
+* **对照**：把示例中的 `refs` 换成本库 1–25 个无歧义的 SHA 前缀（8–64 位十六进制），不可超过网格容量（`diff` 必须恰好两个）。按传入顺序排版，保留重复项。不接受路径，不与筛选、`limit` 或游标混用。新文件先用 `iris_inspect` 入库。
 
 对 `sheets[]` 中生成的 PNG，读取 `outputPath`；若有 `relativeToVault:true`，从库根解析 `cropsDir/file`。**等大网格只作导航**（`pixelExact:false`、`maxNoteLevel:"none"`）。用图上 `#01`、`#02` 等编号查 `slots[].ref`。占位格表示无法预览。粗看 PNG 时可用 `MediaResolution:"medium"`。
 
-**`grid:"pack"`** 按 `readId` 对应整张原图，极窄无编号的图块可按 `dst` 定位。无法同页拼排的图片仍按原顺序以 `standalone:true` 返回，直接读 `blobPath`，有相对路径标记时从库根解析。逐项检查 `pixelExact` 和 `maxNoteLevel`。只有确认交付的 1:1 合成图才按不同原件登记覆盖凭据，独立原件路径不计。
+**`grid:"pack"`** 要求所有原图均支持像素处理。按 `readId` 对应整张原图，极窄无编号的图块可按 `dst` 定位。无法同页拼排的图片仍按原顺序以 `standalone:true` 返回，直接读 `blobPath`，有相对路径标记时从库根解析。逐项检查 `pixelExact` 和 `maxNoteLevel`。只有确认交付的 1:1 合成图才按不同原件登记覆盖凭据，独立原件路径不计。
 
-**队列与已发历史**：只有具备有效宿主对话、明确指定 `refs` 和 `grid:"pack"` 的 `iris_sheet` 调用才计入。确认交付后，`pixelExact:true` 且 `fitsLosslessReadFile:true` 的整图按 SHA 去重计一次，包括单独返回的无损原件。超尺寸原件、筛选浏览（含 `pack`）、等大网格和 CLI 调用都不计入。
+**用 `grid:"diff"` 找变化**：按 `[before, after]` 传入两个引用，原图均须支持像素处理。画布并排或上下展示前后两图；同尺寸且有变化时另附 `#DIFF` 差异图。原始 RGBA 中任一通道的绝对差值超过 `threshold` 才算变化。阈值仅用于差异比较，取 0–255 的整数，默认 8，设为 0 可精确比较。`identical:true` 表示没有超过阈值的变化，`maxDelta:0` 才表示解码后的像素完全一致。
+
+* **先看能否对齐**：`sizeMismatch:true` 时只显示两张预览，比较指标为 null，不生成裁片。`orientationMismatch:true` 表示 EXIF 方向不同，包括仅一侧缺失。比较时不旋转像素，因此方向不同也可能返回 `identical:true`。
+* **再看局部**：按 `diffId` 和 `side` 对照 `packedDiffRegions`。只把确认交付的成对 1:1 裁片按各自原图的 `region` 登记为覆盖凭据，概览和差异框都不算。变化像素超过 35% 或一对也放不下时，可分别对两张原图调用 `iris_crop`。
+
+**队列与已发历史**：只有具备有效宿主对话、明确指定 `refs` 和 `grid:"pack"` 的 `iris_sheet` 调用才计入。确认交付后，`pixelExact:true` 且 `fitsLosslessReadFile:true` 的整图按 SHA 去重计一次，包括单独返回的无损原件。超尺寸原件、筛选浏览（含 `pack`）、等大网格、差异比较和 CLI 调用都不计入。
 
 CLI `sheet` 两种模式都接受 `--vault` 和 `--grid`。浏览时可用 `--query`、`--project`、`--tag`、`--client`、`--conversation-id`、`--status`、`--since`、`--until`、`--sort-by`、`--include-observations`（须带查询词）和 `--limit`。CLI 不保存会话，浏览结果用 `hasMore` 表示是否还有候选项，不提供游标。可缩小范围或改用 MCP 续页。
 
@@ -344,6 +353,7 @@ node src/cli.mjs note $ref --level verified-1:1 --region 1920,2000,1392,985 --ai
 node src/cli.mjs index --client agy --project my-proj
 node src/cli.mjs sheet --project my-proj --query "发票 四月" --grid 3x4
 node src/cli.mjs sheet --refs "bfb9471e,74aa1d38" --grid pack  # 换成本库已有引用
+node src/cli.mjs sheet --refs "bfb9471e,74aa1d38" --grid diff --threshold 0
 
 # 6. 离线校验所有 blobs 的 SHA-256 与所有 notes/*.json 契约
 node src/cli.mjs verify
@@ -438,7 +448,7 @@ node src/cli.mjs verify
 
 安装依赖后先执行 `agy plugin validate --strict`。准备部署时运行 `node scripts/install.mjs`，默认目标为 `~/.gemini/config/plugins/agy-iris`；可用 `--target "../staging/agy-iris"` 指向独立目录。
 
-* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.5 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
+* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.6 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
 * **旧版迁移**：仅结构完整且无清单的 v0.1.2 可迁移。先在插件扫描目录的同级 `.agy-iris-backups/v0.1.2-…/` 完整备份并逐项校验；成功后保留并输出 `backupPath`。无清单原位升级仅允许清理已核验的历史 npm 隐藏锁 `node_modules/.package-lock.json`，其他旧独有文件仍阻止迁移。
 * **常规替换**：首次安装到不存在的目标只需一次重命名，然后在平台支持时同步父目录。已有目录（包括空目录）则先把旧目录移到暂存区的 `previous`，再把 `next` 移到目标。这是两次重命名，并非一次目录交换。发布前出错时，只有旧目录核验通过且目标为空缺才尝试回滚。发布后不再回滚。
 * **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。只删除旧清单确认且未改动的受管文件，最后提交清单。失败则还原旧文件、移除本次新增项并报错；回滚失败保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。

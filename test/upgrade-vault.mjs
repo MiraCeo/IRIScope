@@ -29,11 +29,13 @@ export const release052Rev = "c702ec2055ee4d291ac17a949d21ec46a6e4d8a1";
 export const release053Rev = "1dcc75d503daf81305d1f30d54f09a25a3526502";
 export const release054Rev = "043594bc49ce7f9a6703597a74d89abfa52fb968";
 export const release055Rev = "5815971013f460a801cdc6006e8126f3f2a2dbc9";
+export const release056Rev = "ee336bdff25c26f5d19c4eb54681683a0cccbea9";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
 export const release054Files = [...release053Files, "src/sheet.mjs"];
-export const release055Files = [...release054Files, "src/pack-grouping.mjs"];
+export const release055Files = [...release054Files, "src/pack-grouping.mjs"]; // Also shipped in 0.5.6.
+export const release057Modules = ["diff", "mcp-serializers", "vault-schema"];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
 export const upgradeCases = [
   { version: "0.3.2", rev: release032Rev, load: release032 },
@@ -63,6 +65,8 @@ export const upgradeCases = [
     historicalInstaller(t, tmp, vault, release054Rev, release054Files, options) },
   { version: "0.5.5", rev: release055Rev, load: (t, tmp, vault, options) =>
     historicalInstaller(t, tmp, vault, release055Rev, release055Files, options) },
+  { version: "0.5.6", rev: release056Rev, load: (t, tmp, vault, options) =>
+    historicalInstaller(t, tmp, vault, release056Rev, release055Files, options) },
 ];
 
 const read = file => fs.readFileSync(file);
@@ -71,18 +75,32 @@ const snapshot = dir => fs.readdirSync(dir, { recursive: true }).sort().map(name
   return [name, stat.ino, stat.mtimeNs, stat.isFile() && sha256Buffer(read(file))];
 });
 
-// Remove only the new optional field. All shipped schema bytes, including required
+// Remove only additions since the old release. All other schema bytes, including required
 // arrays, nested descriptions and property order, must otherwise match.
-function assertAdditiveInputs(current, historical, extendedTool) {
+function assertAdditiveInputs(current, historical, previous) {
   const inputs = tools => tools.map(({ name, inputSchema }) => ({ name, inputSchema }));
   const compatible = structuredClone(inputs(current));
-  const { inputSchema } = compatible.find(t => t.name === extendedTool);
-  const { focusBoxes } = inputSchema.properties;
-  assert.equal(focusBoxes.type, "array");
-  assert.equal(focusBoxes.minItems, 1);
-  assert.equal(focusBoxes.maxItems, 8);
-  assert.ok(!inputSchema.required.includes("focusBoxes"));
-  delete inputSchema.properties.focusBoxes;
+  for (const { name, inputSchema } of compatible) {
+    const { properties, required = [] } = inputSchema;
+    if ((name === "iris_overview" || name === "iris_app_image") && !releaseAtLeast(previous, "0.5.6")) {
+      assert.equal(properties.focusBoxes.type, "array");
+      assert.equal(properties.focusBoxes.minItems, 1);
+      assert.equal(properties.focusBoxes.maxItems, 8);
+      assert.ok(!required.includes("focusBoxes"));
+      delete properties.focusBoxes;
+    }
+    // Only tools shared with the historical release are in compatible.
+    if (name === "iris_sheet" && !releaseAtLeast(previous, "0.5.7")) {
+      const { threshold, grid } = properties;
+      assert.equal(threshold.type, "integer");
+      assert.equal(threshold.minimum, 0);
+      assert.equal(threshold.maximum, 255);
+      assert.ok(!required.includes("threshold"));
+      delete properties.threshold;
+      assert.equal(grid.enum.at(-1), "diff");
+      grid.enum.pop();
+    }
+  }
   assert.equal(JSON.stringify(compatible), JSON.stringify(inputs(historical)));
 }
 
@@ -110,6 +128,9 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     const hasSheet = releaseAtLeast(previous, "0.5.4"), hasPackGrouping = releaseAtLeast(previous, "0.5.5");
     assert.equal(fs.existsSync(path.join(source, "src/sheet.mjs")), hasSheet);
     assert.equal(fs.existsSync(path.join(source, "src/pack-grouping.mjs")), hasPackGrouping);
+    for (const mod of release057Modules) {
+      assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.5.7"), mod);
+    }
     assert.deepEqual(JSON.parse(read(path.join(source, "mcp_config.json"))).mcpServers.iris.tools.iris_sheet,
       hasSheet ? { eager: true } : undefined);
     if (releaseAtLeast(previous, "0.5.2")) {
@@ -121,18 +142,19 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
       assert.equal(server.MODEL_TOOLS.some(t => t.name === "iris_sheet"), hasSheet);
       assert.equal(router.APP_TOOLS.length, 15);
       const sharedModels = hasSheet ? MODEL_TOOLS : MODEL_TOOLS.filter(t => t.name !== "iris_sheet");
-      assertAdditiveInputs(sharedModels, server.MODEL_TOOLS, "iris_overview");
-      assertAdditiveInputs(APP_TOOLS, router.APP_TOOLS, "iris_app_image");
+      assertAdditiveInputs(sharedModels, server.MODEL_TOOLS, previous);
+      assertAdditiveInputs(APP_TOOLS, router.APP_TOOLS, previous);
     }
     t.diagnostic(`Created the fixture using ${rev.slice(0, 7)}'s IrisVault`);
   } else t.diagnostic("No historical Git objects: exercising unextended schema-v1 records only");
 
   const old = new Writer(vaultDir);
   const conversationId = "upgrade-fixture";
-  function archive(width, manual = false) {
+  function archive(width, { manual = false, variant = false } = {}) {
     const png = new PNG({ width, height: 12 });
     png.data.fill(width % 256);
-    const file = path.join(home, "sample-" + width + ".png");
+    if (variant) png.data[0]++; // One channel below the default diff threshold.
+    const file = path.join(home, "sample-" + width + (variant ? "-after" : "") + ".png");
     fs.writeFileSync(file, PNG.sync.write(png));
     const item = old.ingestFile(file, { conversationId });
     old.appendNote(item.sha256, { level: "overview", content: "Original observation" });
@@ -144,7 +166,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     else assert.doesNotMatch(note.toString(), /"summaryOwner"|"cropEvidence"/);
     return { ...item, file, note, blob: read(item.blobPath) };
   }
-  const edit = archive(2100), untouched = archive(23, previous !== "0.3.2"), remove = archive(25);
+  const edit = archive(2100), untouched = archive(23, { manual: previous !== "0.3.2" }), remove = archive(23, { variant: true });
   const vault = new IrisVault(vaultDir);
   for (const name of ["conversation-aliases.json", "conversation-history.json", ".iris-generations.json"]) {
     assert.equal(fs.existsSync(path.join(vaultDir, name)), false);
@@ -171,7 +193,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     return body.data;
   };
   const { version, vaultEpoch } = await app("open");
-  assert.equal(version, "0.5.6");
+  assert.equal(version, "0.5.7");
   const manage = (action, args) => app("manage", { vaultEpoch, action, ...args });
   const folders = await app("list", { scope: "all", view: "folders" });
   const detail = await app("detail", { sha256: edit.sha256 });
@@ -236,14 +258,27 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   // Render the original writer's records without re-ingestion or an index rebuild.
   const refs = [untouched.sha256, remove.sha256];
   const outputs = [];
-  for (const grid of ["2x2", "pack"]) {
-    const delivery = await rpc("sheet", { refs, grid }, { deferBatch: true });
+  for (const grid of ["2x2", "diff", "pack"]) {
+    const delivery = await rpc("sheet", { refs, grid, ...(grid === "diff" && { threshold: 0 }) }, { deferBatch: true });
     const { result } = delivery.finish();
     assert.equal(result.isError, false);
     const { sheets: [sheet] } = JSON.parse(result.content[0].text);
     assert.equal(sheet.pixelExact, grid === "pack");
-    assert.deepEqual((sheet.slots ?? sheet.packedRegions).map(row => row.sha256), refs);
-    if (sheet.slots) assert.ok(sheet.slots.every(row => row.rendered));
+    if (grid === "diff") {
+      assert.deepEqual([sheet.before.sha256, sheet.after.sha256], refs);
+      assert.equal(sheet.threshold, 0);
+      assert.equal(sheet.changedPixels, 1);
+      assert.equal(sheet.maxDelta, 1);
+      const pair = sheet.packedDiffRegions;
+      assert.deepEqual(pair.map(row => row.side), ["before", "after"]);
+      assert.deepEqual(pair.map(row => row.sha256), refs);
+      assert.equal(pair[0].diffId, pair[1].diffId);
+      assert.deepEqual(pair[0].region, pair[1].region);
+      for (const { region, dst } of pair) assert.deepEqual([dst.w, dst.h], [region.w, region.h]);
+    } else {
+      assert.deepEqual((sheet.slots ?? sheet.packedRegions).map(row => row.sha256), refs);
+      if (sheet.slots) assert.ok(sheet.slots.every(row => row.rendered));
+    }
     assert.ok(fs.existsSync(sheet.outputPath));
     outputs.push(sheet.outputPath);
     await delivery.confirmDelivery();

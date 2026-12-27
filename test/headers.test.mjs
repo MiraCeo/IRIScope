@@ -7,9 +7,10 @@ import test from "node:test";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import {
-  MAX_DECODE_FILE_BYTES, assertPngStructure, needsImageProbe,
+  MAX_DECODE_FILE_BYTES, STREAM_HASH_THRESHOLD, assertPngStructure, needsImageProbe,
   parseImageHeader, pixelOpsReason, pixelOpsSupported, probeImageFile, readDecodeBuffer,
 } from "../src/headers.mjs";
+import { IrisVault } from "../src/vault.mjs";
 
 function makePng(w, h) {
   const png = new PNG({ width: w, height: h });
@@ -436,6 +437,149 @@ function tmpInput(t) {
   fs.writeFileSync(input, makePng(1, 1));
   return input;
 }
+
+test("4 MiB is inclusive for buffered hashing; larger and forced probes stream and finish short writes", t => {
+  const input = tmpInput(t);
+  const stage = input + ".stage";
+  const stagePath = () => stage;
+  const limit = 4 * 1024 * 1024;
+  assert.equal(STREAM_HASH_THRESHOLD, limit);
+  const write = fs.writeSync;
+  t.mock.method(fs, "writeSync", (fd, data, offset, size, pos) =>
+    write(fd, data, offset, Math.min(size, 32 * 1024), pos));
+  for (const [size, forceStream] of [[limit - 1, false], [limit, false], [limit + 1, false], [1024, true]]) {
+    fs.truncateSync(input, size);
+    const data = fs.readFileSync(input);
+    const chunks = [];
+    const result = probeImageFile(input, {
+      decode: true, forceStream, stagePath, onStreamChunk: chunk => chunks.push(chunk.length),
+    });
+    assert.equal(result.bytes, size);
+    assert.equal(result.sha256, crypto.createHash("sha256").update(data).digest("hex"));
+    assert.deepEqual(result.header, parseImageHeader(data));
+    if (size <= limit && !forceStream) {
+      assert.deepEqual(result.buf, data);
+      assert.deepEqual(chunks, []);
+      assert.equal(result.stagedPath, undefined);
+      assert.equal(fs.existsSync(stage), false);
+    } else {
+      assert.equal(result.buf, undefined);
+      assert.equal(result.stagedPath, stage);
+      assert.deepEqual(chunks, forceStream ? [size] : [...Array(16).fill(256 * 1024), 1]);
+      assert.deepEqual(fs.readFileSync(stage), data);
+      fs.unlinkSync(stage);
+      const readOnly = probeImageFile(input, { forceStream });
+      assert.equal(readOnly.sha256, result.sha256);
+      assert.equal(readOnly.buf, undefined);
+      assert.equal(readOnly.stagedPath, undefined);
+    }
+  }
+});
+
+test("JPEG APP1/APP2 beyond 64 KiB: positional EXIF and SOF match buffered and staged probes", t => {
+  const input = tmpInput(t);
+  const jpeg = Buffer.concat([
+    soi, segment(0xe2, Buffer.alloc(65533)), segment(0xe1, Buffer.alloc(65533)),
+    makeJpegWithExifOrientation(21, 13, 8).subarray(2),
+  ]);
+  fs.writeFileSync(input, jpeg);
+  const expected = probeImageFile(input);
+  assert.deepEqual([expected.header.width, expected.header.height, expected.header.exifOrientation], [21, 13, 8]);
+  const prefix = jpeg.subarray(0, 65536);
+  const offsets = [];
+  const positional = parseImageHeader(prefix, jpeg.length, (offset, length) => {
+    assert.ok(offset >= 0 && length > 0 && length <= 65536 && offset + length <= jpeg.length);
+    offsets.push(offset);
+    return jpeg.subarray(offset, offset + length);
+  });
+  assert.deepEqual(positional, expected.header);
+  assert.ok(offsets.some(offset => offset >= 2 * 65536));
+  assert.throws(() => parseImageHeader(prefix, jpeg.length, (o, n) => jpeg.subarray(o, o + n - 1)),
+    { code: "INVALID_IMAGE" });
+  for (const stagePath of [undefined, () => input + ".stage"]) {
+    const streamed = probeImageFile(input, { forceStream: true, stagePath });
+    assert.deepEqual(streamed.header, expected.header);
+    assert.equal(streamed.sha256, expected.sha256);
+  }
+});
+
+test("WebP positional reads skip a large payload and never read padding beyond RIFF", t => {
+  const input = tmpInput(t);
+  const webp = Buffer.alloc(30 + 8 + 262145 + 1 + 8);
+  webp.write("RIFF");
+  webp.writeUInt32LE(webp.length - 8, 4);
+  webp.write("WEBPVP8X", 8);
+  webp.writeUInt32LE(10, 16);
+  webp.write("JUNK", 30);
+  webp.writeUInt32LE(262145, 34);
+  webp.write("JUNK", webp.length - 8);
+  fs.writeFileSync(input, webp);
+  const streamed = probeImageFile(input, { forceStream: true });
+  assert.deepEqual(streamed.header, parseImageHeader(webp));
+  const prefix = webp.subarray(0, 65536);
+  const parse = () => parseImageHeader(prefix, webp.length, (offset, length) => {
+    assert.equal(offset, webp.length - 9);
+    assert.equal(length, 9);
+    return webp.subarray(offset, offset + length);
+  });
+  assert.deepEqual(parse(), streamed.header);
+  webp[webp.length - 9] = 1;
+  assert.throws(parse, { code: "INVALID_IMAGE" });
+  webp.writeUInt32LE(0xffffffff, 34);
+  assert.throws(() => parseImageHeader(prefix, webp.length, () => assert.fail("invalid range")),
+    { code: "INVALID_IMAGE" });
+});
+
+test("stream mutation or a rejected header cleans the owned stage before returning", t => {
+  const input = tmpInput(t);
+  const stage = input + ".stage";
+  const stagePath = () => stage;
+  fs.truncateSync(input, STREAM_HASH_THRESHOLD + 1);
+  let mutated = false;
+  assert.throws(() => probeImageFile(input, { stagePath, onStreamChunk() {
+    if (mutated) return;
+    mutated = true;
+    const fd = fs.openSync(input, "r+");
+    try { fs.writeSync(fd, Buffer.from([1]), 0, 1, 1024); } finally { fs.closeSync(fd); }
+    fs.utimesSync(input, 1, 1);
+  } }), /changed during read/);
+  assert.ok(mutated);
+  assert.equal(fs.existsSync(stage), false);
+  fs.writeFileSync(input, Buffer.alloc(99));
+  assert.throws(() => probeImageFile(input, { forceStream: true, stagePath }), { code: "INVALID_IMAGE" });
+  assert.equal(fs.existsSync(stage), false);
+});
+
+test("vault edits claim the streamed stage and release it after commit, dedupe and pre-lock rejection", t => {
+  const input = tmpInput(t);
+  const vault = new IrisVault(path.join(path.dirname(input), "vault"));
+  const app = segment(0xe2, Buffer.alloc(65533));
+  fs.writeFileSync(input, Buffer.concat([soi, ...Array(64).fill(app), makeJpeg(4, 3).subarray(2)]));
+  const probe = t.mock.method(vault, "probeLocalFile").mock;
+  const rmdir = fs.rmdirSync;
+  const stagedAtRelease = [];
+  t.mock.method(fs, "rmdirSync", (dir, ...args) => {
+    const stage = probe.calls.at(-1)?.result?.stagedPath;
+    if (dir === vault.lockPath && stage) stagedAtRelease.push(fs.existsSync(stage));
+    return rmdir(dir, ...args);
+  });
+  const first = vault.ingestFile(input);
+  assert.equal(first.archiveCommitted, true);
+  const again = vault.ingestFile(input);
+  assert.equal(again.sha256, first.sha256);
+  assert.equal(again.deduplicated, true);
+  assert.throws(() => vault.ingestFile(input, { beforeIngest() { throw new Error("reject snapshot"); } }),
+    /reject snapshot/);
+  assert.equal(probe.callCount(), 3);
+  assert.deepEqual(stagedAtRelease, [false, false], "no staging hardlink survives writer unlock");
+  for (const { result } of probe.calls) {
+    assert.equal(result.buf, undefined);
+    assert.equal(path.dirname(result.stagedPath), vault.blobsDir);
+    assert.equal(fs.existsSync(result.stagedPath), false);
+  }
+  assert.equal(fs.statSync(first.blobPath).nlink, 1);
+  assert.equal(vault.verify().ok, true);
+});
 
 test("bounded file reads use the opened fd and reject shrink/growth, even when fstat stays stale", t => {
   const input = tmpInput(t);

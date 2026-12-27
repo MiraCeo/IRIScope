@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.5.6 — User Guide, CLI & Recovery
+# agy-iris v0.5.7 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -150,7 +150,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.5.6 reads v0.4.7 through v0.5.5 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.5.7 reads v0.4.7 through v0.5.6 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -180,7 +180,7 @@ Temporary overrides are never persisted. On first use without an override, Windo
 | --- | --- |
 | `iris_inspect` | Archive local paths (1–20 items) or inspect references. [Check note coverage](#checking-note-coverage) and reuse verified observations before reading pixels. |
 | `iris_index` | Find past images by metadata, `[since, until)` time range, or observation text. Continue with `nextCursor` until `null`. After deletion, restart an expired query (`CURSOR_EXPIRED`). |
-| `iris_sheet` | [Browse or compare images](#comparing-images) in equal cells, or pack whole images at 1:1 in reading order. |
+| `iris_sheet` | [Browse or compare images](#comparing-images) in equal cells, pack whole images at 1:1, or highlight pixel changes between two versions. |
 | `iris_overview` | Build a `single` overview with optional 1:1 details, a `fold` navigation canvas or ordered `pages`. |
 | `iris_crop` | Read 1:1 native-resolution regions (boxes or grid, max 32 tiles). The [crop receipt](#reading-a-crop-receipt) maps request IDs to unrotated original pixel coordinates. For path imports, `client`, `project` and `conversationId` record the source. |
 | `iris_note` | Read a note or batch-append 1–32 observations with evidence level (`overview` / `verified-1:1`) and coordinates. |
@@ -220,21 +220,28 @@ Use `iris_sheet` to find a screenshot by sight or compare images already in the 
 iris_sheet({project:"report", query:"invoice April"})  // browse by index filters
 iris_sheet({cursor:nextCursor, grid:"2x2"})             // next four, with larger cells
 iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"pack"}) // compare two saved images
+iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"diff", threshold:0}) // exact comparison
 ```
 
 - **Browse:** Omit `refs`. The default `grid:"auto"` takes up to 12 items and picks the smallest grid that fits the page: `2x2`, `3x4`, `4x4` or `5x5`. A fixed grid defaults to its capacity. `auto` and `pack` both accept `limit` up to 25 and default to 12.
 - **Continue:** Pass the latest non-null `nextCursor` to `iris_sheet`, not `iris_index`. A bounded search of notes can return an empty page with no PNG and still have more to scan. Don’t repeat filters or use a cursor twice. Supplying `grid` without `limit` resets the page size to that grid’s default. Restart on `CURSOR_EXPIRED`.
-- **Compare:** Replace the example refs with 1–25 existing, unambiguous SHA prefixes (8–64 hex characters) within the chosen capacity. Order and duplicates are preserved. Paths aren’t accepted. Don’t mix `refs` with filters, `limit` or a cursor. Import new files with `iris_inspect` first.
+- **Compare:** Replace the example refs with 1–25 existing, unambiguous SHA prefixes (8–64 hex characters) within the chosen capacity (`diff` requires exactly two). Order and duplicates are preserved. Paths aren’t accepted. Don’t mix `refs` with filters, `limit` or a cursor. Import new files with `iris_inspect` first.
 
 Read each generated PNG in `sheets[]` at `outputPath`, or resolve `cropsDir/file` from the vault root when `relativeToVault:true`. **Equal cells are for navigation only** (`pixelExact:false`, `maxNoteLevel:"none"`). Match `#01`, `#02`, … to `slots[].ref`. A placeholder means no preview was available. For coarse browsing, try `MediaResolution:"medium"` when reading the PNG.
 
-With **`grid:"pack"`**, match each `readId` to a whole image, using `dst` for unlabelled tiles. Images that can’t share a canvas stay in order as `standalone:true`: read `blobPath` directly, relative to the vault when indicated. Check each output’s `pixelExact` and `maxNoteLevel`. Only confirmed exact packed canvases contribute recent coverage for each distinct image, not standalone paths.
+**`grid:"pack"`** requires every image to support pixel operations. Match each `readId` to a whole image, using `dst` for unlabelled tiles. Images that can’t share a canvas stay in order as `standalone:true`: read `blobPath` directly, relative to the vault when indicated. Check each output’s `pixelExact` and `maxNoteLevel`. Only confirmed exact packed canvases contribute recent coverage for each distinct image, not standalone paths.
 
-**Queue and Sent:** Only MCP sheet reads with explicit `refs`, `grid:"pack"` and a valid host conversation count. On confirmed delivery, each distinct image with both `pixelExact:true` and `fitsLosslessReadFile:true` counts once, including standalone originals. Oversized originals, browsing (even with `pack`), equal-cell grids and CLI calls do not count.
+**Find changes with `grid:"diff"`.** Pass `[before, after]` in that order. Both images must support pixel operations. The canvas shows them side by side or stacked, with a `#DIFF` panel for changes between same-size images. A pixel changes if any raw RGBA channel differs by more than `threshold` (integer 0–255, default 8, diff only). Use 0 for exact equality. `identical:true` means no change above the threshold; `maxDelta:0` means equal decoded pixels.
+
+- **Check alignment first.** `sizeMismatch:true` gives two previews only, with null comparison metrics and no crops. `orientationMismatch:true` flags different EXIF orientations, including a missing value on just one side. IRIS does not rotate the pixels, so this flag can accompany `identical:true`.
+- **Read the pairs.** Match `packedDiffRegions` by `diffId` and `side`. Only confirmed 1:1 crops count toward coverage, each for its own image and original `region`, never the overview or the highlighted boxes. If more than 35% of pixels change or no pair fits, use `iris_crop` on each ref for details.
+
+**Queue and Sent:** Only MCP sheet reads with explicit `refs`, `grid:"pack"` and a valid host conversation count. On confirmed delivery, each distinct image with both `pixelExact:true` and `fitsLosslessReadFile:true` counts once, including standalone originals. Oversized originals, browsing (even with `pack`), equal-cell grids, diffs and CLI calls do not count.
 
 ```sh
 node src/cli.mjs sheet --project report --query "invoice April" --grid 3x4
 node src/cli.mjs sheet --refs bfb9471e,74aa1d38 --grid pack
+node src/cli.mjs sheet --refs bfb9471e,74aa1d38 --grid diff --threshold 0
 ```
 
 CLI `sheet` accepts `--vault` and `--grid` in either mode. Browse with `--query`, `--project`, `--tag`, `--client`, `--conversation-id`, `--status`, `--since`, `--until`, `--sort-by`, `--include-observations` (requires a query) or `--limit`. The CLI is stateless: browse returns `hasMore`, not a reusable cursor. Narrow the filters or use MCP for subsequent pages.
@@ -277,11 +284,13 @@ Batch inspection omits scope for verified items. Check just the relevant SHA wit
 
 Scope measures the note’s claims, **not** pixel delivery. Even `full` can coexist with `cropEvidence: "unverified"`.
 
-For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, `focusRegions`, pixel-exact page cores or exact packed images for that area in the same session and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
+For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, `focusRegions`, pixel-exact page cores, exact packed images or paired diff crops for that area in the same session and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
 
 ## Local architecture & build
 
 - Pure JavaScript with only `jpeg-js@0.4.4` and `pngjs@^7.0.0` at runtime.
+- Local files over 4 MiB are hashed in 256 KiB chunks during import. This saves memory without changing SHA-256 values or the 100 MiB decode limit.
+- The App targets 8 cached vault catalogs (32 MiB estimated total) and 4,096 navigation nodes per vault. It keeps up to 32 browsing snapshots (24 MiB estimated total) for 5 minutes of inactivity. A snapshot too large to retain still returns the current page. On `SNAPSHOT_EXPIRED`, refresh or narrow the search.
 - Stdio MCP (`src/mcp-entry.mjs`) exposes 6 model tools; a negotiated MCP Apps (`2025-11-25`) session adds 15 App-only tools (21 total, including `iris_app_manage`) and `ui://iris/app.html`. The App calls `iris_app_prewarm` only if `iris_app_open` advertises `_meta["agy-iris/prewarm"]: 1`, and requests terminal per-item status only if `_meta["agy-iris/prewarm-result"]: 1` is also advertised. Older v0.3.0/v0.3.1 servers degrade cleanly.
 - `npm run build:app` compiles `app/` into a self-contained `assets/app.html` with one inline script and one inline stylesheet. No remote assets, CDN, CSS `@import`, source maps, `localStorage` or `IndexedDB`. Override locally only when debugging via `IRIS_APP_HTML`.
 - Build-time pruning removes SDK schema descriptions, the unused MCP `2026-07-28` schema builder and Zod’s JSON Schema export code. Runtime validation stays in place. The build checks the expected dependency shapes and never edits `node_modules`.
@@ -320,7 +329,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.5`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.6`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

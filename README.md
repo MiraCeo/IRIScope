@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# agy-iris v0.5.6
+# agy-iris v0.5.7
 
 Keep original images on disk and send Antigravity a reference to the exact image or region you want it to read. **IRIS** (Immutable Raw Image Store) deduplicates originals by SHA-256, builds overviews and multi-column fold canvases for navigation, and stores pixel-coordinated observations so you can reuse verified facts across conversations.
 
@@ -52,6 +52,7 @@ Restart Antigravity Desktop, enable **agy-iris**, and open **IRIS Vault** from t
 
 ## Highlights
 
+- **[Find what changed](docs/guide.md#comparing-images).** `iris_sheet({refs:[before,after],grid:"diff"})` puts two versions side by side, highlights changed pixels and pairs local changes at 1:1 when they fit. Set `threshold:0` for an exact RGBA check (default: 8). Only the paired crops count as evidence, separately for each image.
 - **[Read context and detail together](docs/guide.md#overview-with-11-details).** Queue a large image and its regions. If they fit, the side pane suggests one `iris_overview({ref,focusBoxes})` call. The `overview-focus` canvas shows the whole image at reduced scale and the selected details at 1:1. Only the details qualify for pixel verification.
 - **Queue several images or regions.** Whole images that fit together at 1:1 use `iris_sheet`. Regions alone use `iris_crop` (up to 32 tiles per call). Each attachment keeps its own label and reference.
 - **[Browse by sight](docs/guide.md#comparing-images).** Use `iris_sheet({project:"report"})` or `node src/cli.mjs sheet --project report` to preview up to 12 images by default. Browsing and equal-cell previews never clear queued items or add to Sent.
@@ -90,7 +91,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 - **[6 model-visible tools + CLI](docs/guide.md#model-tools-and-cli):** `iris_inspect`, `iris_index`, `iris_sheet`, `iris_overview` (`single` / `fold` / `pages`), `iris_crop`, and `iris_note`. A negotiated MCP Apps session adds 15 App-only tools (21 total), including `iris_app_manage`, backed by a single-file HTML bundle.
 - **1:1 regions:** By default (`--pack`), `iris_crop` packs multiple tiles onto PNG sheets up to 2000 × 2000 px without scaling or rotation. Headers stay outside source pixels. Use `pack: false` (CLI: `--no-pack`) for separate PNGs. Read `outputPath` or `cropsDir/file`; record `packedRegions[].region`, not `dst`. MCP tracks `cropEvidence` per delivered region.
-- **Immutable Vault v1:** Stores original bytes once in `blobs/` by SHA-256, keeps authoritative provenance and pixel-coordinated notes in `notes/`, and builds a rebuildable `index.json` with separate `thumbs/` and `crops/` cache budgets.
+- **Immutable Vault v1:** IRIS streams SHA-256 for local files over 4 MiB and stores original bytes once in `blobs/`. Provenance and notes live in `notes/`; `index.json` can be rebuilt. The App budgets memory separately for the catalog and browsing snapshots.
 - **Vault location:** IRIS defaults to `~/.agy-iris-vault` after a one-time legacy vault check on Windows. Reveal originals with `explorer.exe`, `open -R` or `xdg-open`.
 - **[Pre-warming](docs/guide.md#background-pre-warming):** After host confirmation, `iris_app_prewarm` uses free cache slots for overviews, crops and packed sheets. **Cold ↻** retries the item or its entire group without resending the draft. Set `AGY_IRIS_PREWARM=0` in the MCP server environment to disable pre-warming.
 - **Cache limits:** `crops/` defaults to 120 PNGs and 256 MiB including checksums (`AGY_IRIS_MAX_CROP_BYTES`). Settings and Health & Log show the effective limits. Foreground misses render outside the vault lock; thumbnail hits skip the cache lock and directory scan.
@@ -101,7 +102,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 - **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Log → Clear all sent history** for the whole vault. Neither affects the queue, originals or notes.
 - **[Deletion](docs/guide.md#vault-controls-and-deletion):** **Quick delete** and **Delete record** open the same preview. Observations, a review level, a custom title or multiple conversations or projects require a second confirmation. Batch deletion skips replaced records and stops if the deletion count changes unexpectedly. Deletion affects **every conversation in this vault**, not the external source file.
 - **[Offline recovery](docs/guide.md#recovery-and-troubleshooting):** `node src/cli.mjs verify` checks the vault without writing and returns a JSON report. On `lockReleased:false`, keep the receipt and recover the lock offline. On `HARDLINK_REPAIR_REQUIRED`, stop all access, back up and inspect the vault before running `rebuild-index --repair-links`, then verify again.
-- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.5.5 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
+- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.5.6 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
 
 ## Platform Support
 
@@ -124,7 +125,6 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 ## Roadmap
 
-- **Planned image tools:** `iris_diff` for image comparisons.
 - **Future workflows:** A daemon-free `agy-iris clip` CLI, cross-client reuse, inline verification cards and SEP-1865 `image` blocks when the host supports them.
 
 ## Documentation

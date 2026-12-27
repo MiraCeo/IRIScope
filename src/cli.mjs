@@ -20,7 +20,8 @@ Usage:
   agy-iris crop <ref> --box x,y,w,h [--box ...] [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
   agy-iris crop <ref> --grid COLSxROWS [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
   agy-iris sheet --refs <r1,r2,...> [--grid ${SHEET_GRIDS.join("|")}] [--vault <dir>]
-  agy-iris sheet [--query <q>] [--include-observations] [--project <p>] [--tag <t>] [--client <c>] [--conversation-id <cid>] [--status none|overview|verified-1:1] [--since <date>] [--until <date>] [--sort-by lastSeenAt|fileMtime] [--limit <n>] [--grid ${SHEET_GRIDS.join("|")}] [--vault <dir>]
+  agy-iris sheet --grid diff --refs <before,after> [--threshold <0..255>] [--vault <dir>]
+  agy-iris sheet [--query <q>] [--include-observations] [--project <p>] [--tag <t>] [--client <c>] [--conversation-id <cid>] [--status none|overview|verified-1:1] [--since <date>] [--until <date>] [--sort-by lastSeenAt|fileMtime] [--limit <n>] [--grid ${SHEET_GRIDS.filter(grid => grid !== "diff").join("|")}] [--vault <dir>]
   agy-iris note <ref> [--read] [--vault <dir>]
   agy-iris note <ref> --level overview|verified-1:1 --text "..." [--region x,y,w,h|--full] [--ai-title "..."] [--user-title "..."] [--summary "..."] [--tag <t>] [--project <p>] [--client agy] [--model <m>] [--conversation-id <cid>]
   agy-iris note <ref> --meta [--ai-title "..."] [--user-title "..."] [--summary "..."] [--tag <t>] [--project <p>]
@@ -35,6 +36,7 @@ Stop all writers before using --repair-links to remove verified publication temp
 Crop overlap always defaults to 60 px (120 suggested for long strips).
 Crop grids extend each internal edge by overlap, sharing 2×overlap.
 Sheet accepts existing vault refs only, or browses one page (auto defaults to 12); pack preserves 1:1 reading order.
+Diff compares two ordered refs in raw RGBA; threshold is the tolerated per-channel delta (default 8, exact 0).
 Sheet browse reports hasMore instead of a cursor. Narrow the filters or use iris_sheet for pagination.
 CLI notes have no MCP delivery history: when 1:1 evidence is required, cropEvidence is "unverified".
 
@@ -81,6 +83,7 @@ const definitions = {
   "--overlap": ["overlap", "overview crop", integer],
   "--box": ["boxes", "crop", parseBoxString, true], "--grid": ["grid", "crop sheet", String],
   "--refs": ["refs", "sheet", raw => raw.split(",").map(ref => ref.trim())],
+  "--threshold": ["threshold", "sheet", integer],
   "--no-auto-tile": ["autoTile", "crop", false],
   "--pack": ["pack", "crop", true], "--no-pack": ["pack", "crop", false],
   "--read": ["read", "note", true], "--meta": ["meta", "note", true],
@@ -183,7 +186,15 @@ export function parseArgs(argv) {
     }
     if (command === "sheet") {
       if (flags.grid && !SHEET_GRIDS.includes(flags.grid)) throw new Error("Invalid --grid");
-      if (flags.refs && Object.keys(flags).some(key => !["refs", "grid", "vault"].includes(key))) {
+      const diff = flags.grid === "diff";
+      if (flags.threshold !== undefined && (!diff || !flags.refs || flags.threshold < 0 || flags.threshold > 255)) {
+        throw new Error("--threshold requires --grid diff with --refs and a value in 0..255");
+      }
+      if (diff && (flags.refs?.length !== 2 || flags.refs.some(ref => !/^[0-9a-f]{8,64}$/i.test(ref)))) {
+        throw new Error("--grid diff requires two hexadecimal vault references in --refs");
+      }
+      const allowed = diff ? ["refs", "grid", "threshold", "vault"] : ["refs", "grid", "vault"];
+      if (flags.refs && Object.keys(flags).some(key => !allowed.includes(key))) {
         throw new Error("--refs cannot be combined with browse filters or --limit");
       }
     }

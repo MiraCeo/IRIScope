@@ -9,6 +9,7 @@ import { runNode } from "./run-node.mjs";
 import { IrisVault } from "../src/vault.mjs";
 import { createMcpHandler } from "../src/mcp-server.mjs";
 import { getAppImage } from "../src/app-images.mjs";
+import { appIndex, configureCatalogForTest, detailNodeIssuer, resolveConversationNode } from "../src/app-catalog.mjs";
 
 const all = { scope: "all" };
 const album = groupBy => ({ ...all, view: "images", groupBy });
@@ -322,23 +323,28 @@ test("P2-R01: a stalled continuation cannot revive a same-library snapshot evict
   assert.deepEqual((await list({ ...all, snapshotId: oldest.snapshotId })).items, oldest.items);
 });
 
-test("P2-09: evicting a physical library expires its node-bearing snapshots, including in-flight builds", async t => {
+test("P2-09: library eviction skips in-flight builds and expires the idle victim's node-bearing snapshots", async t => {
   const { list, rpc, note, vault } = setup(t, [{ projects: ["P"] }, { projects: ["Q"] }]);
   note(0, ["C"]);
   note(1);
   const page = await list({ ...folders, limit: 1 });
-  const inFlight = rpc({ ...folders, refresh: true });
   const others = Array.from({ length: 8 }, () => fixture(t, [{}]));
-  for (const other of others) {
-    process.env.AGY_IRIS_VAULT = other.vault.root;
-    await list(all);
-  }
-  process.env.AGY_IRIS_VAULT = vault.root;
+  const pressure = () => { for (const other of others) appIndex(other.vault); };
+  const original = IrisVault.prototype.loadNoteDoc;
+  const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc", function(...args) {
+    pressure(); // while the forced build is actively reading its membership
+    return original.apply(this, args);
+  });
+  const inFlight = await list({ ...folders, refresh: true });
+  assert.equal(reads.mock.callCount(), 2);
+  reads.mock.restore();
+  assert.equal(inFlight.items[0].nodeId, page.items[0].nodeId);
+  assert.equal((await list({ ...folders, snapshotId: page.snapshotId, offset: 1 })).total, 2);
+  pressure();
   const renewed = await list(folders);
   assert.notEqual(renewed.items[0].nodeId, page.items[0].nodeId);
   const stale = await rpc({ ...folders, limit: 1, snapshotId: page.snapshotId, offset: page.nextOffset });
   assert.equal(stale.result.structuredContent.error?.code, "SNAPSHOT_EXPIRED");
-  assert.equal((await inFlight).result.structuredContent.error?.code, "SNAPSHOT_EXPIRED");
   assert.equal((await list({ ...folders, nodeId: renewed.items[0].nodeId })).total, 1);
 });
 
@@ -1009,6 +1015,8 @@ test("cold aggregation shares a cancellable flight, yields between notes and doe
 });
 
 test("same-process writes invalidate only their SHA; metadata snapshots survive writes, not host changes or expiry", async t => {
+  let tick = 1;
+  t.after(configureCatalogForTest({ monotonicNow: () => tick }));
   const { dir, vault, list, rpc } = setup(t, []);
   const ingest = i => {
     const file = path.join(dir, i + ".png");
@@ -1027,9 +1035,170 @@ test("same-process writes invalidate only their SHA; metadata snapshots survive 
   assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [second.sha256]);
   assert.equal((await list(next, "A")).items[0].title, "图2");
   assert.equal((await rpc(next, "B")).error.code, -32602);
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now + 300_001);
+  let wall = Date.now() + 900_000;
+  t.mock.method(Date, "now", () => wall);
+  tick += 299_999;
+  assert.equal((await list(next, "A")).items[0].title, "图2");
+  wall -= 1_800_000;
+  tick += 300_000; // expiry is inclusive, measured from the successful replay
   assert.equal((await rpc(next, "A")).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+});
+
+test("catalog byte pressure after raw load and association build evicts idle libraries, never the active one", async t => {
+  t.after(configureCatalogForTest({ maxLibraryBytes: 32 * 1024 }));
+  const { list, rpc, note, vault } = setup(t, [{}]);
+  note(0, ["C".repeat(40_000)]);
+  const first = await list(all);
+  const large = fixture(t, [{ summary: "大".repeat(40_000) }]).vault;
+  const index = appIndex(large);
+  assert.equal(appIndex(large), index);
+  assert.equal((await rpc({ ...all, snapshotId: first.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  const small = fixture(t, [{}]).vault;
+  const before = appIndex(small);
+  appIndex(vault);
+  assert.equal(appIndex(small), before);
+  const built = await list(folders);
+  assert.equal(built.total, 1);
+  assert.equal((await list({ ...folders, snapshotId: built.snapshotId })).items[0].nodeId, built.items[0].nodeId);
+  assert.notEqual(appIndex(small), before);
+});
+
+test("a cold navigation pins its active node and library even with no evictable library", async t => {
+  t.after(configureCatalogForTest({ maxLibraries: 1, maxLibraryNodes: 1 }));
+  const { list, vault, note } = setup(t, [{}]);
+  const other = fixture(t, [{}]).vault;
+  note(0, ["A"]);
+  const active = detailNodeIssuer(vault).conversation("A");
+  const original = IrisVault.prototype.loadNoteDoc;
+  const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc", function(...args) {
+    appIndex(other); // one in-flight and one active library: no legal victim
+    detailNodeIssuer(vault).conversation("pressure");
+    return original.apply(this, args);
+  });
+  const page = await list({ ...all, nodeId: active });
+  assert.equal(reads.mock.callCount(), 1);
+  reads.mock.restore();
+  assert.equal(page.breadcrumbs.at(-1).nodeId, active);
+  assert.equal(resolveConversationNode(vault, active), "A");
+});
+
+test("snapshot admission delivers an oversized candidate once without evicting healthy snapshots", async t => {
+  t.after(configureCatalogForTest({ maxSnapshots: 1, maxSnapshotBytes: 32 * 1024 }));
+  const { list, rpc } = setup(t, [{ tags: ["small"] }, { summary: "大".repeat(40_000) }]);
+  const filtered = { ...all, tag: "small" };
+  const first = await list(filtered);
+  const large = await list({ ...all, limit: 1 });
+  assert.equal(large.nextOffset, 1);
+  const replay = { ...filtered, snapshotId: first.snapshotId };
+  assert.deepEqual((await list(replay)).items, first.items);
+  assert.equal((await rpc({ ...all, snapshotId: large.snapshotId, offset: 1 })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  await list(filtered);
+  assert.equal((await rpc(replay)).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+});
+
+test("combined snapshot bytes evict the least recently replayed page before the count cap", async t => {
+  t.after(configureCatalogForTest({ maxSnapshots: 8, maxSnapshotBytes: 48 * 1024 }));
+  const { list, rpc } = setup(t, [{ summary: "x".repeat(9000) }]);
+  const first = await list(all), second = await list(all);
+  const replay = { ...all, snapshotId: first.snapshotId };
+  await list(replay);
+  await list(all);
+  assert.deepEqual((await list(replay)).items, first.items);
+  assert.equal((await rpc({ ...all, snapshotId: second.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+});
+
+test("project decisions and hit strings refresh the snapshot budget after a successful scan", async t => {
+  t.after(configureCatalogForTest({ maxSnapshotBytes: 48 * 1024, monotonicNow: () => 0 }));
+  const { list, rpc, note } = setup(t, Array.from({ length: 16 }, () => ({ projects: ["P"] })));
+  for (let i = 0; i < 16; i++) note(i, [], [{ ...obs(null, "needle " + "x".repeat(120)), id: "s".repeat(512) }]);
+  const args = { ...album("project"), ...deep };
+  const first = await list({ ...args, limit: 1 });
+  const next = { ...args, snapshotId: first.snapshotId, offset: first.nextOffset };
+  assert.equal(first.scanned, 1);
+  const last = await list(next);
+  assert.equal(last.items.length, 15);
+  assert.equal(last.items[0].hit.id.length, 512);
+  assert.equal((await rpc(next)).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+});
+
+test("detail response keeps every issued token through delivery under node pressure", async t => {
+  t.after(configureCatalogForTest({ maxLibraryNodes: 1 }));
+  const { list, vault, note } = setup(t, [{}]);
+  note(0, ["A", "B"]);
+  const issue = detailNodeIssuer(vault).conversation;
+  const ids = [issue("A"), issue("B")];
+  const pages = await Promise.all(ids.map(nodeId => list({ ...all, nodeId })));
+  assert.deepEqual(pages.map(page => page.total), [1, 1]);
+});
+
+test("node LRU touches on issue, freeze and alias resolution; pruning drops both directions", async t => {
+  t.after(configureCatalogForTest({ maxLibraryNodes: 2, maxSnapshots: 1 }));
+  const { list, rpc, vault, note } = setup(t, [{}]);
+  note(0, ["A", "B", "C"]);
+  const issue = id => detailNodeIssuer(vault).conversation(id);
+  const a = issue("A"), b = issue("B");
+  assert.equal(issue("A"), a);
+  const c = issue("C");
+  assert.equal((await rpc({ ...all, nodeId: b })).error.code, -32602);
+  assert.equal((await list({ ...all, nodeId: a })).total, 1);
+  await list(all); // retire A's snapshot, leaving its refreshed position
+  const renewedB = issue("B");
+  assert.notEqual(renewedB, b);
+  assert.equal((await rpc({ ...all, nodeId: c })).error.code, -32602);
+  assert.equal(resolveConversationNode(vault, a), "A");
+  assert.notEqual(issue("C"), c);
+  assert.equal((await rpc({ ...all, nodeId: renewedB })).error.code, -32602);
+  assert.equal(issue("A"), a);
+});
+
+test("node pressure protects live folder rows, active navigation, breadcrumbs and whole-conversation links", async t => {
+  t.after(configureCatalogForTest({ maxLibraryNodes: 1, maxSnapshots: 1 }));
+  const { list, vault, note } = setup(t, [{ projects: ["P"] }, { projects: ["Q"] }]);
+  note(0, ["C"]);
+  note(1, ["C"]);
+  const issue = id => detailNodeIssuer(vault).conversation(id);
+  const top = await list({ ...folders, ...byName, limit: 1 });
+  issue("pressure-1");
+  const page2 = await list({ ...folders, ...byName, snapshotId: top.snapshotId, offset: 1 });
+  const project = page2.items[0].nodeId;
+  const children = await list({ ...folders, nodeId: project });
+  const child = children.items[0].nodeId;
+  issue("pressure-2");
+  const images = await list({ ...all, nodeId: child });
+  assert.deepEqual(images.breadcrumbs.map(c => c.nodeId), ["root", project, child]);
+  issue("pressure-3");
+  assert.equal(issue("C"), images.conversationNodeId);
+  assert.equal(resolveConversationNode(vault, child), "C");
+  assert.equal((await list({ ...folders, nodeId: project })).items[0].nodeId, child);
+});
+
+test("monotonic 100ms slices and exact TTL need no sleep; restoring clears nodes, snapshots and overrides", async t => {
+  let now = 0;
+  const restore = configureCatalogForTest({ monotonicNow: () => now, snapshotTtlMs: 250, maxSnapshots: 1 });
+  t.after(restore);
+  const { list, rpc, note, vault } = setup(t, [{}, {}]);
+  note(0, ["A"], [obs("A", "needle one")]);
+  note(1, ["B"], [obs("B", "needle two")]);
+  const original = IrisVault.prototype.loadNoteDoc;
+  const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc", function(...args) {
+    now += 100;
+    return original.apply(this, args);
+  });
+  const first = await list({ ...all, ...deep });
+  assert.equal(first.scanned, 1);
+  assert.equal(first.nextOffset, 1);
+  assert.equal(reads.mock.callCount(), 1);
+  now += 250;
+  assert.equal((await rpc({ ...all, ...deep, snapshotId: first.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  const snapshot = await list(all);
+  const id = detailNodeIssuer(vault).conversation("A");
+  restore();
+  assert.equal((await rpc({ ...all, snapshotId: snapshot.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  assert.equal((await rpc({ ...all, nodeId: id })).error.code, -32602);
+  const fresh = await list(all);
+  await list(all);
+  now += 1_000_000;
+  assert.deepEqual((await list({ ...all, snapshotId: fresh.snapshotId })).items, fresh.items);
 });
 
 test("hot thumbs reuse the raw projection, re-read a replaced index and verify even a same-size corrupt original", async t => {

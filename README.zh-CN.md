@@ -1,6 +1,6 @@
 [English](README.md) · 简体中文
 
-# agy-iris v0.5.6
+# agy-iris v0.5.7
 
 面向 **Antigravity（`agy`）** 的本地无损原图资料库与视觉路由插件。**IRIS**（Immutable Raw Image Store，不可变原始图像资料库）按 SHA-256 去重归档无损原图，生成带原图坐标标尺的概览与多列折叠画布，并保存带像素坐标的核验记录，便于跨会话精准复用。
 
@@ -52,6 +52,7 @@ node scripts/install.mjs
 
 ## 核心亮点
 
+* **[找出两版图片的差异](docs/guide.zh-CN.md#多图浏览与比较)**：`iris_sheet({refs:[before,after],grid:"diff"})` 并排展示前后两图，标出变化像素，空间允许时附上成对的 1:1 局部裁片。默认阈值为 8，设 `threshold:0` 可精确比较 RGBA。只有成对裁片能作为核验依据，按原图分别记录。
 * **[一张图看全局与细节](docs/guide.zh-CN.md#概览与原尺寸焦点)**：把大图和它的选区一起加入队列。能排进同一页时，辅栏建议调用一次 `iris_overview({ref,focusBoxes})`。合成图（`overview-focus`）同时显示缩放概览和 1:1 选区，只有选区能用于像素级核验。
 * **多图与多选区自动分组**：能按 1:1 拼在同页的整图用 `iris_sheet`；只选局部时用 `iris_crop`（每次最多 32 片）。每项仍保留自己的标签和引用。
 * **[看图找图](docs/guide.zh-CN.md#多图浏览与比较)**：调用 `iris_sheet({project:"report"})` 或运行 `node src/cli.mjs sheet --project report`，默认每页最多预览 12 张图。筛选浏览和等大网格预览都不会移除队列项或写入已发历史。
@@ -90,7 +91,7 @@ node scripts/install.mjs
 
 * **[6 个模型可见工具 + CLI](docs/guide.zh-CN.md#模型可见的六个工具)**：提供 `iris_inspect`、`iris_index`、`iris_sheet`、`iris_overview`（`single` / `fold` / `pages`）、`iris_crop`、`iris_note`；协商 MCP Apps 会话后增加 15 个仅 App 可见工具（含 `iris_app_manage`，共 21 个），前端打包为单个自包含 HTML。
 * **多选区 1:1 拼图**：`iris_crop` 默认（`--pack`）将多块切片拼成不超过 2000 × 2000 px 的 PNG，不缩放、不旋转，编号栏不遮挡原图像素。设 `pack: false`（CLI 用 `--no-pack`）可输出独立 PNG。读取 `outputPath` 或 `cropsDir/file`，用 `packedRegions[].region` 而非 `dst` 写笔记。MCP 按实际交付的选区分别记录 `cropEvidence`。
-* **不可变原件库（Vault v1）**：原图按 SHA-256 存入 `blobs/` 永不改写，来源与像素级观察记录存入 `notes/`，支持重建的 `index.json` 负责跨会话秒查，`thumbs/` 与 `crops/` 独立配额。
+* **不可变原件库（Vault v1）**：超过 4 MiB 的本地文件流式计算 SHA-256。原件按摘要存入 `blobs/`，永不改写。来源与观察记录存入 `notes/`，`index.json` 可重建。App 分别限制图库目录与浏览快照的内存占用。
 * **资料库位置**：默认 `~/.agy-iris-vault`，Windows 首次运行时会检查旧库。可用系统文件管理器定位原图（Windows `explorer.exe` / macOS `open -R` / Linux `xdg-open`）。
 * **[后台预热](docs/guide.zh-CN.md#后台预热)**：宿主确认挂载后，`iris_app_prewarm` 利用空闲缓存槽提前生成概览、选区切片或跨图拼图。点「冷回退 ↻」重试单项或整组，不重发草稿。在 MCP 服务环境设置 `AGY_IRIS_PREWARM=0` 即可关闭预热。
 * **缓存上限**：`crops/` 默认限制为 120 张 PNG、含校验文件共 256 MiB（`AGY_IRIS_MAX_CROP_BYTES`）。「设置」和「健康与日志」只读显示生效上限。前台未命中时在资料库锁外渲染；缩略图命中时不取缓存锁、不扫描目录。
@@ -101,7 +102,7 @@ node scripts/install.mjs
 * **已发历史**：要清空当前对话的已发记录，点「本对话已发 → 清空本对话」；要清空整个库的已发记录，点「健康与日志 → 清空全部已发历史」。两者都不影响队列、原件和笔记。
 * **[分级删除](docs/guide.zh-CN.md#资料库管理与删除)**：「快捷删除」和「删除记录」打开同一份预览。已有观察、核验记录、自定义标题或关联多个对话、项目时需二次确认。批量删除跳过已被替换的记录，删除计数异常变化时停止确认。删除影响**本库所有对话共用的整条记录**，不影响库外源文件。
 * **[离线恢复](docs/guide.zh-CN.md#校验与恢复)**：`node src/cli.mjs verify` 只读校验并输出 JSON 报告。遇到 `lockReleased:false`，保留回执并离线恢复锁。遇到 `HARDLINK_REPAIR_REQUIRED`，先停止所有访问、备份并核对现场，再执行 `rebuild-index --repair-links`，随后重新校验。
-* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.5.5 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
+* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.5.6 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
 
 ## 平台支持
 
@@ -124,7 +125,6 @@ node scripts/install.mjs
 
 ## 后续方向
 
-* **图像工具计划**：用 `iris_diff` 对比图片。
 * **工作流设想**：无需常驻进程的 `agy-iris clip` CLI、跨客户端复用、行内核验卡片，以及在宿主支持后接入 SEP-1865 `image` 块。
 
 ## 详细文档

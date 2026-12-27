@@ -318,6 +318,22 @@ test("P2-08: stable anchors survive insertion, two real rotations, retries, and 
   await assert.rejects(app("logs", { cursor: first.nextCursor, offset: 1 }), /cursor or offset/);
 });
 
+test("log cursors refresh a monotonic ten-minute idle TTL and expire exactly at the deadline", t => {
+  const { vault } = fixture(t);
+  vault.ensureLayout();
+  for (let bytes = 1; bytes <= 3; bytes++) recordOperation(vault, "crop", { bytes });
+  let time = 0;
+  const page = cursor => readOperations(vault, { cursor, limit: 1, now: () => time });
+  const first = page();
+  time = 599_999;
+  const second = page(first.nextCursor);
+  assert.equal(second.items[0].bytes, 2);
+  time = 600_000;
+  assert.equal(page(second.nextCursor).items[0].bytes, 1);
+  time += 600_000;
+  assert.throws(() => page(first.nextCursor), { code: "LOG_CURSOR_EXPIRED" });
+});
+
 test("P2-08: identical legacy lines have independent anchors and stale snapshots never silently restart", async t => {
   const { vault, current } = fixture(t);
   vault.directory(vault.logsDir, true);

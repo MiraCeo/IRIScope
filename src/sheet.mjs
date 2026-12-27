@@ -5,12 +5,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 import { packRects2D, renderPackedCanvas } from "./canvas-pack.mjs";
+import { fitImage as fit, fitScale, lookupDiffMeta, rememberDiffMeta, renderDiff } from "./diff.mjs";
 import { readGenerations } from "./governance.mjs";
-import { needsImageProbe, parseImageHeader, pixelOpsSupported } from "./headers.mjs";
+import { needsImageProbe, parseImageHeader, pixelOpsReason, pixelOpsSupported } from "./headers.mjs";
 import {
-  cacheDigest, copyRgbaRows, decodeImageFile, downscaleArea, downscaleIntegerBox,
-  drawText5x7, encodePng, fillRect, fitsDirect, planAppScale, planIntervals,
-  planScaleToBounds, renderAreaWindow, saveCacheBytes, validCache,
+  cacheDigest, copyRgbaRows, decodeImageFile, drawText5x7, encodePng, fillRect, fitsDirect,
+  planAppScale, planIntervals, renderAreaWindow, saveCacheBytes, validCache,
 } from "./imaging.mjs";
 import { indexCandidates, indexFilters, scanIndex, timestamp, uniqueRefs } from "./index-query.mjs";
 import {
@@ -18,7 +18,7 @@ import {
 } from "./shared.mjs";
 
 /**
- * @typedef {"auto"|"2x2"|"3x4"|"4x4"|"5x5"|"pack"} SheetGrid
+ * @typedef {"auto"|"2x2"|"3x4"|"4x4"|"5x5"|"pack"|"diff"} SheetGrid
  * @typedef {{blobRelPath: string, bytes: number, sourceIdentity: string}} EvidenceSource
  * @typedef {{generation: ReturnType<typeof readGenerations>, allShas: string[], allManagedNames: string[],
  *   artifacts: {name: string, width: number, height: number, sourceDigest: string}[]}} PendingPackTargets
@@ -35,17 +35,21 @@ import {
  *   idMode: "request-v1", packedRegions: PackedRegion[]}} PackedSheet
  * @typedef {SheetImage & {standalone: true, packed: false, cached: true, readId: string, blobPath: string,
  *   fitsLosslessReadFile: boolean, pixelExact: boolean, maxNoteLevel: SheetImage["noteStatus"], reason?: string}} DirectSheet
- * @typedef {{mode: "refs"|"browse", grid: SheetGrid, count: number, sheets: (GridSheet|PackedSheet|DirectSheet)[],
+ * @typedef {ManagedSheet & {before: SheetImage, after: SheetImage, threshold: number,
+ *   packedDiffRegions: {side: "before"|"after", diffId: string, slot: string, sha256: string,
+ *   ref: string, region: Rect, dst: Rect}[], sizeMismatch: boolean, identical: boolean|null}} DiffSheet
+ * @typedef {{mode: "refs"|"browse", grid: SheetGrid, count: number, sheets: (GridSheet|PackedSheet|DirectSheet|DiffSheet)[],
  *   idMode?: "request-v1", matched?: number, scanned?: number, skipped?: number, nextCursor?: string|null,
  *   lockReleased?: boolean, lockRecovery?: string, lockError?: string, retryable?: boolean}} SheetResult
- * @typedef {{grid?: SheetGrid, refs?: string[], limit?: number, cursor?: string, vaultDir?: string,
+ * @typedef {{grid?: SheetGrid, refs?: string[], threshold?: number, limit?: number, cursor?: string, vaultDir?: string,
  *   toolSummary?: string, query?: string, project?: string, tag?: string, client?: string, conversationId?: string,
  *   noteStatus?: SheetImage["noteStatus"], since?: string, until?: string, sortBy?: "lastSeenAt"|"fileMtime",
  *   includeObservations?: boolean}} SheetArgs
  * @typedef {{queries?: SheetQueries, protectedPaths?: Set<string>, page?: ReturnType<SheetQueries["prepare"]>}} SheetOptions
  */
 export const SHEET_VERSION = "sh1";
-export const SHEET_GRIDS = Object.freeze(["auto", "2x2", "3x4", "4x4", "5x5", "pack"]);
+export const SHEET_GRIDS = Object.freeze(["auto", "2x2", "3x4", "4x4", "5x5", "pack", "diff"]);
+export const DIFF_DEFAULT_THRESHOLD = 8;
 export const MAX_SHEET_ITEMS = 25;
 export const SHEET_MAX_SIDE = 2000;
 export const SHEET_MARGIN = 8;
@@ -60,6 +64,7 @@ export const SHEET_GRID_SPECS = Object.freeze({
 
 export function gridMaxLimit(grid = "auto") {
   if (!SHEET_GRIDS.includes(grid)) throw new InvalidParamsError("Invalid sheet grid");
+  if (grid === "diff") return 2;
   const layout = SHEET_GRID_SPECS[grid];
   return layout ? layout.cols * layout.rows : MAX_SHEET_ITEMS;
 }
@@ -74,6 +79,8 @@ function failure(code, message = code, details = {}) {
 
 const expired = () => failure("CURSOR_EXPIRED", "Cursor unavailable; start a new iris_sheet query");
 const common = ["grid", "vaultDir", "toolSummary"];
+const diffKeys = new Set([...common, "refs", "threshold"]);
+const validRef = ref => typeof ref === "string" && /^[0-9a-f]{8,64}$/i.test(ref);
 const browse = ["limit", "query", "project", "tag", "client", "conversationId", "noteStatus",
   "since", "until", "sortBy", "includeObservations"];
 
@@ -114,8 +121,20 @@ export class SheetQueries {
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new InvalidParamsError("Expected sheet parameters");
     const now = this.now();
     for (const [key, state] of this.#cache) if (now - state.touched >= 600_000) this.#drop(key);
-    const { refs, cursor } = args;
-    const allowed = refs !== undefined ? ["refs"] : cursor !== undefined ? ["cursor", "limit"] : browse;
+    const { refs, cursor, threshold } = args;
+    if (threshold !== undefined && (args.grid !== "diff" || refs === undefined ||
+        !Number.isSafeInteger(threshold) || threshold < 0 || threshold > 255)) {
+      throw new InvalidParamsError("threshold must be 0..255 with grid diff and refs");
+    }
+    if (args.grid === "diff") {
+      if (Reflect.ownKeys(args).some(key => !diffKeys.has(key)) || !Array.isArray(refs) || refs.length !== 2 ||
+          !Object.hasOwn(refs, 0) || !Object.hasOwn(refs, 1) || !validRef(refs[0]) || !validRef(refs[1])) {
+        throw new InvalidParamsError("grid diff requires exactly two hexadecimal refs and no browse parameters");
+      }
+      return { mode: "refs", grid: "diff", refs: [refs[0], refs[1]],
+        threshold: threshold === undefined ? DIFF_DEFAULT_THRESHOLD : threshold };
+    }
+    const allowed = refs !== undefined ? ["refs", "threshold"] : cursor !== undefined ? ["cursor", "limit"] : browse;
     const conflict = Object.keys(args).find(key => !common.includes(key) && !allowed.includes(key));
     if (conflict) {
       const mode = refs !== undefined ? "refs" : cursor !== undefined ? "cursor" : "browse";
@@ -134,7 +153,7 @@ export class SheetQueries {
         throw new InvalidParamsError(`refs must contain 1..${capacity} items for grid ${grid}`);
       }
       for (const ref of refs) {
-        if (typeof ref !== "string" || !/^[0-9a-f]{8,64}$/i.test(ref)) {
+        if (!validRef(ref)) {
           throw new InvalidParamsError("refs must be existing hexadecimal vault references (8..64 characters)");
         }
       }
@@ -338,6 +357,15 @@ export function sheetPackFileName({ width: w, height: h, placements }, pins) {
 
 function sheetPath(vault, plan, pins) {
   const { grid, width: w, height: h, placements } = plan;
+  if (grid === "diff") {
+    const key = {
+      v: SHEET_VERSION, mode: "diff", diffVersion: 1, threshold: plan.threshold,
+      slots: plan.items.map(({ sha256, width, height, exifOrientation }) =>
+        [sha256, pins.get(sha256).sourceIdentity, width, height, exifOrientation]),
+    };
+    plan.fullKey = hash({ vault: vault.physicalKey, ...key });
+    return path.join(vault.cropsDir, sheetName(key));
+  }
   const name = grid === "pack" ? sheetPackFileName(plan, pins) : sheetName({
     v: SHEET_VERSION, mode: "grid", grid, w, h,
     slots: placements.map(({ item, renderKind, reason }) =>
@@ -394,6 +422,18 @@ function describeSheet(vault, plan) {
   }
   const { grid, width, height, outputPath, cached, placements } = plan;
   const common = { standalone: false, size: `${width}x${height}`, outputPath, cached, fitsLosslessReadFile: true };
+  if (grid === "diff") {
+    const [before, after] = plan.items.map(metadata);
+    const { packedMeta, ...stats } = plan.diffMeta;
+    return {
+      ...common, packed: false, pixelExact: false, maxNoteLevel: "none",
+      before, after, threshold: plan.threshold, ...stats,
+      packedDiffRegions: packedMeta.map(entry => {
+        const { ref, sha256, title, date, noteStatus } = entry.side === "before" ? before : after;
+        return { ...entry, ref, sha256, title, date, noteStatus };
+      }),
+    };
+  }
   if (grid === "pack") return {
     ...common, packed: true, pixelExact: true, maxNoteLevel: "verified-1:1", idMode: "request-v1",
     packedRegions: placements.map(({ slot, readId, item, region, dst }) =>
@@ -407,26 +447,10 @@ function describeSheet(vault, plan) {
   };
 }
 
-function fit(src, w, h) {
-  const plan = planScaleToBounds(src.width, src.height, w, h, "auto");
-  if (plan.strategy === "native-1:1") return src;
-  if (plan.ratio?.p === 1) return downscaleIntegerBox(src, plan.ratio.q);
-  return downscaleArea(src, plan.renderedWidth, plan.renderedHeight, plan.ratio);
-}
-
 function center(src, dst, data, width) {
   const x = dst.x + Math.floor((dst.w - src.width) / 2);
   const y = dst.y + Math.floor((dst.h - src.height) / 2);
   copyRgbaRows(src, regionOf(src), data, width, x, y);
-}
-
-// Match fit()'s snapped ratios. For area-fit use the limiting axis before
-// rounding the other dimension down to an integer number of pixels.
-function fitScale(w, h, availW, availH) {
-  const { ratio } = planScaleToBounds(w, h, availW, availH);
-  if (ratio) return { p: BigInt(ratio.p), q: BigInt(ratio.q) };
-  return BigInt(availW) * BigInt(h) <= BigInt(availH) * BigInt(w)
-    ? { p: BigInt(availW), q: BigInt(w) } : { p: BigInt(availH), q: BigInt(h) };
 }
 
 // Use the actual header-free cell on both axes, including non-square grids.
@@ -490,6 +514,19 @@ function readPixels(vault, item, renderKind, thumbGen) {
 
 function renderOne(vault, plan, generation, pins) {
   const { width, height, placements, grid } = plan;
+  const strict = grid === "pack" || grid === "diff";
+  if (grid === "diff") {
+    try {
+      const [before, after] = plan.items;
+      const { png, ...geometry } = renderDiff(before, after, plan.threshold, item => readPixels(vault, item));
+      Object.assign(plan, geometry);
+      return { png, digest: cacheDigest(plan.outputPath, png) };
+    } catch (err) {
+      recheck(vault, generation, pins);
+      if (err.code === "RENDER_FAILED") throw err;
+      throw failure("RENDER_FAILED", "Could not render diff image", { reason: "CORRUPT" });
+    }
+  }
   let degraded = false;
   const paint = (placement, data, stride, x, y) => {
     const { item, dst, region, renderKind } = placement;
@@ -499,7 +536,7 @@ function renderOne(vault, plan, generation, pins) {
       src = readPixels(vault, item, renderKind, generation.thumbGen);
     } catch {
       recheck(vault, generation, pins);
-      if (grid === "pack") throw failure("RENDER_FAILED", "Could not decode packed image");
+      if (strict) throw failure("RENDER_FAILED", "Could not decode packed image");
       degraded = true;
       placement.renderKind = "placeholder";
       placement.reason = "CORRUPT";
@@ -531,18 +568,18 @@ function checkDelete(vault, expected) {
 
 // A direct blob bypasses the decoder but not CAS verification. Verify direct
 // and legacy headers outside the lock, then bind that read to the locked pin.
-function probe(vault, item, page) {
+function probe(vault, item, page, strict) {
   try {
     item.probedIdentity = sourceFileIdentity(vault.absPath(item.blobRelPath));
     Object.assign(item, vault.verifyBlob(item));
   } catch (err) {
     checkDelete(vault, page);
-    if (page.grid === "pack") throw failure("RENDER_FAILED", "Could not verify packed image");
     item.reason = err.code ? "UNREADABLE" : "CORRUPT";
+    if (strict) throw failure("RENDER_FAILED", "Could not verify sheet source", { reason: item.reason });
   }
 }
 
-function pinSources(vault, sources, pack) {
+function pinSources(vault, sources, strict) {
   const pins = new Map();
   for (const item of sources.values()) {
     const { sha256, blobRelPath, bytes } = item;
@@ -552,7 +589,7 @@ function pinSources(vault, sources, pack) {
       sourceIdentity = sourceFileIdentity(file, bytes);
     } catch {
       if (item.probedIdentity && !item.reason) throw missingSource();
-      if (pack) throw failure("RENDER_FAILED", "Could not pin packed image");
+      if (strict) throw failure("RENDER_FAILED", "Could not pin sheet source", { reason: "UNREADABLE" });
       // A truncated but private original can still be pinned for a badge.
       // Never read bytes from missing, linked or otherwise unsafe originals.
       try { if (file) sourceIdentity = sourceFileIdentity(file); } catch { /* unavailable */ }
@@ -585,24 +622,39 @@ function requireReleased(status) {
 function renderSheetBatch(vault, page, items, grid, protectedPaths) {
   const sources = new Map(items.map(item => [item.sha256, item]));
   const ordered = items.map(item => sources.get(item.sha256));
-  for (const item of sources.values()) if (needsImageProbe(item)) probe(vault, item, page);
+  const strict = grid === "pack" || grid === "diff";
+  for (const item of sources.values()) {
+    if (needsImageProbe(item)) probe(vault, item, page, strict);
+    if (strict && (item.reason || !pixelOpsSupported(item))) {
+      throw failure("RENDER_FAILED", "Unsupported sheet source", { reason: item.reason ?? pixelOpsReason(item) });
+    }
+  }
 
   const pack = grid === "pack";
-  let plans = pack ? planSheetPack(ordered) : null;
+  let plans = grid === "diff" ? [{ grid, items: ordered, threshold: page.threshold }] : null;
   if (pack) {
+    plans = planSheetPack(ordered);
     for (const plan of plans) {
       if (!plan.standalone) continue;
       const item = sources.get(plan.item.sha256);
-      if (!item.probedIdentity) probe(vault, item, page);
+      if (!item.probedIdentity) probe(vault, item, page, strict);
     }
   }
 
   let generation, evidenceSources, managed;
   const reserved = () => new Set([...(protectedPaths ?? []), ...managed.map(p => p.outputPath)]);
   const hit = plan => validCache(vault, plan.outputPath, plan.width, plan.height);
+  const matches = (file, width, height, digest) => validCache(vault, file, width, height) &&
+    fs.readFileSync(vault.absPath(file + ".sha256"), "utf8") === digest;
 
   function checkPages() {
-    for (const plan of managed) plan.cached = hit(plan);
+    for (const plan of managed) {
+      if (grid === "diff") {
+        const warm = lookupDiffMeta(plan.fullKey, generation, (w, h, digest) => matches(plan.outputPath, w, h, digest));
+        if (warm) Object.assign(plan, warm);
+        plan.cached = Boolean(warm);
+      } else plan.cached = hit(plan);
+    }
     const missing = managed.filter(p => !p.cached);
     if (missing.length) return { missing };
     vault.pruneCrops(reserved(), { touch: true });
@@ -613,7 +665,7 @@ function renderSheetBatch(vault, page, items, grid, protectedPaths) {
   // work or second lock. Direct-only packs never even create crops/.
   const initial = vault.withLock(() => {
     generation = checkDelete(vault, page);
-    evidenceSources = pinSources(vault, sources, pack);
+    evidenceSources = pinSources(vault, sources, strict);
     plans ??= [planGrid(vault, ordered, grid, generation.thumbGen)];
     managed = plans.filter(p => !p.standalone);
     if (!managed.length) return {};
@@ -633,8 +685,8 @@ function renderSheetBatch(vault, page, items, grid, protectedPaths) {
     })),
   } : undefined;
 
-  // 2. Exactly one decoded original per painter invocation. Only encoded
-  // outputs survive between pages, including a bounded retry for peer eviction.
+  // 2. Decode outside the lock. Only encoded outputs survive between pages,
+  // including a bounded retry for peer eviction.
   function render({ joined = false } = {}) {
     const rendered = new Map();
     let status = initial;
@@ -662,6 +714,13 @@ function renderSheetBatch(vault, page, items, grid, protectedPaths) {
         const toWrite = new Map(), evicted = [];
         for (const plan of managed) {
           const file = plan.outputPath;
+          if (grid === "diff") {
+            // A cold restart can avoid rewriting an identical PNG, but the
+            // decode and diff already ran, so this is never a warm hit.
+            const bytes = rendered.get(file);
+            if (!matches(file, plan.width, plan.height, bytes.digest)) toWrite.set(file, bytes);
+            continue;
+          }
           plan.cached = toWrite.has(file) || hit(plan);
           if (plan.cached) continue;
           if (rendered.has(file)) toWrite.set(file, rendered.get(file));
@@ -680,6 +739,10 @@ function renderSheetBatch(vault, page, items, grid, protectedPaths) {
           if (!saveCacheBytes(vault, file, png, { deleteGen, cropGen, digest })) throw cacheBusy();
         }
         vault.pruneCrops(paths, { touch: true });
+        if (grid === "diff") {
+          const [plan] = managed;
+          rememberDiffMeta(plan, generation, rendered.get(plan.outputPath).digest);
+        }
         return {};
       });
     }

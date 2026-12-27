@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../scripts/deployment.mjs";
-import { releaseAtLeast, upgradeCases } from "./upgrade-vault.mjs";
+import { release057Modules, releaseAtLeast, upgradeCases } from "./upgrade-vault.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const worker = fileURLToPath(new URL("fixtures/interrupted-install.mjs", import.meta.url));
@@ -47,7 +47,7 @@ function setup(t, legacy = false) {
     save(config, legacyConfig);
     for (const mod of ["app-router", "app-catalog", "app-upload", "app-images", "image-worker", "prewarm",
       "operation-log", "index-query", "consumption", "config", "governance", "conversation-aliases", "crop-evidence", "cache-maintenance",
-      "canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping"]) {
+      "canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules]) {
       fs.unlinkSync(path.join(target, "src", mod + ".mjs"));
     }
     for (const name of ["plugin.json", "package.json"]) {
@@ -326,7 +326,7 @@ for (const phase of ["unchanged", "partial", "committed"]) {
 }
 
 for (const { rev, version, load } of upgradeCases) {
-  test(`${rev.slice(0, 7)} v${version} → v0.5.6: interrupted in-place upgrades retain exact historical evidence on either side of manifest publication`,
+  test(`${rev.slice(0, 7)} v${version} → v0.5.7: interrupted in-place upgrades retain exact historical evidence on either side of manifest publication`,
     t => interruptedUpgrade(t, version, load));
 }
 
@@ -344,19 +344,21 @@ async function interruptedUpgrade(t, version, load) {
     assert.equal(Boolean(before.src["verified-scope.mjs"]), releaseAtLeast(version, "0.5.3"));
     assert.equal(Boolean(before.src["sheet.mjs"]), releaseAtLeast(version, "0.5.4"));
     assert.equal(Boolean(before.src["pack-grouping.mjs"]), releaseAtLeast(version, "0.5.5"));
+    for (const mod of release057Modules) {
+      assert.equal(Boolean(before.src[mod + ".mjs"]), releaseAtLeast(version, "0.5.7"), mod);
+    }
     run(state, phase);
     const record = json(tx);
     assert.equal(record.oldManifestDigest, before[manifest]);
     assert.deepEqual(snapshot(record.backupPath), before);
     const live = snapshot(target);
     assert.equal(live[manifest], phase === "committed" ? record.newManifestDigest : record.oldManifestDigest);
-    assert.equal(json(path.join(target, manifest)).version, phase === "committed" ? "0.5.6" : version);
+    assert.equal(json(path.join(target, manifest)).version, phase === "committed" ? "0.5.7" : version);
     if (phase === "committed") {
-      assert.equal(live.src["governance.mjs"], sha(fs.readFileSync(path.join(root, "src/governance.mjs"))));
-      assert.equal(live.src["conversation-history.mjs"], sha(fs.readFileSync(path.join(root, "src/conversation-history.mjs"))));
-      assert.equal(live.src["verified-scope.mjs"], sha(fs.readFileSync(path.join(root, "src/verified-scope.mjs"))));
-      assert.equal(live.src["sheet.mjs"], sha(fs.readFileSync(path.join(root, "src/sheet.mjs"))));
-      assert.equal(live.src["pack-grouping.mjs"], sha(fs.readFileSync(path.join(root, "src/pack-grouping.mjs"))));
+      for (const mod of ["governance", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules]) {
+        const name = mod + ".mjs";
+        assert.equal(live.src[name], sha(fs.readFileSync(path.join(root, "src", name))), name);
+      }
       assert.notEqual(live.assets["app.html"], before.assets["app.html"]);
       assert.equal(live.assets["app.html"], sha(fs.readFileSync(path.join(root, "assets/app.html"))));
     }
@@ -400,7 +402,7 @@ test("CLI: migration success survives simultaneous staging cleanup and deploy un
   assert.equal(receipt.published, true);
   assert.equal(receipt.mode, "in-place");
   assert.equal(receipt.targetDir, state.target);
-  assert.equal(receipt.version, "0.5.6");
+  assert.equal(receipt.version, "0.5.7");
   assert.equal(receipt.cleanupCompleted, false);
   assert.equal(receipt.lockReleased, false);
   assert.equal(receipt.retryable, false);

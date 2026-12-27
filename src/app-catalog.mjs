@@ -27,14 +27,86 @@ const root = { kind: "root", nodeId: "root", nameKey: "library", name: "Image li
 const libraries = new Map();
 const snapshots = new Map();
 
+export const MAX_CATALOG_LIBRARIES = 8;
+export const MAX_CATALOG_LIBRARY_BYTES = 32 * 1024 * 1024;
+export const MAX_LIBRARY_NODES = 4096;
+export const MAX_CATALOG_SNAPSHOTS = 32;
+export const MAX_CATALOG_SNAPSHOT_BYTES = 24 * 1024 * 1024;
+export const SNAPSHOT_TTL_MS = 300_000;
+const defaults = {
+  monotonicNow: () => performance.now(),
+  maxLibraries: MAX_CATALOG_LIBRARIES, maxLibraryBytes: MAX_CATALOG_LIBRARY_BYTES, maxLibraryNodes: MAX_LIBRARY_NODES,
+  maxSnapshots: MAX_CATALOG_SNAPSHOTS, maxSnapshotBytes: MAX_CATALOG_SNAPSHOT_BYTES, snapshotTtlMs: SNAPSHOT_TTL_MS,
+};
+let limits = defaults;
+
+export function configureCatalogForTest(overrides = {}) {
+  function reset(options) {
+    limits = options;
+    libraries.clear();
+    snapshots.clear();
+  }
+  reset({ ...defaults, ...overrides });
+  return () => reset(defaults);
+}
+
+// Estimates, not wire lengths or V8 heap measurements. Charge two bytes per
+// UTF-16 code unit, container/entry overhead and retained typed arrays. Count
+// shared objects (notably project album items) only once within a projection.
+function estimate(value, seen = new Set(), depth = 0) {
+  if (typeof value === "string") return 16 + 2 * value.length;
+  if (!value || typeof value !== "object" || seen.has(value)) return 8;
+  if (depth > 64) return 1 << 30; // deeply nested unknown index extensions
+  seen.add(value);
+  if (ArrayBuffer.isView(value)) return 64 + value.byteLength;
+  let bytes = 48;
+  if (value instanceof Map) {
+    for (const [key, entry] of value) bytes += 32 + estimate(key, seen, depth + 1) + estimate(entry, seen, depth + 1);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) bytes += 8 + estimate(entry, seen, depth + 1);
+  } else {
+    for (const key of Object.keys(value)) bytes += 8 + 2 * key.length + estimate(value[key], seen, depth + 1);
+  }
+  return bytes;
+}
+
+// Raw projections and association maps are immutable. Charge them once at
+// publication, not once per cache lookup (including every thumbnail).
+function estimateLibraryBytes(state) {
+  const oldIndex = state.catalog && state.index !== state.catalog.index ? state.catalog.indexBytes : 0;
+  return 256 + (state.indexBytes ?? 0) + oldIndex + (state.catalog?.linkBytes ?? 0) +
+    (state.aliasBytes ?? 0) + state.dirty.size * 176 + state.nodeBytes;
+}
+
+function estimateSnapshotBytes(page) {
+  // Include the frozen items even if their index is later replaced. Never
+  // follow the reference to the library or an in-progress scan.
+  const { state, flight, bytes, touched, ...projection } = page;
+  return estimate(projection);
+}
+
+function enforceLibraryBudget(activeId) {
+  let bytes = 0;
+  for (const state of libraries.values()) bytes += estimateLibraryBytes(state);
+  // A single traversal also terminates when every potential victim is busy.
+  for (const [id, state] of libraries) {
+    if (libraries.size <= limits.maxLibraries && bytes <= limits.maxLibraryBytes) break;
+    if (id === activeId || state.flight || state.active.size) continue;
+    bytes -= estimateLibraryBytes(state);
+    invalidateCatalog(id);
+  }
+}
+
+function newLibrary({ nodes = new Map(), ids = new Map(), nodeBytes = 0 } = {}) {
+  return { nodes, ids, nodeBytes, dirty: new Set(), active: new Set(), catalogRev: 0 };
+}
+
 export function invalidateCatalog(id, { keepNodes = false } = {}) {
   const previous = libraries.get(id);
   // A deletion retires all data and snapshots. Keep only issued navigation
   // addresses so the next unfiltered membership check can report nodeMissing.
-  if (keepNodes && previous) {
-    const { nodes, ids } = previous;
-    libraries.set(id, { nodes, ids, dirty: new Set(), catalogRev: 0 });
-  } else libraries.delete(id);
+  if (keepNodes && previous) libraries.set(id, newLibrary(previous));
+  else libraries.delete(id);
   for (const [key, page] of snapshots) if (page.vault === id) snapshots.delete(key);
 }
 
@@ -42,15 +114,11 @@ function library(vault) {
   const id = vault.physicalKey;
   const { deleteGen } = readGenerations(vault.root);
   if (libraries.has(id) && libraries.get(id).deleteGen !== deleteGen) invalidateCatalog(id, { keepNodes: true });
-  const state = libraries.get(id) ?? { nodes: new Map(), ids: new Map(), dirty: new Set(), catalogRev: 0 };
+  const state = libraries.get(id) ?? newLibrary();
   state.deleteGen = deleteGen;
   libraries.delete(id);
   libraries.set(id, state);
-  if (libraries.size > 8) {
-    // A snapshot is only usable while its issuer can still resolve its IDs.
-    const oldest = libraries.keys().next().value;
-    invalidateCatalog(oldest);
-  }
+  enforceLibraryBudget(id);
   return state;
 }
 
@@ -68,7 +136,9 @@ function raw(vault, state, version, force) {
   const index = vault.loadIndexRaw({ forApp: true });
   if (indexVersion(vault) !== version) fail("CATALOG_CHANGED");
   state.index = index;
+  state.indexBytes = estimate(index);
   state.rawVersion = version;
+  enforceLibraryBudget(vault.physicalKey);
   return index;
 }
 
@@ -98,14 +168,16 @@ export function appAliases(vault, identity = aliasIdentity(vault.root)) {
     const aliases = readAliases(vault.root);
     if (aliases.identity !== identity) fail("CATALOG_CHANGED");
     state.aliases = aliases;
+    state.aliasBytes = estimate(aliases);
+    enforceLibraryBudget(vault.physicalKey);
   }
   return state.aliases;
 }
 
 const maxBytes = 4 * 1024 * 1024, maxNotes = 128;
 const defer = Symbol("next slice");
-const slice = () => ({ bytes: 0, notes: 0, deadline: performance.now() + 100 });
-const full = b => b.notes >= maxNotes || b.bytes >= maxBytes || (b.notes > 0 && performance.now() >= b.deadline);
+const slice = () => ({ bytes: 0, notes: 0, deadline: limits.monotonicNow() + 100 });
+const full = b => b.notes >= maxNotes || b.bytes >= maxBytes || (b.notes > 0 && limits.monotonicNow() >= b.deadline);
 
 // As in bindHeader, never accept a contradiction. Unlike the write path,
 // neither v1 projection needs to supply missing legacy fields to the other.
@@ -189,6 +261,7 @@ async function build(vault, state, rev, force, signal) {
   await yieldTurn(undefined, { signal });
   checkRevision();
   const index = raw(vault, state, rev.version, force);
+  const indexBytes = state.indexBytes;
   const previous = !force && !rev.pending.length && state.generation === rev.version ? state.catalog : null;
   const links = new Map(), counts = new Map(), pending = new Set(rev.pending);
   let unresolvedCount = 0, budget = slice();
@@ -216,9 +289,12 @@ async function build(vault, state, rev, force, signal) {
     stamp: rev.stamp, aliasIdentity: rev.aliases, catalogRev };
   // An older incremental build must not supersede a forced recheck.
   if (state.flight?.controller.signal !== signal) return catalog;
+  catalog.indexBytes = indexBytes;
+  catalog.linkBytes = estimate([links, counts, catalog.shortIds]);
   state.catalog = catalog;
   state.generation = pending.size ? null : rev.version;
   state.dirty.clear();
+  enforceLibraryBudget(vault.physicalKey);
   return catalog;
 }
 
@@ -266,6 +342,51 @@ async function catalogFor(vault, state, force, signal) {
   }
 }
 
+function expireSnapshots(now) {
+  for (const [id, page] of snapshots) if (now >= page.touched + limits.snapshotTtlMs) snapshots.delete(id);
+}
+
+function touchNode(state, id) {
+  const node = state?.nodes.get(id);
+  if (node) {
+    state.nodes.delete(id);
+    state.nodes.set(id, node);
+  }
+  return node;
+}
+
+// Charge both Map entries, including membership proof space even if the
+// opaque token was issued before its first membership check.
+const nodeBytes = node => 448 + 2 * (node.identity.length + (node.project?.length ?? 0) + (node.conversationId?.length ?? 0));
+
+// Never prune inside folders(): even rows beyond the wire page may be
+// requested again. Protect in-flight navigations across asynchronous reads.
+function pruneNodes(state, activeNodeId, output, issued) {
+  if (state.nodes.size <= limits.maxLibraryNodes) return;
+  const keep = new Set(issued);
+  keep.add(activeNodeId);
+  function protect(data) {
+    keep.add(data?.conversationNodeId);
+    for (const crumb of data?.breadcrumbs ?? []) keep.add(crumb.nodeId);
+  }
+  function protectPage(page) {
+    keep.add(page.nodeId);
+    protect(page.data);
+    if (page.folder) for (const row of page.rows) keep.add(row.entry.nodeId);
+  }
+  protect(output);
+  for (const item of output?.items ?? []) if (item.nodeId) keep.add(item.nodeId);
+  for (const { page } of state.active) protectPage(page);
+  for (const page of snapshots.values()) if (page.state === state) protectPage(page);
+  for (const [id, node] of state.nodes) {
+    if (state.nodes.size <= limits.maxLibraryNodes) break;
+    if (keep.has(id)) continue;
+    state.nodes.delete(id);
+    state.ids.delete(node.identity);
+    state.nodeBytes -= nodeBytes(node);
+  }
+}
+
 // Tokens carry membership only. A subset's title must never be written to
 // the whole-conversation node, even when issued as a navigation shortcut.
 function issue(state, { kind, project, conversationId, whole }, memberSha) {
@@ -274,8 +395,10 @@ function issue(state, { kind, project, conversationId, whole }, memberSha) {
   if (!nodeId) {
     nodeId = key();
     state.ids.set(identity, nodeId);
-    state.nodes.set(nodeId, { kind, project, conversationId, whole, nodeId });
-  }
+    const node = { kind, project, conversationId, whole, nodeId, identity };
+    state.nodes.set(nodeId, node);
+    state.nodeBytes += nodeBytes(node);
+  } else touchNode(state, nodeId);
   if (kind === "conversation" && memberSha) state.nodes.get(nodeId).memberSha = memberSha;
   return nodeId;
 }
@@ -284,16 +407,27 @@ function issue(state, { kind, project, conversationId, whole }, memberSha) {
 // opening a conversation will prove membership before any alias edits.
 export function detailNodeIssuer(vault) {
   const state = library(vault);
+  // One issuer serves one bounded detail response. Issuing a later source
+  // must not retire an address already included in the same response.
+  const issued = new Set();
+  const address = descriptor => {
+    const id = issue(state, descriptor);
+    issued.add(id);
+    expireSnapshots(limits.monotonicNow());
+    pruneNodes(state, id, undefined, issued);
+    enforceLibraryBudget(vault.physicalKey);
+    return id;
+  };
   return {
-    conversation: id => issue(state, { kind: "conversation", conversationId: id, whole: true }),
-    unlinked: project => issue(state, { kind: "unlinked", project, conversationId: null }),
+    conversation: id => address({ kind: "conversation", conversationId: id, whole: true }),
+    unlinked: project => address({ kind: "unlinked", project, conversationId: null }),
   };
 }
 
 // Recheck an actual member under the write lock. A stale token alone (or
 // the host's current conversation) cannot create an orphan alias.
 export function resolveConversationNode(vault, nodeId) {
-  const node = libraries.get(vault.physicalKey)?.nodes.get(nodeId);
+  const node = touchNode(libraries.get(vault.physicalKey), nodeId);
   if (node?.kind !== "conversation" || !node.memberSha) fail("INVALID_ALIAS_NODE");
   const item = appIndex(vault).items[node.memberSha];
   if (!item || vault.pendingFiles().some(file => path.basename(file, ".json") === node.memberSha)) fail("INVALID_ALIAS_NODE");
@@ -606,17 +740,15 @@ function options(args, host) {
   return { scope, nodeId, folder, groupBy, sortBy, order, tokens, deep, identity, host };
 }
 
-async function freeze(vault, args, opts, signal) {
-  const { scope, nodeId, folder, groupBy, sortBy, deep, host } = opts;
-  const state = library(vault);
-  const node = nodeId === "root" ? root : state.nodes.get(nodeId);
+async function freeze(vault, args, page, signal) {
+  const { state, scope, nodeId, folder, groupBy, sortBy, deep, host } = page;
+  const node = nodeId === "root" ? root : touchNode(state, nodeId);
   if (!node || (folder && !["root", "project"].includes(node.kind))) invalid("Unknown or incompatible node");
   const scoped = scope === "conversation";
-  const conversation = scoped ? host : node.conversationId;
+  const conversation = page.conversation = scoped ? host : node.conversationId;
   if (sortBy === "conversationActivity" && !scoped && !conversation) invalid("Requires a conversation");
-  const data = { conversationScoped: scoped && !!host, breadcrumbs: [root] };
-  const page = { ...opts, vault: vault.physicalKey, state, conversation, data, rows: [], scanned: 0, matched: 0, skipped: 0 };
-  if (scoped && !host) return page;
+  const data = page.data = { conversationScoped: scoped && !!host, breadcrumbs: [root] };
+  if (scoped && !host) return;
 
   // Plain all/project image lists must not open thousands of unrelated notes
   // before the first deep-search slice. Only membership queries need links.
@@ -646,11 +778,11 @@ async function freeze(vault, args, opts, signal) {
   // invalidate a breadcrumb; an empty facet/search result is not proof.
   if (folder) {
     data.breadcrumbs = breadcrumbs(state, node);
-    const { rows, present } = folders(state, catalog, node, args, opts, resolveTitle);
+    const { rows, present } = folders(state, catalog, node, args, page, resolveTitle);
     page.rows = rows;
     if (!present) data.nodeMissing = true;
   } else {
-    const { rows, intersection, best } = images(catalog, node, args, conversation, opts);
+    const { rows, intersection, best } = images(catalog, node, args, conversation, page);
     page.rows = rows;
     if (node !== root && !intersection) data.nodeMissing = true;
     // A previously issued folder can stay open while its old lead moves
@@ -668,13 +800,12 @@ async function freeze(vault, args, opts, signal) {
   if (groupBy === "project") {
     page.rows = projectRows(page.rows);
     if (deep) page.decisions = new Map();
-  } else sortRows(page.rows, opts);
+  } else sortRows(page.rows, page);
   if (folder) {
     data.groupCounts = { projects: 0, conversations: 0, unlinked: 0 };
     for (const { entry } of page.rows) data.groupCounts[entry.group]++;
   }
   if (!deep) page.scanned = page.matched = page.rows.length;
-  return page;
 }
 
 // Even a bounded string can be a V8 slice of the entire observation (notably
@@ -755,18 +886,39 @@ async function searchRows(vault, page, offset, limit, signal) {
     page.flight = flight = { offset, controller, users: 0 };
     flight.promise = scan(vault, page, offset, limit, controller.signal).finally(() => {
       if (page.flight === flight) page.flight = null;
+      // A cancelled project scan can finish a decision after its last
+      // subscriber has gone. Account for it without extending the TTL.
+      if (controller.signal.aborted && snapshots.get(page.snapshotId) === page) retain(page, false);
     });
   }
   return subscribe(flight, signal);
 }
 
-function retain(id, page) {
-  // A cold build or scan may have outlived eviction and even re-opening.
-  if (libraries.get(page.vault) !== page.state) fail("SNAPSHOT_EXPIRED");
+function retain(page, renew = true) {
+  const id = page.snapshotId, now = limits.monotonicNow();
+  expireSnapshots(now);
+  // Never resurrect an evicted library or a stalled continuation, even
+  // if the same library has since been reopened.
+  if (libraries.get(page.vault) !== page.state || (page.touched !== undefined && snapshots.get(id) !== page)) {
+    if (renew) fail("SNAPSHOT_EXPIRED");
+    return;
+  }
+  // Deep scans can grow a snapshot on each page. Check the new estimate
+  // *before* sacrificing any healthy snapshots for this candidate.
+  const bytes = !page.deep && page.bytes !== undefined ? page.bytes : estimateSnapshotBytes(page);
+  if (!renew && bytes === page.bytes) return;
   snapshots.delete(id);
-  page.touched = Date.now();
+  if (limits.maxSnapshots < 1 || bytes > limits.maxSnapshotBytes) return;
+  let total = bytes;
+  for (const other of snapshots.values()) total += other.bytes;
+  for (const [key, other] of snapshots) {
+    if (snapshots.size < limits.maxSnapshots && total <= limits.maxSnapshotBytes) break;
+    snapshots.delete(key);
+    total -= other.bytes;
+  }
+  page.bytes = bytes;
+  if (renew) page.touched = now;
   snapshots.set(id, page);
-  if (snapshots.size > 32) snapshots.delete(snapshots.keys().next().value);
 }
 
 // paginate owns the wire budget, including the actual escaped JSON-RPC id.
@@ -774,15 +926,38 @@ export async function listCatalog(vault, args, host, signal, paginate) {
   signal?.throwIfAborted();
   const opts = options(args, host);
   const { offset = 0, limit = opts.folder ? 24 : 48 } = args;
-  for (const [id, page] of snapshots) if (Date.now() - page.touched >= 300_000) snapshots.delete(id);
+  expireSnapshots(limits.monotonicNow());
   const snapshotId = args.snapshotId ?? key();
   let page = snapshots.get(snapshotId);
   if (args.snapshotId) {
     if (!page) fail("SNAPSHOT_EXPIRED");
     if (page.vault !== vault.physicalKey || opts.identity !== page.identity) invalid("Snapshot context mismatch");
     if (library(vault) !== page.state) fail("SNAPSHOT_EXPIRED");
-  } else page = await freeze(vault, args, opts, signal);
+  } else {
+    page = { ...opts, snapshotId, vault: vault.physicalKey, state: library(vault), rows: [], scanned: 0, matched: 0, skipped: 0 };
+  }
+  // Pin each caller separately: two continuations can share the same page
+  // and one can finish or be cancelled while the other is still reading.
+  const request = { page };
+  page.state.active.add(request);
+  let output;
+  try {
+    if (!args.snapshotId) await freeze(vault, args, page, signal);
+    output = await deliver(vault, page, offset, limit, signal, paginate);
+    return output;
+  } finally {
+    const { state } = page;
+    state.active.delete(request);
+    if (libraries.get(page.vault) === state) {
+      if (!output && page.deep && snapshots.get(snapshotId) === page) retain(page, false);
+      pruneNodes(state, page.nodeId, output);
+      enforceLibraryBudget(page.vault);
+    }
+  }
+}
 
+async function deliver(vault, page, offset, limit, signal, paginate) {
+  const { snapshotId } = page;
   const rows = page.deep ? await searchRows(vault, page, offset, limit, signal) : page.rows;
   signal?.throwIfAborted();
   vault.assertNoDeletePending();
@@ -803,8 +978,6 @@ export async function listCatalog(vault, args, host, signal, paginate) {
   } else data.nextOffset = next;
   // An external deletion can race projection of this page's record IDs.
   if (readGenerations(vault.root).deleteGen !== page.state.deleteGen) fail("SNAPSHOT_EXPIRED");
-  // A running scan can outlive its own snapshot even within the same library.
-  if (args.snapshotId && snapshots.get(snapshotId) !== page) fail("SNAPSHOT_EXPIRED");
-  retain(snapshotId, page);
+  retain(page);
   return data;
 }

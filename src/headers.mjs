@@ -17,7 +17,9 @@ export const MIME_BY_FORMAT = {
 
 export const MAX_DECODE_PIXELS = 64_000_000;
 export const MAX_DECODE_FILE_BYTES = 100 * 1024 * 1024;
+export const STREAM_HASH_THRESHOLD = 4 * 1024 * 1024;
 
+const HEADER_WINDOW_BYTES = 64 * 1024;
 const MAX_JPEG_DECODER_BYTES = 1024 ** 3;
 const MAX_PNG_ROWS = 1_000_000;
 const MAX_PNG_CHUNKS = 100_000;
@@ -60,8 +62,7 @@ function withInputFile(filePath, decode, fn) {
     const bytes = Number(stat.size);
     if (!Number.isSafeInteger(bytes)) throw new Error("File size is not representable");
     if (bytes > MAX_DECODE_FILE_BYTES && typeof decode === "function") {
-      const readAt = (pos, n) => readExact(fd, pos, n);
-      decode = decode({ ...parseImageHeader(readAt(0, 64 * 1024), bytes, readAt), bytes });
+      decode = decode({ ...readFileHeader(fd, bytes), bytes });
     }
     if (decode && bytes > MAX_DECODE_FILE_BYTES) {
       throw new Error(
@@ -96,6 +97,20 @@ export function readDecodeBuffer(filePath) {
   return withInputFile(filePath, true, (fd, { bytes }) => readExact(fd, 0, bytes));
 }
 
+// end is a validated file length or the (possibly smaller) RIFF boundary.
+// Bound by subtraction before allocating, including for skipped APP payloads.
+function headerWindow(readAt, offset, end) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > end) return null;
+  const length = Math.min(HEADER_WINDOW_BYTES, end - offset);
+  const buf = readAt?.(offset, length);
+  return Buffer.isBuffer(buf) && buf.length === length ? buf : null;
+}
+
+function readFileHeader(fd, bytes) {
+  const readAt = (offset, length) => readExact(fd, offset, length);
+  return parseImageHeader(headerWindow(readAt, 0, bytes), bytes, readAt);
+}
+
 // Small files have a single, immutable in-memory snapshot. Large inputs are
 // hashed while being spooled; a read-only SHA lookup needs no temporary file.
 // On success, ownership of stagedPath (if present) passes to the caller.
@@ -105,7 +120,7 @@ export function probeImageFile(filePath, { decode = false, stagePath, forceStrea
     return withInputFile(filePath, decode, (fd, info) => {
       const { bytes } = info;
       const hash = crypto.createHash("sha256");
-      if (!forceStream && bytes <= MAX_DECODE_FILE_BYTES) {
+      if (!forceStream && bytes <= STREAM_HASH_THRESHOLD) {
         const buf = readExact(fd, 0, bytes);
         return { ...info, buf, header: parseImageHeader(buf), sha256: hash.update(buf).digest("hex") };
       }
@@ -129,8 +144,7 @@ export function probeImageFile(filePath, { decode = false, stagePath, forceStrea
           }
         }
         if (stagedFd !== undefined) fs.fsyncSync(stagedFd);
-        const readAt = (pos, n) => readExact(stagedFd ?? fd, pos, n);
-        const header = parseImageHeader(readAt(0, Math.min(bytes, 64 * 1024)), bytes, readAt);
+        const header = readFileHeader(stagedFd ?? fd, bytes);
         return { ...info, stagedPath, header, sha256: hash.digest("hex") };
       } finally {
         if (stagedFd !== undefined) fs.closeSync(stagedFd);
@@ -296,10 +310,10 @@ function parseWebp(buf, fileBytes, readAt) {
   // Refill at the next needed header or pad byte, not once per tiny chunk.
   let start = 0, window = buf;
   function range(pos, n) {
+    if (pos < start || pos > riffEnd - n) return null;
     if (pos + n > start + window.length) {
-      const length = Math.min(riffEnd - pos, 64 * 1024);
-      window = readAt?.(pos, length);
-      if (window?.length !== length) return null;
+      window = headerWindow(readAt, pos, riffEnd);
+      if (!window) return null;
       start = pos;
     }
     return window.subarray(pos - start, pos - start + n);
@@ -474,11 +488,10 @@ function parseJpeg(buf, fileBytes, readAt) {
   // indexOf within each window instead of issuing one readAt per byte.
   let start = 0, window = buf;
   function ensure(pos, n) {
-    if (pos + n > fileBytes) return false;
+    if (pos < start || pos > fileBytes - n) return false;
     if (pos + n <= start + window.length) return true;
-    const length = Math.min(fileBytes - pos, 64 * 1024);
-    const next = readAt?.(pos, length);
-    if (next?.length !== length) return false;
+    const next = headerWindow(readAt, pos, fileBytes);
+    if (!next) return false;
     start = pos;
     window = next;
     return true;
@@ -523,7 +536,7 @@ function parseJpeg(buf, fileBytes, readAt) {
     if (marker === 0x01) continue; // standalone TEM
     if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || !ensure(offset, 2)) return null;
     const length = window.readUInt16BE(offset - start);
-    if (length < 2 || offset + length > fileBytes) return null;
+    if (length < 2 || offset > fileBytes - length) return null;
     // APP/COM contents (including thumbnails and their own EOIs) are data,
     // never markers. Only request payloads we actually need to inspect.
     if (marker === 0xe1 || marker === 0xee || marker === 0xdb || marker === 0xc4 ||

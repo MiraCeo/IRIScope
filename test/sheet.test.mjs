@@ -74,8 +74,8 @@ function makeThumb(vault, { sha256, src }) {
 }
 
 test("grid capacities, auto breakpoints, tight rows/columns and native centered RGBA", t => {
-  assert.deepEqual(SHEET_GRIDS.map(gridDefaultLimit), [12, 4, 12, 16, 25, 12]);
-  assert.deepEqual(SHEET_GRIDS.map(gridMaxLimit), [25, 4, 12, 16, 25, 25]);
+  assert.deepEqual(SHEET_GRIDS.map(gridDefaultLimit), [12, 4, 12, 16, 25, 12, 2]);
+  assert.deepEqual(SHEET_GRIDS.map(gridMaxLimit), [25, 4, 12, 16, 25, 25, 2]);
   const { image, run } = fixture(t);
   const { sha256, src } = image(11, 7);
   for (const [n, grid, size] of [
@@ -332,9 +332,12 @@ test("pack: cross-image 1:1 RGBA, request IDs, size-only headers, duplicate refs
   assert.equal(run("pack", refs).sheets[0].cached, true);
 });
 
-test("pack: WebP is a reading-order barrier, oversized and singleton outputs never use crops", t => {
+test("pack: reject WebP, preserve reading order across oversized tiles, direct outputs never use crops", t => {
   const { vault, image, ingest, run } = fixture(t, { maxCrops: 1 });
-  const a = image(), b = ingest(webp), c = image(), large = image(2001, 5);
+  const a = image(), b = image(5, 1990), c = image(), large = image(2001, 5);
+  const unsupported = ingest(webp);
+  assert.throws(() => run("pack", [a.sha256, unsupported.sha256, c.sha256]),
+    { code: "RENDER_FAILED", details: { code: "RENDER_FAILED", reason: "UNSUPPORTED_FORMAT" } });
   fs.rmdirSync(vault.cropsDir);
   const protectedPaths = new Set(), prune = t.mock.method(vault, "pruneCrops");
   const result = run("pack", [a.sha256, b.sha256, c.sha256], { protectedPaths });
@@ -369,8 +372,8 @@ test("pack: corruption fails closed on cold and previously cached exact sheets, 
 });
 
 test("pack: maxCrops fails before decoding; one admission charges all new PNGs and digests before publication", t => {
-  const { vault, image, ingest, run } = fixture(t, { maxCrops: 1 });
-  const a = image().sha256, b = image().sha256, barrier = ingest(webp).sha256;
+  const { vault, image, run } = fixture(t, { maxCrops: 1 });
+  const a = image().sha256, b = image().sha256, barrier = image(2001, 5).sha256;
   const refs = [a, b, barrier, a, b], protectedPaths = new Set();
   const { read, write } = PNG.sync;
   const decoder = t.mock.method(PNG.sync, "read", (...args) => {
