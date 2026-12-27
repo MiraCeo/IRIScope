@@ -30,36 +30,79 @@ export function versionNotice(appVersion) {
 }
 
 export function createSettings({
-  aux = false, call, blocked, reload, hostLocale, notify, onBack, onHealth, onChange, onDisplayChange,
+  aux = false, call, blocked, reload, hostLocale, notify, onBack, onHealth, onChange, onDisplayChange, onCopyPath,
 }) {
   const back = get("settings-back"), health = get("settings-health"), content = get("settings-content");
-  const categories = ["vault", "cache", "display"].map(name => ({
-    button: get("settings-nav-" + name), section: get("settings-" + name),
+  const categories = (aux ? ["display", "vault", "cache"] : ["vault", "cache", "display"]).map(name => ({
+    button: get((aux ? "settings-jump-" : "settings-nav-") + name), section: get("settings-" + name),
   }));
   const dir = get("vault-dir"), preview = get("vault-preview"), create = get("vault-create");
   const change = get("vault-switch"), result = get("vault-result"), status = get("settings-status");
   const canonical = get("vault-canonical"), active = get("vault-active"), source = get("vault-source");
-  const budget = get("settings-budget");
+  const budget = get("settings-budget"), copy = get("vault-copy");
   const locale = get("locale"), dwell = get("hover-dwell");
   const globalSize = get("grid-size-global"), auxSize = get("grid-size-aux"), seconds = get("show-seconds");
   const displayControls = [locale, dwell, globalSize, auxSize, seconds, get("replay-guide")];
   let enabled = false, pending = false, disposed = false, saved, checked, pref = "auto", timer, check;
   // A suspended edit owns both its draft and its original config revision.
   // Directory confirmation, unlike the draft, only lives while visible.
-  let editing = false, visible = false, scrollTop = 0, loading, observed = 0;
+  let editing = false, visible = false, scrollTop = 0, loading, observed = 0, statusSeq = 0;
   get("settings-nav").hidden = health.hidden = aux;
-  function select(current) {
+  get("settings-aux-jump").hidden = !aux;
+  function mark(current) {
     for (const category of categories) {
-      const selected = !aux && category === current;
-      category.section.hidden = !aux && !selected;
-      if (selected) category.button.setAttribute("aria-current", "page");
+      if (category === current) category.button.setAttribute("aria-current", aux ? "location" : "page");
       else category.button.removeAttribute("aria-current");
     }
+  }
+  let jump, jumpSmooth = false, jumpTimer;
+  function clearJump() {
+    clearTimeout(jumpTimer);
+    jumpTimer = undefined;
+    jump = null;
+    jumpSmooth = false;
+  }
+  if (aux) {
+    // Move the real controls so reading and keyboard order match the jump bar.
+    content.append(...categories.map(category => category.section));
+    content.onscrollend = clearJump;
+    content.onwheel = content.onpointerdown = content.ontouchstart = content.onkeydown = clearJump;
+    content.onscroll = () => {
+      if (!visible) return;
+      if (jump) {
+        mark(jump);
+        if (jumpSmooth) {
+          clearTimeout(jumpTimer);
+          jumpTimer = setTimeout(clearJump, 150);
+        } else clearJump();
+        return;
+      }
+      const top = content.getBoundingClientRect().top + 49;
+      const bottom = content.scrollTop > 0 && content.scrollTop + content.clientHeight >= content.scrollHeight - 1;
+      if (bottom) mark(categories.at(-1));
+      else mark(categories.findLast(({ section }) => section.getBoundingClientRect().top <= top) ?? categories[0]);
+    };
+  }
+  function select(current) {
+    clearJump();
+    mark(current);
+    for (const category of categories) category.section.hidden = !aux && category !== current;
     content.scrollTop = 0;
   }
   for (const category of categories) category.button.onclick = () => {
-    if (!aux && visible && !pending && category.section.hidden) select(category);
+    if (!visible || pending) return;
+    if (!aux) {
+      if (category.section.hidden) select(category);
+      return;
+    }
+    mark(category);
+    clearJump();
+    jump = category;
+    jumpSmooth = !!window.matchMedia?.("(prefers-reduced-motion: no-preference)")?.matches;
+    jumpTimer = setTimeout(clearJump, jumpSmooth ? 150 : 80);
+    category.section.scrollIntoView({ block: "start", behavior: jumpSmooth ? "smooth" : "instant" });
   };
+  copy.onclick = () => { if (!copy.disabled) return onCopyPath(saved.vaultDir, "vault"); };
   back.onclick = () => { if (visible && !pending) return onBack(); };
   health.onclick = () => { if (!aux && visible && enabled && !pending) return onHealth(); };
   function applyLanguage() {
@@ -85,9 +128,12 @@ export function createSettings({
   function refresh() {
     if (disposed) return;
     const locked = !visible || !enabled || !saved || !!saved.vaultOverridden;
-    dir.readOnly = locked || pending;
-    get("vault-override").hidden = !saved?.vaultOverridden;
     const busy = !locked && blocked();
+    if (busy && (check || timer)) clearPreview();
+    dir.readOnly = locked || pending || busy;
+    dir.dataset.overridden = saved?.vaultOverridden ? "true" : "";
+    copy.disabled = !visible || !enabled || !saved?.vaultDir;
+    get("vault-override").hidden = !saved?.vaultOverridden;
     get("vault-blocked").hidden = !busy;
     get("create-option").hidden = !checked?.needsCreate;
     create.disabled = pending || locked || busy;
@@ -98,8 +144,9 @@ export function createSettings({
     back.disabled = health.disabled = pending;
     for (const category of categories) category.button.disabled = pending;
   }
-  function invalidate() {
+  function clearPreview() {
     clearTimeout(timer);
+    timer = null;
     check?.abort();
     check = null;
     checked = null;
@@ -107,38 +154,52 @@ export function createSettings({
     setText(result, "");
     result.dataset.kind = "";
     setText(canonical, "");
+  }
+  function invalidate() {
+    clearPreview();
     refresh();
+  }
+  function setStatus(text, tone = "") {
+    status.dataset.tone = tone;
+    setText(status, text);
+  }
+  function retireRequest() {
+    statusSeq++;
+    pending = false;
+    setStatus("");
   }
   async function run(action, args, done) {
     if (disposed || pending || !enabled) return;
+    const request = ++statusSeq;
     pending = true;
     refresh();
     onChange?.();
-    setText(status, action === "get" ? msg("正在读取设置…") : args.vaultDir ? msg("正在切换资料库…") : "");
+    if (action === "get" || args.vaultDir) setStatus(action === "get" ? msg("正在读取设置…") : msg("正在切换资料库…"), "info");
+    else setStatus("");
     try {
       let data = await call("settings", { action, ...args }), retried;
       // Coalesce newer host samples without flashing stale preferences or replaying writes.
-      while (!disposed && enabled && (!editing || !saved) && action === "get" && !data.reloadRequired &&
+      while (request === statusSeq && (!editing || !saved) && action === "get" && !data.reloadRequired &&
         data.revision < observed && retried !== observed) {
         retried = observed;
         data = await call("settings", { action });
       }
-      if (disposed) return;
+      if (request !== statusSeq) return;
       const diagnostic = data.lockReleased === false
         ? msg("设置已保存，但配置锁释放失败，请离线检查残留配置锁。")
         : data.dirSyncFailed
           ? msg("设置已保存，但目录同步失败，请检查磁盘状态。")
           : null;
       if (data.reloadRequired) return reload(diagnostic);
-      setText(status, "");
+      setStatus("");
       done(data);
       if (diagnostic) {
-        setText(status, diagnostic);
+        setStatus(diagnostic, "warning");
         if (visible) status.scrollIntoView?.({ block: "nearest" });
         else notify(diagnostic);
-      }
+      } else if (data.vaultError) setStatus(() => errorLabel(data.vaultError), "error");
     } catch (err) {
-      if (disposed) return;
+      if (request !== statusSeq) return;
       if (saved) preferences(saved);
       const fallback = action === "get" ? key("无法读取设置，请重新打开设置。") : key("设置保存失败，请重试。");
       const lockFailed = err.code !== "CONFIG_LOCK_RECOVERY" &&
@@ -147,12 +208,12 @@ export function createSettings({
         const primary = errorLabel(err.code, fallback);
         return lockFailed ? primary + " " + errorLabel("CONFIG_LOCK_RECOVERY") : primary;
       };
-      setText(status, label);
+      setStatus(label, "error");
       if (visible) status.scrollIntoView?.({ block: "nearest" });
       else notify(label);
     } finally {
-      pending = false;
-      if (!disposed) {
+      if (request === statusSeq) {
+        pending = false;
         refresh();
         onChange?.();
       }
@@ -174,7 +235,6 @@ export function createSettings({
     describe(data);
     dir.value = data.vaultDir;
     invalidate();
-    if (data.vaultError) setText(status, () => errorLabel(data.vaultError));
   }
   // No automatic retries on a conflict: reopening obtains a fresh revision.
   function update(patch) {
@@ -229,6 +289,7 @@ export function createSettings({
     try {
       const data = await call("settings", { action: "preview", vaultDir: input }, signal);
       if (stale()) return;
+      if (blocked()) return invalidate();
       const labels = { existing: key("现有资料库"), empty: key("空目录"), missing: key("目录不存在，将新建") };
       if (!Object.hasOwn(labels, data.kind) || !data.vaultDir || data.needsCreate !== (data.kind === "missing")) throw new Error();
       checked = { ...data, input };
@@ -286,12 +347,14 @@ export function createSettings({
     if (visible && enabled && !disposed) back.focus({ preventScroll: true });
   }
   function hide({ exit = false } = {}) {
+    clearJump();
     if (visible) {
       scrollTop = content.scrollTop;
       visible = false;
       invalidate();
     }
     if (exit) {
+      retireRequest();
       editing = false;
       dir.value = "";
     }
@@ -314,7 +377,10 @@ export function createSettings({
       const available = data.capabilities?.settings === true;
       if (enabled !== available) {
         enabled = available;
-        if (!enabled) invalidate();
+        if (!enabled) {
+          retireRequest();
+          invalidate();
+        }
         onChange?.();
       }
       // An unchanged revision does not generate another settings read.
@@ -330,6 +396,10 @@ export function createSettings({
     destroy() {
       disposed = true;
       editing = visible = false;
+      clearJump();
+      content.onscroll = content.onscrollend = content.onwheel =
+        content.onpointerdown = content.ontouchstart = content.onkeydown = null;
+      copy.disabled = true;
       clearTimeout(timer);
       check?.abort();
       create.checked = false;
@@ -341,7 +411,7 @@ export function createSettings({
       setText(source, "");
       budget.hidden = true;
       budget.replaceChildren();
-      setText(status, "");
+      retireRequest();
     },
   };
 }

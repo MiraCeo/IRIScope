@@ -436,7 +436,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     selected = null;
     highlight(null);
     roi = region;
-    if (!original) {
+    if (!original && (strip.hidden || (model && !model.img))) {
       pendingFocus = true;
       layout();
     }

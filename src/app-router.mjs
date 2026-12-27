@@ -16,7 +16,7 @@ import { inspectDeleteCache, resolveCachePolicy, tryThumbLock } from "./cache-ma
 import { consumption, conversationField, conversationKey } from "./consumption.mjs";
 import { cropEvidence } from "./crop-evidence.mjs";
 import {
-  configPathOf, gridSizes, needsAdoption, preferenceKeys, previewVault, readVaultEpoch, resolveConfig, updateConfig, withConfigLock,
+  auxGridSizes, configPathOf, gridSizes, needsAdoption, preferenceKeys, previewVault, readVaultEpoch, resolveConfig, updateConfig, withConfigLock,
 } from "./config.mjs";
 import { ALIASES_FILE, readAliases, setConversationAliasLocked } from "./conversation-aliases.mjs";
 import {
@@ -79,7 +79,7 @@ export const APP_TOOLS = [
     action: choice("get", "preview", "update"), expectedRevision: offset,
     vaultDir: { ...string, pattern: "\\S" }, createIfMissing: { type: "boolean" },
     locale: choice("auto", "zh", "en"), hoverDwellMs: { type: "integer", enum: [0, 200, 400, 800] },
-    gridSizeGlobal: choice(...gridSizes), gridSizeAux: choice(...gridSizes), showSeconds: { type: "boolean" },
+    gridSizeGlobal: choice(...gridSizes), gridSizeAux: choice(...auxGridSizes), showSeconds: { type: "boolean" },
     onboardingDismissed: { type: "boolean" },
   }, ["action"]), false),
   tool("consumption", "Check delivered image and selection reads in this conversation.", object({
@@ -916,7 +916,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, conv
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, antigravity, version = "0.6.1", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, antigravity, version = "0.6.2", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

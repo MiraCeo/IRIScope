@@ -134,10 +134,16 @@ function mount(aux, postNotice = null) {
     toastTimer = setTimeout(() => { toast.hidden = true; }, 3500);
   }
 
+  function clearToast() {
+    clearTimeout(toastTimer);
+    get("toast").hidden = true;
+  }
+
   async function copyPath(value, kind = "path") {
     if (disposed) return;
     const [copied, manual] = {
       path: [key("原图路径已复制"), key("请按 Ctrl+C 复制原图路径")],
+      vault: [key("资料库路径已复制"), key("请按 Ctrl+C 复制资料库路径")],
       conversation: [key("会话 ID 已复制"), key("请按 Ctrl+C 复制会话 ID")],
       shortId: [key("短 ID 已复制"), key("请按 Ctrl+C 复制短 ID")],
       ref: [key("ref= 已复制"), key("请按 Ctrl+C 复制 ref=")],
@@ -392,6 +398,7 @@ function mount(aux, postNotice = null) {
     return confirmedHost();
   }
   const settings = createSettings({ aux, call, blocked: () => !!capture?.busy, reload, hostLocale: () => locale, notify,
+    onCopyPath: copyPath,
     onDisplayChange: () => { refreshBindings(); gallery?.refreshDisplay?.(); },
     onBack: back, onHealth: () => navigate("health", { cache: true }), onChange: settingsChanged });
   function showGuide(onclose) {
@@ -430,6 +437,7 @@ function mount(aux, postNotice = null) {
     const locked = disposed || booting || settings.pending;
     get("dismiss-update").disabled = locked;
     refresh.disabled = locked || refreshing || (page !== "gallery" && page !== "viewer");
+    refresh.hidden = page === "health" || page === "settings";
     settingsToggle.hidden = !settings.enabled;
     settingsToggle.disabled = locked || !settings.enabled;
     healthToggle.hidden = aux;
@@ -517,6 +525,7 @@ function mount(aux, postNotice = null) {
       } else if (skipped.page === "settings") settings.hide({ exit: true });
     }
     if (page === "gallery") {
+      clearToast();
       capture?.setHidden(true);
       gallery.setHidden(true);
     } else if (page === "viewer") {
@@ -642,7 +651,6 @@ function mount(aux, postNotice = null) {
     async function open(sha256, region = null, sentContext = null) {
       if (disposed || page !== "gallery" || booting) return;
       if (hostUnconfirmed) return notify(msg("无法确认当前对话，请刷新重试"));
-      get("toast").hidden = true;
       const opening = navigate("viewer", { sha256, region, fromSent: !!region && !!sentContext,
         sentContext: sentContext ?? capture?.sentFor(sha256) ?? null });
       const revision = pageRevision;

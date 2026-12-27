@@ -36,6 +36,7 @@ export const release057Rev = "37c318d8cf1e268e096def65a8bd2085d43c2c67";
 export const release058Rev = "78c44c5ae8590d06b50ac8c592e5e3a1d56c2aba";
 export const release059Rev = "29b53d04d8a31f6dd74d81ac894d285c268eee89";
 export const release060Rev = "3f6aa606d5df695603525064e21d1728396c65bf";
+export const release061Rev = "ecc32333e677a1d2ca123c1647f6406838b01c89";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -79,6 +80,7 @@ export const allDeploymentUpgradeCases = [
   ["0.5.8", release058Rev, release057Files],
   ["0.5.9", release059Rev, release057Files],
   ["0.6.0", release060Rev, release057Files],
+  ["0.6.1", release061Rev, release057Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -166,6 +168,11 @@ function assertAdditiveInputs(current, historical, previous) {
       delete properties.threshold;
       assert.equal(grid.enum.at(-1), "diff");
       grid.enum.pop();
+    }
+    if (name === "iris_app_settings" && !releaseAtLeast(previous, "0.6.2")) {
+      const sizes = properties.gridSizeAux.enum;
+      assert.equal(sizes[2], "auto-4l");
+      sizes.splice(2, 1);
     }
   }
   assert.equal(JSON.stringify(compatible), JSON.stringify(inputs(historical)));

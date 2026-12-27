@@ -3,7 +3,7 @@ import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { auditStatus, createHealth, filterOperations, logRow, renderSummary, requestLogPage } from "../app/health.mjs";
 import { setLocale, t as translate } from "../app/i18n.mjs";
-import { dom, find, mountApp } from "./app-fixture.mjs";
+import { dom, find, fire, mountApp } from "./app-fixture.mjs";
 
 test("health renders live bilingual crop slots and distinguishes prewarm capacity from CACHE_BUSY", t => {
   dom(t);
@@ -11,15 +11,16 @@ test("health renders live bilingual crop slots and distinguishes prewarm capacit
   const slots = (used, protectedCount) => ({ used, limit: 120, protected: protectedCount, graceMs: 5000 });
   function check(cropSlots, warnings, zh, en) {
     renderSummary(document.body, { cropSlots, warnings, cropsBytes: cropSlots ? 1024 : null });
-    const metrics = find(document.body, "health-metrics"), alert = find(document.body, "health-notices");
+    const meter = find(document.body, "health-cache").children[1], alert = find(document.body, "health-notices");
     for (const [locale, slotLabel, protectedLabel, unknown, expected] of [
-      ["zh", "缓存槽位", "近 5 秒保护", "未知", zh],
-      ["en", "Cache slots", "Protected (5s)", "Unknown", en],
+      ["zh", "裁切缓存槽位", "近 5 秒保护", "未知", zh],
+      ["en", "Crop cache slots", "Protected (5s)", "Unknown", en],
     ]) {
       setLocale(locale);
-      const values = Object.fromEntries(metrics.children.map(row => row.children.map(node => node.textContent)));
-      assert.equal(values[slotLabel], cropSlots ? `${cropSlots.used} / 120` : unknown);
-      assert.equal(values[protectedLabel], cropSlots ? String(cropSlots.protected) : unknown);
+      assert.equal(meter.firstChild.textContent, slotLabel);
+      assert.equal(find(meter, "health-value").textContent, cropSlots ?
+        `${cropSlots.used} / 120 · ${Math.round(cropSlots.used / 120 * 100)}%` : unknown + " / " + unknown);
+      assert.equal(meter.querySelector("small").textContent, protectedLabel + " " + (cropSlots?.protected ?? unknown));
       assert.equal(alert.dataset.tone, expected.length ? "notice" : "ok");
       assert.deepEqual(alert.children.map(node => node.textContent), expected);
       if (!expected.length) assert.equal(alert.textContent, locale === "zh" ? "无待处理告警" : "No outstanding warnings");
@@ -30,6 +31,78 @@ test("health renders live bilingual crop slots and distinguishes prewarm capacit
   check(slots(121, 120), ["VAULT_LOCK"], ["受保护的槽位已达上限，生成新概览或裁切图时可能遇到 CACHE_BUSY。", "资料库锁占用"],
     ["Protected slots have reached the limit. New overviews or crops may hit CACHE_BUSY.", "Vault locked"]);
   check(null, ["CROPS_UNAVAILABLE"], ["无法统计裁切缓存"], ["Cannot measure crop cache"]);
+});
+
+test("Health reports real utilization but clamps byte and protected/evictable rails to their budgets", t => {
+  dom(t);
+  const root = document.body;
+  const render = (used, protectedCount, limit = 100) => {
+    renderSummary(root, {
+      totalBlobBytes: 12345, cropsBytes: 1536, thumbsBytes: 800, cropSlots: { used, protected: protectedCount, limit },
+      cachePolicy: { cropBytes: { limit: 1024 }, thumbBytes: { limit: 1000 }, thumbs: { limit: 12 } },
+      activeUploads: 2, reservedBytes: 1024, committingUploads: 1,
+      expiredUploads: 1, invalidUploads: 2, pending: 3, droppedEvents: 4,
+    });
+    const cache = find(root, "health-cache");
+    assert.equal(cache.children.length, 3, "no usage meter derived from a thumbnail count limit");
+    return cache.children;
+  };
+  const [crop, slots, thumb] = render(70, 20);
+  assert.equal(root.firstChild.className, "health-notices");
+  assert.equal(find(root, "health-totals").children[1].lastChild.title, "12,345 B");
+  assert.equal(find(crop, "health-value").textContent, "1.5 KiB / 1 KiB · 150%");
+  assert.equal(find(crop, "health-value").title, "1,536 B / 1,024 B");
+  assert.equal(crop.dataset.alert, "error");
+  assert.equal(find(crop, "health-fill").style.width, "100%");
+  assert.equal(thumb.dataset.alert, "warning");
+  assert.equal(find(thumb, "health-fill").style.width, "80%");
+  assert.deepEqual(find(root, "health-metrics").children.map(n => n.dataset.alert),
+    [undefined, undefined, undefined, "warning", "error", "error", "warning"]);
+  function segments(row, protectedPct, evictablePct, alert) {
+    assert.equal(row.dataset.alert, alert);
+    const parts = find(row, "health-track").children;
+    assert.deepEqual(parts.map(n => n.className), ["health-protected", "health-fill"]);
+    parts.forEach((part, i) => {
+      assert.equal(part.tagName, "SPAN");
+      assert.ok(Math.abs(parseFloat(part.style.width) - [protectedPct, evictablePct][i]) < 1e-8);
+    });
+  }
+  segments(slots, 20, 50);
+  segments(render(112, 35)[1], 35, 65, "warning");
+  const skewed = render(23, 101)[1];
+  segments(skewed, 23, 0, "error");
+  assert.equal(skewed.querySelector("small").textContent, "近 5 秒保护 101");
+  segments(render(125, 125)[1], 100, 0, "error");
+});
+
+test("Health distinguishes disabled from unavailable limits and usage without false alarms or fake bars", t => {
+  dom(t);
+  t.after(() => setLocale("zh"));
+  for (const [used, limit, mode, value] of [
+    [0, 0, "disabled", "Disabled (0)"],
+    [14, 0, "disabled", "Disabled (0)"],
+    [14, undefined, "unknown-limit", "14 B / Unknown"],
+    [14, -1, "unknown-limit", "14 B / Unknown"],
+    [14, Infinity, "unknown-limit", "14 B / Unknown"],
+    [null, 1024, "unknown-usage", "Unknown / 1 KiB"],
+    [-1, 1024, "unknown-usage", "Unknown / 1 KiB"],
+    [NaN, 1024, "unknown-usage", "Unknown / 1 KiB"],
+  ]) {
+    setLocale("zh");
+    renderSummary(document.body, { cropsBytes: used, thumbsBytes: used, cropSlots: { used, limit, protected: 0 },
+      cachePolicy: { cropBytes: { limit }, thumbBytes: { limit } }, pending: 0, invalidUploads: NaN });
+    const cache = find(document.body, "health-cache");
+    if (mode === "disabled") assert.equal(find(cache, "health-value").textContent, "已禁用 (0)");
+    setLocale("en");
+    assert.equal(find(document.body, "health-notices").dataset.tone, "ok");
+    assert.ok(find(document.body, "health-metrics").children.every(n => !n.dataset.alert));
+    for (const [i, row] of cache.children.entries()) {
+      assert.equal(row.dataset.mode, mode);
+      assert.equal(row.dataset.alert, undefined);
+      if (i !== 1) assert.equal(find(row, "health-value").textContent, value);
+      assert.equal(find(row, "health-track")?.children.length, mode === "disabled" ? 0 : undefined);
+    }
+  }
 });
 
 test("activity rows translate diagnostics in the event cell in place and leave legacy rows alone", t => {
@@ -115,6 +188,115 @@ test("health events, verification and warning counters follow the selected langu
   assert.equal(translate("定位原件"), "Reveal original");
   setLocale("zh");
   assert.equal(auditStatus({ ok: false }).title, "校验未通过");
+});
+
+test("Health tabs use roving focus, save only visible scroll positions and prioritize the maintenance shortcut", async t => {
+  const { health: root } = dom(t);
+  const health = createHealth({ root, call: async name => name === "logs" ? { items: [], total: 23 } : { warnings: [] } });
+  health.show();
+  await tick();
+  const get = name => find(root, "health-" + name);
+  const tabs = get("tabs"), stats = get("overview"), scroll = get("scroll");
+  const overview = get("tab-overview"), logs = get("tab-logs");
+  const check = name => {
+    assert.equal(root.dataset.tab, name);
+    for (const button of [overview, logs]) {
+      const selected = button === (name === "overview" ? overview : logs);
+      assert.equal(button.getAttribute("aria-selected"), String(selected));
+      assert.equal(button.tabIndex, selected ? 0 : -1);
+    }
+  };
+  check("overview");
+  stats.scrollTop = 170;
+  scroll.offsetHeight = 0;
+  logs.click();
+  check("logs");
+  stats.offsetHeight = stats.scrollTop = 0;
+  scroll.offsetHeight = 123;
+  scroll.scrollTop = 300;
+  health.hide();
+  scroll.scrollTop = 0;
+  health.show();
+  check("logs");
+  assert.equal(scroll.scrollTop, 300);
+  const press = (key, expected) => {
+    assert.ok(fire(tabs, "keydown", { key }).defaultPrevented);
+    check(expected);
+    assert.equal(document.activeElement, expected === "logs" ? logs : overview);
+  };
+  press("ArrowRight", "overview");
+  assert.equal(stats.scrollTop, 170);
+  stats.offsetHeight = 150;
+  scroll.offsetHeight = scroll.scrollTop = 0;
+  press("ArrowLeft", "logs");
+  assert.equal(scroll.scrollTop, 300);
+  press("Home", "overview");
+  press("End", "logs");
+  assert.equal(fire(tabs, "keydown", { key: "Enter" }).defaultPrevented, false);
+  assert.equal(fire(tabs, "keydown", { key: "ArrowLeft", altKey: true }).defaultPrevented, false);
+  check("logs");
+  health.hide();
+  health.show({ cache: true });
+  check("overview");
+  assert.equal(document.activeElement, get("maintenance"));
+  assert.deepEqual(get("maintenance").scrolled, { block: "nearest" });
+  press("End", "logs");
+  health.hide();
+  document.hidden = true;
+  health.show({ cache: true });
+  check("overview");
+  document.hidden = false;
+  health.destroy();
+});
+
+test("the activity badge follows the log snapshot, not filters or a failed refresh", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  let request;
+  const health = createHealth({ root, call: name => name === "logs" ?
+    new Promise((resolve, reject) => { request = { resolve, reject }; }) : { warnings: [] } });
+  health.show();
+  const logs = find(root, "health-tab-logs");
+  assert.equal(logs.textContent, "操作日志");
+  logs.click();
+  request.resolve({ items: [{ event: "crop", recordedAt: "2026-01-01", ok: false, code: "SHA256_MISMATCH" }], total: 42 });
+  await tick();
+  assert.equal(root.dataset.tab, "logs");
+  assert.equal(logs.textContent, "操作日志 (42)");
+  setLocale("en");
+  assert.match(find(root, "health-code").title, /SHA256_MISMATCH/);
+  const event = find(root, "health-event");
+  event.value = "verify";
+  event.onchange();
+  assert.equal(logs.textContent, "Activity log (42)");
+  const pending = find(root, "health-refresh").onclick();
+  assert.equal(logs.textContent, "Activity log");
+  request.reject(new Error());
+  await pending;
+  assert.equal(root.dataset.tab, "logs");
+  assert.equal(logs.textContent, "Activity log");
+  setLocale("zh");
+  assert.equal(logs.textContent, "操作日志");
+  assert.match(find(root, "health-log-error").textContent, /无法读取日志/);
+  health.destroy();
+});
+
+test("verify opens errors but keeps warnings collapsed and shows totals even when the server truncated rows", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  const health = createHealth({ root, call: async (name, { mode }) => name === "logs" ? { items: [], total: 0 } :
+    mode === "summary" ? { warnings: [] } :
+      { ok: false, errors: ["first", "second"], errorCount: 3, warnings: ["<unsafe>"], warningCount: 1 } });
+  health.show();
+  await tick();
+  await find(root, "health-verify").onclick();
+  const groups = find(root, "health-report").querySelectorAll("details");
+  assert.deepEqual(groups.map(g => g.open), [true, false]);
+  assert.deepEqual(groups.map(g => g.firstChild.textContent), ["错误详情 (3)（前 2 条）", "提醒详情 (1)"]);
+  assert.equal(groups[1].querySelector("li").textContent, "<unsafe>");
+  setLocale("en");
+  assert.deepEqual(groups.map(g => g.firstChild.textContent), ["Errors (3) (first 2)", "Warnings (1)"]);
+  health.destroy();
 });
 
 test("Health loads lazily and preserves both scroll positions, filters and log cursor on Back", async t => {

@@ -1,0 +1,97 @@
+#settings { container: settings / inline-size; }
+.settings-workspace {
+  display: grid; flex: 1; min-height: 0; min-width: 0;
+  width: 100%; max-width: 1120px; margin-inline: auto;
+  grid-template-columns: clamp(200px, 18%, 240px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); gap: clamp(16px, 2vw, 32px);
+}
+#settings-nav { display: flex; flex-direction: column; gap: 5px; padding: 4px; overflow: auto; }
+#settings-nav button { text-align: start; border-radius: 8px; padding: 10px 14px; }
+#settings-aux-jump {
+  position: sticky; top: 0; z-index: 5; background: var(--bg);
+  display: flex; gap: 6px; padding: 4px 0 8px;
+}
+#settings-aux-jump button {
+  flex: 1; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 20px; padding: 5px; font-size: 13px; outline-offset: -2px;
+}
+#settings nav button { color: var(--muted); font-weight: 550; }
+#settings nav button:enabled:hover { background: var(--soft); }
+#settings nav button[aria-current] {
+  color: var(--accent); background: var(--tint); border-color: var(--accent); font-weight: 650;
+}
+#settings-content {
+  container: settings-body / inline-size;
+  width: 100%; max-width: 840px; min-width: 0; min-height: 0;
+  overflow: auto; overscroll-behavior: contain; padding-bottom: 24px;
+}
+#settings-content > section {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+  padding: clamp(14px, 2vw, 28px);
+}
+#settings h3 { margin: 0 0 16px; font-size: 16px; }
+#settings label { font-weight: 550; }
+#settings p { font-size: 13px; color: var(--muted); margin: 8px 0; }
+#settings p:empty { display: none; }
+#settings :is(#settings-status, #vault-override, #vault-blocked) {
+  padding: 10px 12px; border-radius: 8px; border-left: 3px solid;
+}
+#settings-status[data-tone=info] { color: var(--accent); background: var(--tint); }
+#settings-status[data-tone=warning], #settings #vault-override { color: var(--warning); background: var(--warning-bg); }
+#settings-status[data-tone=error], #settings #vault-blocked { color: var(--red); background: var(--danger-bg); }
+
+.setting-row, .vault-current-card header, .vault-path-box, .vault-input-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.vault-current-card { padding: 12px; border-radius: 8px; background: var(--bg); margin-bottom: 18px; }
+.vault-current-card header { flex-wrap: wrap; font-size: 13px; }
+.vault-path-box, .vault-input-row { margin-top: 7px; }
+#settings :is(#vault-active, #vault-canonical) {
+  font-family: monospace; white-space: pre-wrap; color: var(--fg); user-select: text; min-width: 0;
+}
+#settings #vault-active { margin: 0; }
+#settings #vault-result, #vault-source {
+  width: fit-content; color: var(--accent); padding: 3px 9px; font-size: 12px;
+  border-radius: 8px; background: color-mix(in srgb, currentColor 10%, transparent);
+}
+#settings #vault-result[data-kind=existing] { color: var(--green); }
+#settings #vault-result[data-kind=missing] { color: var(--warning); }
+#settings #vault-result[data-kind=invalid] { color: var(--red); }
+#settings select, #vault-dir { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 7px; }
+#vault-dir { flex: 1; }
+#vault-dir[data-overridden=true] { border-style: dashed; color: var(--muted); }
+#create-option { display: inline-flex; align-items: center; gap: 8px; margin: 12px 12px 12px 0; }
+#vault-switch { margin-top: 8px; }
+#settings-health { margin-top: 20px; }
+#settings-health, #replay-guide { color: var(--accent); }
+
+.setting-row + .setting-row, .settings-footer-action {
+  border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px;
+}
+.setting-label { display: grid; gap: 2px; }
+.setting-help { color: var(--muted); font-size: 12px; font-weight: 400; }
+#settings select { width: min(48%, 260px); font-weight: 400; }
+body[data-surface=aux_pane] .settings-workspace { display: flex; flex-direction: column; max-width: 760px; }
+body[data-surface=aux_pane] #settings-content { max-width: 760px; flex: 1; }
+body[data-surface=aux_pane] #settings-content > section { scroll-margin-top: 48px; }
+body[data-surface=aux_pane] #settings-content > section + section { margin-top: 12px; }
+#settings-status { scroll-margin-top: 48px; }
+@container settings (max-width: 820px) {
+  .settings-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+  #settings-nav { flex-direction: row; gap: 2px; }
+  #settings-nav button { flex: 1; text-align: center; font-size: 13px; padding: 7px 3px; }
+}
+@container settings (max-width: 420px) {
+  #settings-nav button {
+    flex-basis: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 12.5px; padding: 7px 6px;
+  }
+}
+@container settings-body (max-width: 480px) {
+  .setting-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  #settings select { width: 100%; }
+}
+@container settings-body (max-width: 360px) {
+  .vault-input-row { flex-direction: column; align-items: stretch; }
+  #vault-dir { flex: auto; width: 100%; }
+}

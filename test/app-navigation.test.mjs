@@ -57,6 +57,7 @@ function page(n, name) {
   assert.equal(n.capture.hidden, !aux || name !== "gallery");
   assert.equal(n.boot.hidden, true);
   assert.equal(n.refresh.disabled, name === "settings" || name === "health");
+  assert.equal(n.refresh.hidden, name === "settings" || name === "health");
   for (const id of ["health", "settings"]) {
     assert.equal(n[id + "-toggle"].attributes["aria-current"], name === id ? "page" : undefined);
   }
@@ -168,6 +169,45 @@ test("boot disables every page entry; Health is global-only and lazy", async t =
   await tick();
   page(n, "health");
   assert.equal(calls.filter(name => name === "iris_app_health").length, 1);
+});
+
+test("only leaving Gallery clears its toast; Back preserves maintenance receipts", async t => {
+  const { n, settings, health, viewer, calls } = await workspace(t);
+  for (const open of [settings, health, viewer]) {
+    n.toast.hidden = false;
+    n.toast.textContent = "queue";
+    await open();
+    assert.equal(n.toast.hidden, true);
+    n.toast.hidden = false;
+    n.toast.textContent = "rebuild-index";
+    assert.ok(press());
+    page(n, "gallery");
+    assert.equal(n.toast.hidden, false);
+    assert.equal(n.toast.textContent, "rebuild-index");
+  }
+  assert.equal(calls.filter(name => name === "iris_app_health").length, 1);
+});
+
+test("Settings copies the active vault, never its draft, with a selected manual fallback", async t => {
+  const { n, settings, calls } = await workspace(t);
+  await settings();
+  n["vault-dir"].value = "/unsaved";
+  const writes = [];
+  clipboard(t, async value => {
+    if (writes.length) throw new Error("denied");
+    writes.push(value);
+  });
+  await n["vault-copy"].click();
+  assert.deepEqual(writes, ["/fixture"]);
+  assert.equal(n.toast.textContent, "资料库路径已复制");
+  n.toast.hidden = true;
+  await n["vault-copy"].click();
+  const dialog = document.body.children.at(-1), input = dialog.querySelector("textarea");
+  assert.ok(dialog.open && dialog.className === "copy-dialog" && n.toast.hidden);
+  assert.equal(dialog.querySelector("label").textContent, "请按 Ctrl+C 复制资料库路径");
+  assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ["/fixture", 0, 8]);
+  dialog.close();
+  assert.ok(!calls.some(name => name === "iris_app_health" || name === "iris_app_logs"));
 });
 
 function onboarding(t, reason, aux = false) {

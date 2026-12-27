@@ -90,12 +90,22 @@ body[data-surface=aux_pane][data-card-size=small] #images { --card-w: 156px; }
 body[data-surface=aux_pane][data-card-size=large] #images { --card-w: 220px; }
 /* The default slots stay at 184px between these ranges. Prefer larger
    cards where the column count is unchanged, until five medium cards fit. */
-body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]) #images[data-layout=grid] {
+body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]):not([data-card-size=auto-4l]) #images[data-layout=grid] {
   @container rows (width < 324px) or (452px <= width < 576px) or (684px <= width < 772px) or (916px <= width < 968px) {
     --card-w: 220px;
   }
   @container rows (324px <= width < 380px) {
     --card-w: 156px;
+  }
+}
+/* Clarity first: once two large cards fit, keep their width and let auto-fill add columns. */
+body[data-surface=aux_pane][data-card-size=auto-4l] #images[data-layout=grid] {
+  --card-w: 220px;
+  @container rows (324px <= width < 380px) {
+    --card-w: 156px;
+  }
+  @container rows (380px <= width < 452px) {
+    --card-w: 184px;
   }
 }
 .grid .tile { border-radius: var(--r); }

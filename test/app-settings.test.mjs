@@ -21,10 +21,8 @@ test("Settings advertises optional display preferences without adding MCP tools"
   assert.deepEqual(apps.map(tool => tool.name), EXPECTED_APP_TOOLS);
   const { properties, required } = apps.find(tool => tool.name === "iris_app_settings").inputSchema;
   assert.deepEqual(required, ["action"]);
-  for (const key of ["gridSizeGlobal", "gridSizeAux"]) {
-    assert.equal(properties[key].type, "string");
-    assert.deepEqual(properties[key].enum, ["small", "medium", "large"]);
-  }
+  assert.deepEqual(properties.gridSizeGlobal, { type: "string", enum: ["small", "medium", "large"] });
+  assert.deepEqual(properties.gridSizeAux, { type: "string", enum: ["small", "medium", "auto-4l", "large"] });
   assert.equal(properties.showSeconds.type, "boolean");
   assert.deepEqual(properties.onboardingDismissed, { type: "boolean" });
 });
@@ -120,6 +118,7 @@ test("v0.4.7 Settings round-trips display patches on v0.4.6 config without switc
   assert.equal(current.reloadRequired, false);
   for (const patch of [
     { showSeconds: false }, { gridSizeGlobal: "small" }, { gridSizeAux: "large" },
+    { gridSizeAux: "auto-4l" }, { gridSizeAux: "medium" },
     { showSeconds: false }, // Same value: still a CAS write, not a vault switch.
     { hoverDwellMs: 200 },
     { gridSizeGlobal: "large", gridSizeAux: "small", showSeconds: true },
@@ -168,6 +167,7 @@ test("Settings rejects invalid display parameters and never repairs corrupt pref
   const legacy = JSON.parse(fs.readFileSync(file));
   const update = { action: "update", expectedRevision: 1, locale: "en" };
   const invalid = [
+    { gridSizeGlobal: "auto-4l" }, { gridSizeAux: "auto-5m" },
     { gridSizeGlobal: "Small" }, { gridSizeGlobal: null }, { gridSizeAux: "extra-large" }, { gridSizeAux: ["large"] },
     { showSeconds: 0 }, { showSeconds: "false" }, { showSeconds: null },
     { onboardingDismissed: 0 }, { onboardingDismissed: "true" }, { onboardingDismissed: null },

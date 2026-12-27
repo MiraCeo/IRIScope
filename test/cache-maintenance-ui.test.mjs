@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { setLocale, t as translate } from "../app/i18n.mjs";
-import { find, mountApp } from "./app-fixture.mjs";
+import { cacheReceipt } from "../app/governance.mjs";
+import { dom, find, mountApp } from "./app-fixture.mjs";
 
 const policy = {
   crops: { limit: 83, source: "default" },
@@ -122,15 +123,25 @@ test("Health sends only the chosen clear target, suppresses double clicks, rende
     await tick();
     const result = find(n.health, "clear-result");
     assert.equal(result.dataset.tone, target === "thumbs" ? "ok" : "notice");
-    assert.equal(text(result).includes("87654 B"), target !== "thumbs");
+    assert.equal(text(result).includes("85.6 KiB"), target !== "thumbs");
+    assert.deepEqual(result.querySelectorAll("p").map(p => p.title),
+      target === "both" ? ["87,654 B", "456 B"] : [target === "crops" ? "87,654 B" : "456 B"]);
     assert.equal(text(result).includes("456 B"), target !== "crops");
     if (target !== "thumbs") assert.match(text(result), /清理 2 项.*保护中 3.*使用中 4.*不安全 5.*失败 6/);
     if (target !== "crops") assert.match(text(result), /清理 7 项.*保护中 0.*使用中 0.*不安全 0.*失败 0/);
   }
   setLocale("en");
-  assert.match(text(find(n.health, "clear-result")), /87654 B.*protected.*3.*active.*4.*unsafe.*5.*failed.*6.*456 B/i);
+  assert.match(text(find(n.health, "clear-result")), /85\.6 KiB freed.*protected.*3.*active.*4.*unsafe.*5.*failed.*6.*456 B freed/i);
   assert.deepEqual(writes, ["crops", "thumbs", "both"].map(target => ({ action: "clearCache", vaultEpoch: 8, target })));
   assert.deepEqual(reads, Array(4).fill({ mode: "summary", vaultEpoch: 8 }));
+});
+
+test("a zero-byte cache receipt retains an exact byte title and only one unit", t => {
+  dom(t);
+  cacheReceipt(document.body, { crops: { ...crops, bytesCleared: 0 } }, "crops");
+  const line = document.body.querySelector("p");
+  assert.equal(line.title, "0 B");
+  assert.equal(line.textContent, "裁切缓存：清理 2 项，释放 0 B");
 });
 
 test("Health shows busy and unsafe failures without auto-retrying or running verification", async t => {

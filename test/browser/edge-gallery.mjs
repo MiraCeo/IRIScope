@@ -157,18 +157,19 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
       }
       case "iris_app_health": {
         if (a.mode === "verify") return ok({ ok: true, checkedBlobs: 48, checkedNotes: 32, totalBytes: 294912,
-          errorCount: 0, warningCount: 18, temporaryFileCount: 0,
+          errorCount: 0, warningCount: 18, temporaryFileCount: 0, ...window.auditFixture,
           warnings: Array.from({ length: 18 }, (_, i) => "fixture warning " + (i + 1)) });
         return ok({ totalItems: 48, totalBlobBytes: 294912, byNoteStatus: { "verified-1:1": 16, overview: 16, none: 16 },
           cachePolicy, cropsBytes: 4096, thumbsBytes: 8192, cropSlots: { used: 8, limit: cachePolicy.crops.limit, protected: 0 },
           activeUploads: 0, reservedBytes: 0, committingUploads: 0, expiredUploads: 0, invalidUploads: 0,
-          pending: 0, droppedEvents: 0, warnings: [] });
+          pending: 0, droppedEvents: 0, warnings: [], ...window.summaryFixture });
       }
       case "iris_app_logs": {
         if (a.cursor != null && a.cursor !== "next-page") window.failures.push(a.cursor);
         const items = Array.from({ length: a.cursor ? 2 : 100 }, (_, i) => ({
           recordedAt: date, event: i % 2 ? "overview" : "inspect", source: "app", ok: true, durationMs: 15, bytes: 6144,
         }));
+        if (window.logCode) Object.assign(items[0], { ok: false, code: window.logCode });
         if (!a.cursor && window.historyClears.length) {
           items[0] = { recordedAt: date, event: "history.clear", source: "app", ok: true, durationMs: 2 };
         }
@@ -344,13 +345,7 @@ const provenance = {
   legacy: "ceafd103-18a0-42f1-abcd-e1e210abcdef", unlinked: "u".repeat(24),
 };
 
-async function checkCopies(f, zh) {
-  const { sha256, source, first } = provenance;
-  const anchors = f.locator(".viewer-info .viewer-anchors");
-  const shortId = anchors.locator(".copy-short-id"), ref = anchors.locator(".copy-ref");
-  assert.ok((await f.textContent(".viewer-specs dd:last-child")).includes(sha256));
-  assert.equal(await shortId.innerText(), zh ? "复制短 ID" : "Copy short ID");
-  assert.equal(await ref.innerText(), zh ? "复制 ref=" : "Copy ref=");
+async function mockClipboard(f) {
   await f.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", { value: {
       async writeText(text) {
@@ -359,6 +354,16 @@ async function checkCopies(f, zh) {
       },
     } });
   });
+}
+
+async function checkCopies(f, zh) {
+  const { sha256, source, first } = provenance;
+  const anchors = f.locator(".viewer-info .viewer-anchors");
+  const shortId = anchors.locator(".copy-short-id"), ref = anchors.locator(".copy-ref");
+  assert.ok((await f.textContent(".viewer-specs dd:last-child")).includes(sha256));
+  assert.equal(await shortId.innerText(), zh ? "复制短 ID" : "Copy short ID");
+  assert.equal(await ref.innerText(), zh ? "复制 ref=" : "Copy ref=");
+  await mockClipboard(f);
   const actions = [
     [shortId, sha256.slice(0, 12), zh ? /短 ID/ : /short ID/i],
     [ref, "ref=" + sha256, /ref=/i],
@@ -1165,7 +1170,7 @@ async function check(width, height, aux) {
       await f.waitForSelector("#settings-back:enabled");
       assert.equal(await f.getAttribute("body", "data-page"), "settings");
       assert.equal(await f.getAttribute("#settings-toggle", "aria-current"), "page");
-      assert.ok(await f.isDisabled("#refresh"));
+      assert.ok(await f.isDisabled("#refresh") && await f.isHidden("#refresh"));
       assert.ok(await f.isHidden("#gallery") && await f.isHidden("#capture"));
       await noOverflow(f, ["#settings", "#settings-content"]);
       if (aux) {
@@ -1660,6 +1665,9 @@ async function checkWorkspace(width, height) {
       await f.click("#vault-preview");
       await f.check("#vault-create");
       assert.ok(await f.isEnabled("#vault-switch"));
+      const confirmation = await f.locator("#create-option").boundingBox();
+      const change = await f.locator("#vault-switch").boundingBox();
+      assert.ok(confirmation.x + confirmation.width + 8 <= change.x || confirmation.y + confirmation.height + 8 <= change.y);
       await shot("settings");
       await f.click("#settings-nav-cache");
       settingsCalls = await page.evaluate(() => window.calls.settings);
@@ -1668,7 +1676,7 @@ async function checkWorkspace(width, height) {
     await f.waitForSelector(".health-more:enabled");
     assert.match(await f.textContent("#health .cache-policy"), /256 MiB.*268435456 B/);
     assert.equal(await f.getAttribute("#health-toggle", "aria-current"), "page");
-    assert.ok(await f.isDisabled("#refresh"));
+    assert.ok(await f.isDisabled("#refresh") && await f.isHidden("#refresh"));
     assert.ok(await f.isHidden("#boot") && await f.isHidden("#gallery") &&
       await f.isHidden("#settings") && await f.isHidden("#viewer"));
     if (desktop) {
@@ -1701,6 +1709,12 @@ async function checkWorkspace(width, height) {
     for (const name of ["crops", "thumbs", "both"]) await f.locator(".clear-" + name).click({ trial: true });
     assert.equal(await page.evaluate(() => window.calls.manage), 0);
     await f.click(".health-verify");
+    const warnings = f.locator(".health-report details");
+    await warnings.waitFor();
+    assert.equal(await warnings.evaluate(el => el.open), false);
+    assert.equal(await warnings.locator("summary").innerText(), "提醒详情 (18)");
+    await warnings.locator("summary").click();
+    assert.ok(await warnings.locator("ul").evaluate(el => el.clientHeight <= 180 && el.scrollHeight > el.clientHeight));
     const last = f.locator(".health-report li").last();
     await last.waitFor();
     await last.scrollIntoViewIfNeeded();
@@ -1905,7 +1919,8 @@ async function checkSentViewer(page, f, { sent, locale }) {
   const marks = f.locator(".viewer-sent-marks .viewer-sent-mark"), outline = f.locator(".viewer-outline");
   const rail = f.locator(".capture-history");
   await f.click(".capture-history-toggle");
-  const badge = mixed ? (en ? "Full+1" : "整+1区") : regions.length + "选区";
+  const badge = mixed ? (en ? "Full+1" : "整+1区") :
+    en ? (regions.length === 1 ? "1 area" : regions.length + " areas") : regions.length + "选区";
   assert.equal(await rail.locator(".queue-region").innerText(), badge);
   assert.equal(await rail.locator(".history-act").innerText(), en ? "Areas" : "选区查看");
   await rail.locator(".history-act").click();
@@ -1989,7 +2004,7 @@ async function checkSentViewer(page, f, { sent, locale }) {
     await f.waitForSelector(".viewer-model:not([aria-busy])");
     const changed = await snapshot();
     assert.notEqual(changed[0], initial[0]);
-    assert.equal(changed[1][0], "概览 + 1 处 1:1");
+    assert.equal(changed[1][0], en ? "Overview + 1 at 1:1" : "概览 + 1 处 1:1");
     assert.ok(changed[2].endsWith(JSON.stringify([regions[1]])));
     assert.deepEqual(await page.evaluate(() => window.modelRequests.at(-1).focusBoxes), [regions[1]]);
     await toggle.click();
@@ -2062,7 +2077,7 @@ async function openModel(f, en = false) {
   await tile.getByRole("button", { name: en ? "View details" : "查看详情", exact: true }).click();
   const stage = f.locator(".viewer-stage"), image = stage.locator("img:visible");
   const button = name => f.getByRole("button", { name, exact: true });
-  const toggle = button("模型视角"), strip = f.locator(".viewer-model"), prompt = strip.locator("pre");
+  const toggle = button(en ? "Model view" : "模型视角"), strip = f.locator(".viewer-model"), prompt = strip.locator("pre");
   const paint = () => f.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await stage.waitFor();
   return { stage, image, button, toggle, strip, prompt, paint };
@@ -2337,23 +2352,304 @@ async function checkGuide(page, f, { aux, emptyVault, emptyThread }) {
   }
 }
 
-async function checkHealthLogs(page, f) {
+// Pin the actual query container: viewport padding is fluid on the global surface.
+async function pinWidth(f, selector, width) {
+  const actual = await f.locator(selector).evaluate(async (el, w) => {
+    el.style.width = w ? w + "px" : "";
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return el.getBoundingClientRect().width;
+  }, width);
+  if (width) assert.equal(actual, width);
+}
+
+function workspaceShot(page, name, locale) {
+  const { width, height } = page.viewportSize();
+  return page.screenshot({ path: join(out, name + "-" + width + "x" + height + "-" + locale + ".png"), animations: "disabled" });
+}
+
+async function checkContrast(f, selector) {
+  const ratio = await f.locator(selector).evaluate(el => {
+    const luminance = color => {
+      const [r, g, b] = color.match(/\d+/g).map(channel => {
+        const n = Number(channel) / 255;
+        return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4;
+      });
+      return r * .2126 + g * .7152 + b * .0722;
+    };
+    const css = getComputedStyle(el), a = luminance(css.color), b = luminance(css.backgroundColor);
+    return css.opacity === "1" && (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  });
+  assert.ok(ratio >= 4.5, selector + " contrast " + ratio);
+}
+
+async function checkClarityGrid(page, f) {
+  await f.selectOption("#grid-size-aux", "auto-4l");
+  await f.waitForSelector("#grid-size-aux:enabled");
+  assert.deepEqual(await page.evaluate(() => window.settingsWrites),
+    [{ action: "update", expectedRevision: 1, gridSizeAux: "auto-4l", vaultEpoch: 1 }]);
+  await f.click("#settings-back");
+  await f.waitForSelector("body[data-card-size=auto-4l] #images[data-layout=grid] .tile");
+  const grid = f.locator("#images");
+  const gutter = await f.evaluate(() => innerWidth - document.querySelector("#images").clientWidth);
+  const check = async (width, columns, card) => {
+    await page.setViewportSize({ width, height: 800 });
+    const dimensions = await grid.evaluate(el => {
+      const first = el.querySelector(".tile");
+      return [getComputedStyle(el).gridTemplateColumns.split(" ").length, first.offsetWidth,
+        first.querySelector(".tile-actions button").offsetWidth];
+    });
+    assert.deepEqual(dimensions, [columns, card, card === 156 ? 24 : 30], "4L at " + width);
+  };
+  await check(629, 2, 220);
+  await check(1024, 4, 220);
+  await check(360, ...(360 - gutter < 324 ? [1, 220] : [2, 156]));
+  const tiers = [[0, 1, 220], [324, 2, 156], [380, 2, 184], [452, 2, 220],
+    [684, 3, 220], [916, 4, 220], [1148, 5, 220]];
+  for (const [i, [start, count, card]] of tiers.entries()) {
+    if (!i) continue;
+    await check(start + gutter - 1, ...tiers[i - 1].slice(1));
+    await check(start + gutter, count, card);
+    assert.equal((await grid.boundingBox()).width, start);
+  }
+}
+
+async function checkPreferences(page, f, { aux, locale, dark }) {
+  const content = f.locator("#settings-content");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await f.getAttribute("html", "data-theme"), dark ? "dark" : "light");
+  if (!aux) await page.evaluate(() => Object.assign(window.savedSettings, {
+    vaultOverridden: true, vaultSource: "explicit", vaultError: "CONFIG_LOCK_RECOVERY",
+  }));
+  const open = async () => {
+    await f.click("#settings-toggle");
+    await f.waitForSelector("#settings-back:enabled");
+    assert.ok(await f.isHidden("#refresh") && await f.isDisabled("#refresh"));
+  };
+  await open();
+  assert.equal(await f.isVisible("#settings-aux-jump"), aux);
+  assert.deepEqual(await content.locator(":scope > section").evaluateAll(sections => sections.map(s => s.id)),
+    aux ? ["settings-display", "settings-vault", "settings-cache"] : ["settings-vault", "settings-cache", "settings-display"]);
+  const workspace = await f.locator(".settings-workspace").boundingBox();
+  assert.equal(workspace.width, aux ? 760 : 1120);
+  assert.ok(Math.abs(workspace.x * 2 + workspace.width - 1440) <= 1);
+  await checkContrast(f, "#vault-switch:disabled");
+  if (!aux) {
+    assert.ok(await f.isVisible("#vault-override") && await f.isVisible("#settings-status[data-tone=error]"));
+    await checkContrast(f, "#vault-override");
+    assert.ok(await f.locator("#vault-dir[data-overridden=true]").evaluate(el =>
+      el.readOnly && getComputedStyle(el).borderTopStyle === "dashed"));
+    for (const width of [821, 820, 420]) {
+      await pinWidth(f, "#settings", width);
+      const nav = await f.locator("#settings-nav").boundingBox(), body = await content.boundingBox();
+      assert.ok(width > 820 ? nav.x + nav.width < body.x : nav.y + nav.height < body.y);
+    }
+    await pinWidth(f, "#settings");
+  } else {
+    assert.equal(await f.locator("#health > *").count(), 0);
+    assert.equal(await f.getAttribute("#settings-jump-display", "aria-current"), "location");
+    await page.setViewportSize({ width: 629, height: 800 });
+    await workspaceShot(page, "aux-display", locale);
+    // Vault and Cache may share the last scroll position in a tall pane.
+    await page.setViewportSize({ width: 629, height: 1000 });
+    await f.click("#settings-jump-vault");
+    await f.waitForFunction(() => {
+      const pane = document.getElementById("settings-content");
+      return pane.scrollTop > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 1;
+    });
+    assert.equal(await f.getAttribute("#settings-jump-vault", "aria-current"), "location");
+    await f.click("#settings-jump-display");
+    await page.setViewportSize({ width: 629, height: 800 });
+    await f.focus("#settings-jump-cache");
+    for (const id of ["locale", "hover-dwell", "grid-size-global", "grid-size-aux", "show-seconds", "replay-guide", "vault-copy"]) {
+      await page.keyboard.press("Tab");
+      assert.equal(await f.evaluate(() => document.activeElement.id), id);
+    }
+  }
+  await mockClipboard(f);
+  await f.click("#vault-copy");
+  assert.equal(await f.evaluate(() => window.copied), "/fixture/vault");
+  await f.evaluate(() => { window.deny = true; });
+  await f.click("#vault-copy");
+  const dialog = f.locator(".copy-dialog[open]");
+  assert.equal(await dialog.locator("textarea").inputValue(), "/fixture/vault");
+  await dialog.locator("button").click();
+  await dialog.waitFor({ state: "detached" });
+
+  if (!aux) await f.click("#settings-nav-display");
+  assert.equal(await f.locator(".setting-row .setting-help").count(), 5);
+  assert.deepEqual(await f.locator("#grid-size-aux option").evaluateAll(opts => opts.map(o => o.value)),
+    ["medium", "auto-4l", "small", "large"]);
+  for (const [width, height] of [[1024, 760], [760, 800], [629, 800], [460, 720], [300, 720]]) {
+    await page.setViewportSize({ width, height });
+    await noOverflow(f, ["#settings", "#settings-content", "#settings-display", aux ? "#settings-aux-jump" : "#settings-nav"]);
+    const row = f.locator(".setting-row").first();
+    const help = await row.locator("small").boundingBox(), control = await row.locator("select").boundingBox();
+    assert.ok(width <= 460 ? help.y + help.height <= control.y : help.x + help.width <= control.x);
+  }
+  if (!aux) {
+    assert.ok(await f.locator("#settings-nav button").evaluateAll(buttons =>
+      buttons.every(el => getComputedStyle(el).whiteSpace === "nowrap")));
+    await f.click("#settings-nav-cache");
+    assert.equal(await f.innerText("#settings-nav-cache"), locale === "en-US" ? "Cache & Storage" : "缓存与存储");
+    await noOverflow(f, ["#settings-content", "#settings-cache", "#settings-budget .cache-policy"]);
+    await f.click("#settings-nav-vault");
+  }
+  await noOverflow(f, ["#settings-content", "#settings-vault", ".vault-path-box"]);
+  const input = await f.locator("#vault-dir").boundingBox(), preview = await f.locator("#vault-preview").boundingBox();
+  assert.ok(input.y + input.height < preview.y && input.width === preview.width);
+  if (aux) {
+    await page.setViewportSize({ width: 300, height: 480 });
+    for (const id of ["vault", "cache", "display"]) {
+      await f.click("#settings-jump-" + id);
+      await f.waitForSelector("#settings-jump-" + id + '[aria-current="location"]');
+      const jump = await f.locator("#settings-aux-jump").boundingBox();
+      const body = await content.boundingBox(), section = await f.locator("#settings-" + id).boundingBox();
+      assert.ok(Math.abs(jump.y - body.y) < 1 && section.y >= jump.y + jump.height - 1 && section.y < body.y + body.height);
+    }
+    await content.evaluate(el => el.scrollTop = el.scrollHeight);
+    await f.waitForSelector('#settings-jump-cache[aria-current="location"]');
+    await f.click("#settings-jump-display");
+    await checkClarityGrid(page, f);
+    await toggleQueue(f.locator(".tile").first());
+    await f.waitForSelector('#capture[data-queued="true"]');
+    await open();
+    assert.equal(await f.getAttribute("#settings-jump-display", "aria-current"), "location");
+    assert.equal(await content.evaluate(el => el.scrollTop), 0);
+    assert.equal(await f.inputValue("#grid-size-aux"), "auto-4l");
+    assert.ok(await f.isVisible("#vault-blocked") && await f.isDisabled("#vault-preview") &&
+      await f.isDisabled("#vault-switch") && await f.locator("#vault-dir").evaluate(el =>
+        el.readOnly && getComputedStyle(el).borderTopStyle !== "dashed"));
+    await checkContrast(f, "#vault-blocked");
+    assert.equal(await f.locator("#health > *").count(), 0);
+  }
+  assert.deepEqual(await page.evaluate(() => [window.calls.health, window.calls.logs]), [0, 0]);
+}
+
+async function checkHealthLogs(page, f, { locale }) {
+  const en = locale === "en-US";
+  await page.evaluate(() => {
+    window.auditFixture = { ok: false, errorCount: 2, errors: ["bad index", "bad note"] };
+    window.summaryFixture = {
+      cropsBytes: 320 * 1024 * 1024, cropSlots: { used: 90, limit: 120, protected: 30 },
+      expiredUploads: 2, invalidUploads: 1, warnings: ["UPLOADS_NEED_ATTENTION"],
+    };
+    window.logCode = "VERY_LONG_FIXTURE_ERROR_CODE";
+  });
   await f.click("#health-toggle");
-  await f.waitForSelector(".health-more:enabled");
+  await f.waitForSelector(".health-refresh:enabled");
+  const overview = f.locator(".health-overview"), logs = f.locator(".health-scroll");
+  assert.equal(await f.getAttribute("#health", "data-tab"), "overview");
+  assert.equal(await f.innerText(".health-tab-logs"), en ? "Activity log (102)" : "操作日志 (102)");
   assert.ok(await f.isHidden(".health-history-clear"), "legacy host cannot clear sent history");
-  assert.equal(await f.innerText(".health-history h3"), "Activity log");
-  assert.equal(await f.locator(".health-scroll tbody tr").count(), 100);
-  await noOverflow(f, ["#health", ".health-history", ".health-scroll"]);
-  assert.equal(await f.locator(".health-scroll").evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  await checkContrast(f, ".health-notices[data-tone=notice]");
+  assert.equal(await f.locator(".health-metrics [data-alert=error]").count(), 1);
+  assert.equal(await f.locator(".health-metrics [data-alert=warning]").count(), 1);
+  assert.match(await f.innerText(".health-cache"), /125%/);
+  assert.deepEqual(await f.locator(".health-track").evaluateAll(tracks => tracks.map(track =>
+    [...track.children].map(part => Math.round(100 * part.getBoundingClientRect().width / track.getBoundingClientRect().width)))),
+  [[100], [25, 50], [0]]);
+  await f.click(".health-verify");
+  await f.waitForSelector(".health-report details[open]");
+  assert.deepEqual(await f.locator(".health-report details").evaluateAll(list => list.map(el =>
+    [el.open, el.querySelector("summary").textContent])), en ?
+    [[true, "Errors (2)"], [false, "Warnings (18)"]] : [[true, "错误详情 (2)"], [false, "提醒详情 (18)"]]);
+  await overview.evaluate(el => el.scrollTop = 123);
+  await f.focus(".health-tab-overview");
+  const switchByKey = async (key, tab) => {
+    await page.keyboard.press(key);
+    assert.equal(await f.getAttribute("#health", "data-tab"), tab);
+    assert.equal(await f.getAttribute(".health-tabs :focus", "aria-selected"), "true");
+    assert.equal(await logs.isVisible(), tab === "logs");
+    assert.equal(await overview.isVisible(), tab === "overview");
+  };
+  await switchByKey("ArrowRight", "logs");
+  await f.waitForSelector(".health-more:enabled");
+  assert.equal(await f.innerText(".health-history h3"), en ? "Activity log" : "操作日志");
+  assert.equal(await logs.locator("tbody tr").count(), 100);
+  await logs.evaluate(el => el.scrollTop = 317);
+  await switchByKey("ArrowLeft", "overview");
+  assert.equal(await overview.evaluate(el => el.scrollTop), 123);
+  await switchByKey("End", "logs");
+  assert.equal(await logs.evaluate(el => el.scrollTop), 317);
+  await switchByKey("Home", "overview");
+  await f.click(".health-tab-logs");
+  await f.click(".health-refresh");
+  await f.waitForSelector(".health-more:enabled");
+  assert.equal(await f.getAttribute("#health", "data-tab"), "logs");
+
+  const checkLayout = async (split, cards, compactFilters) => {
+    assert.equal(await f.isVisible(".health-tabs"), !split);
+    assert.equal(await overview.isVisible(), split);
+    await noOverflow(f, ["#health", ".health-history", ".health-scroll", ".health-filters"]);
+    assert.equal(await logs.locator("tbody tr").first().evaluate(el => getComputedStyle(el).display === "grid"), cards);
+    assert.equal(await f.locator(".health-filters").evaluate(el => getComputedStyle(el).display === "grid"), compactFilters);
+    if (split) {
+      const left = await overview.boundingBox(), right = await f.locator(".health-history").boundingBox();
+      assert.ok(right.width >= 515 && left.x + left.width < right.x && left.height === right.height);
+    }
+    if (!cards) {
+      assert.equal(await logs.locator("colgroup col").count(), 5);
+      assert.ok(await logs.locator("thead th").evaluateAll(cells => cells.every(cell => {
+        const text = document.createRange();
+        text.selectNodeContents(cell);
+        return text.getClientRects().length === 1 && cell.scrollWidth <= cell.clientWidth;
+      })), "table headings fit on one line");
+      assert.ok(await logs.locator(".health-code").evaluate(el => el.title.includes(el.textContent) &&
+        el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis"));
+    }
+  };
+  for (const [width, height] of [[300, 720], [460, 720], [629, 800], [760, 800], [860, 500], [871, 500],
+    [960, 500], [1024, 760], [1440, 900], [1440, 460], [1440, 461]]) {
+    await page.setViewportSize({ width, height });
+    await checkLayout(width >= 960 && height > 460, width <= 460, width <= 460);
+    if (width === 960) {
+      await overview.evaluate(el => el.scrollTop = 0);
+      await workspaceShot(page, "health-split", locale);
+    }
+    if (width <= 760) {
+      if (width === 300) await workspaceShot(page, "health-logs", locale);
+      await f.click(".health-tab-overview");
+      await noOverflow(f, ["#health", ".health-header", ".health-tabs", ".health-overview", ".health-cache", ".health-clear"]);
+      assert.equal(await f.isVisible(".health-refresh-label"), width !== 300);
+      assert.ok(await f.getAttribute(".health-refresh", "aria-label"));
+      const counts = await f.locator(".health-legend dd").evaluateAll(items => items.map(item => item.offsetTop));
+      assert.equal(new Set(counts).size, 1);
+      if (width === 300) {
+        await overview.evaluate(el => el.scrollTop = 0);
+        await workspaceShot(page, "health-overview", locale);
+      }
+      await f.click(".health-tab-logs");
+    }
+  }
+  for (const width of [871, 870, 511, 510, 481, 480, 320]) {
+    await pinWidth(f, "#health", width);
+    await checkLayout(width > 870, width <= 510, width <= 480);
+  }
+  // Opening maintenance from Settings must override both the saved tab and its scroll.
+  await f.click("#settings-toggle");
+  await f.click("#settings-nav-cache");
+  assert.deepEqual(await page.evaluate(() => [window.calls.health, window.calls.logs]), [3, 2]);
+  await f.click("#settings-health");
+  assert.equal(await f.getAttribute("#health", "data-tab"), "overview");
+  assert.ok(await f.isVisible(".health-maintenance:focus"));
+  await f.locator(".clear-both").click({ trial: true });
 }
 
 try {
+  for (const [locale, dark] of [["zh-CN", false], ["en-US", true]]) {
+    for (const aux of [false, true]) {
+      await checkRelease("settings-" + (aux ? "aux-" : "global-") + locale,
+        { aux, locale, dark, width: 1440, height: 900 }, checkPreferences);
+    }
+    await checkRelease("health-logs-" + locale, { aux: false, locale, dark, width: 900, height: 800 }, checkHealthLogs);
+  }
   const historyROI = { x: 12, y: 24, w: 120, h: 80 };
   for (const locale of ["zh-CN", "en-US"]) {
     await checkRelease("mixed-" + locale, { aux: true, width: 629, locale, sent: [null, historyROI], model: "direct" }, checkSentViewer);
   }
   const sent = [historyROI, { ...historyROI, x: 480 }, { ...historyROI, x: 960 }];
   await checkRelease("sent-model-race", { aux: true, width: 629, model: "overview-focus", sent }, checkSentViewer);
+  await checkRelease("sent-model-race-en", { aux: true, locale: "en-US", width: 629, model: "overview-focus", sent }, checkSentViewer);
   await checkRelease("sent-picker", { aux: true, width: 629, model: "overview-focus",
     sent: [...sent, { ...historyROI, x: 1440 }] }, checkSentViewer);
   await checkRelease("sent-full", { aux: true, sent: [null] }, checkSentFull);
@@ -2370,7 +2666,6 @@ try {
   await checkRelease("guide-empty", { aux: true, emptyVault: true }, checkGuide);
   await checkRelease("guide-nonempty", { aux: false }, checkGuide);
   await checkRelease("guide-empty-thread", { aux: true, emptyThread: true }, checkGuide);
-  await checkRelease("health-logs", { aux: false, locale: "en-US", width: 900, height: 800 }, checkHealthLogs);
   for (const aux of [true, false]) await checkDesktop(aux);
   for (const [w, h] of [[360, 720], [620, 800], [900, 900], [1280, 800], [360, 480], [1280, 500]]) {
     for (const aux of [true, false]) await check(w, h, aux);

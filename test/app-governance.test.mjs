@@ -306,6 +306,8 @@ for (const stage of ["ingest_commit", "detail"]) {
     assert.equal(updates.length, 0);
     assert.equal(capture.selection(sha256).fullIndex, 0);
     assert.equal(capture.busy, false);
+    assert.equal(root.dataset.jobs, "false", "retiring the last upload also releases the compact strip");
+    assert.equal(root.dataset.mode, "empty");
   });
 }
 

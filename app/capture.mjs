@@ -617,6 +617,7 @@ export function createCapture({ root, call, loadImage, open, updateModelContext,
       candidates.delete(ui);
       ui.retired = true;
       row.remove();
+      if (!disposed) setCompact();
     } };
     function progress(text, fraction, cancellable = true) {
       setText(status, text);

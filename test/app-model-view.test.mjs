@@ -428,6 +428,27 @@ test("Viewer: sent marks follow EXIF and pointer capture; dragging never activat
   assert.equal(viewer.clearRegion(), false);
 });
 
+test("Sent areas leave the live viewport alone during first Model load, then focus in direct mode", async t => {
+  let finish;
+  const { root, source, toggle, strip, requests } = await setup(t, "direct", () =>
+    new Promise(resolve => { finish = () => resolve({ blob: null, renderedSize: size,
+      modelView: { strategy: "direct", renderedSize: size, pixelExact: true } }); }),
+  undefined, { sent: sentContext });
+  const [, first, second] = root.querySelectorAll(".viewer-sent-bar button");
+  const fitted = source.style.transform;
+  const opening = toggle.click();
+  assert.equal(strip.getAttribute("aria-busy"), "true");
+  await first.click();
+  assert.equal(first.getAttribute("aria-pressed"), "true");
+  assert.equal(source.style.transform, fitted);
+  finish();
+  await opening;
+  const before = source.style.transform;
+  await second.click();
+  assert.notEqual(source.style.transform, before);
+  assert.equal(requests.length, 1);
+});
+
 test("Viewer: invalidating sent history clears only a sent selection, even while suspended", async t => {
   const { viewer, get, root } = await setup(t, "single", null, undefined, { sent: sentContext, fromSent: false });
   const outline = get(".viewer-outline");

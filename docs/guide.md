@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.6.1 — User Guide, CLI & Recovery
+# agy-iris v0.6.2 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -93,7 +93,7 @@ In **Folders**, **Grid** and **List** are always on the toolbar. The controls sp
 
 The App and `iris_index` split a query on whitespace, require **every term** (AND), and rank matches by relevance tier. For example, `invoice April` finds only results matching both terms. Search metadata first. To include observation text, turn on deep search and press Enter after editing the query.
 
-- **Grid:** Columns are centered with 12px gaps. Full-page S/M/L widths are 168/200/248px. In the side pane, Small and Large stay at 156 and 220px. Medium chooses 156, 184 or 220px to fit whole columns without stretching cards. The 4:3 image frame shows queue controls and region count at upper left, actions at upper right, review level (if available) at lower left and dimensions at lower right. Click the centered play control to load a GIF.
+- **Grid:** Columns are centered with 12px gaps. Full-page S/M/L widths are 168/200/248px. In the side pane, Small and Large stay at 156 and 220px. The default **Balanced (5M)** fits up to five 184px cards before adding more columns. **Clarity first (4L)** keeps cards at 220px once two fit. For example, at 629px of usable grid width, Balanced shows three 184px cards and Clarity first shows two 220px cards. Below 452px both use the same widths. The 4:3 image frame shows queue controls and region count at upper left, actions at upper right, review level (if available) at lower left and dimensions at lower right. Click the centered play control to load a GIF.
 - **Queue button:** In Grid and Overview, hover or tab into a card to reveal the unqueued **＋** (`.tile-queue`) and actions. Queued numbers stay visible. Touch devices show the controls by default.
 - **List:** Actions stay visible. Below 660px the title and statistics stack to leave more room for filenames. Below 320px of row width, the title and statistics stack beside a 32px thumbnail. Only the first shortcut remains, leaving the title readable even in a 260px pane.
 - **Long titles:** A single selected image title expands in Grid and List. During a drag selection, only the highlight changes until you release. In **Overview**, a floating label shows the selected title without moving the square tiles.
@@ -140,9 +140,13 @@ Pre-warming uses only available slots and bytes in `crops/`; it never evicts exi
 
 ## Settings and vault path resolution
 
-Open **⚙ Settings**. On the full page, choose **Vault**, **Cache & Storage** or **Interface & Display**. The side pane stacks these groups in one column. While away from the gallery, new uploads from paste, drop and the file picker are ignored; transfers already underway continue.
+Open **⚙ Settings**. On the full page, choose **Vault**, **Cache & Storage** or **Interface & Display**. The navigation moves above the content when space is tight. In the side pane, scroll through **Display → Vault → Cache** or use the pinned shortcuts. Settings reads the effective cache limits without requesting health statistics or logs.
 
-**Open Health & Log →** is a full-page shortcut, not a clear command. It focuses cache maintenance. Scroll the left column to reach every action and the verification report. On the right, filters apply to loaded rows; **Load more** continues the same snapshot. The log scrolls below its sticky header. The English table fits a 900 × 800 window without horizontal scrolling. Narrow or very short windows stack the columns. The page loads on first entry and has its own refresh. Visiting Settings and returning preserves log filters, position and cursor without restarting verification.
+Use **Copy vault path** to copy the active path, not a directory you are previewing. If clipboard access is unavailable, copy the selected text from the dialog. A launch argument or environment override locks the path. A pending transfer or draft temporarily blocks a switch without discarding the typed path. While away from the gallery, paste, drop and file selection cannot start new uploads; existing transfers continue.
+
+**Open Health & Log →** is a full-page shortcut to cache maintenance. It never starts a cleanup. The overview separates protected crop slots from those eligible for eviction and shows crop and thumbnail byte usage. Hover over a byte amount or cleanup receipt for the exact value. In verification reports, errors open automatically; expand warnings to read them.
+
+The activity log sits beside the overview in wide windows. When the page has at most 870px of usable width or the window is at most 460px high, switch tabs with **←**, **→**, **Home** or **End**. The log tab shows the snapshot total; filters apply only to loaded rows. **Load more** continues that snapshot. Narrow logs use cards instead of the five-column table. Health loads on first entry and has its own refresh. A detour to Settings preserves filters, scroll positions and the cursor without restarting verification.
 
 Leaving Settings cancels directory checks and clears creation confirmation. After a detour to Health, preview the preserved path again before switching. Leaving Settings via Back ends the edit: reopening reads current preferences. Wait for a save to finish before navigating. A successful vault switch starts in the new gallery with no previous viewer or draft.
 
@@ -152,7 +156,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.6.1 reads v0.4.6 through v0.6.0 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`.
+v0.6.2 reads v0.4.6 through v0.6.1 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -162,7 +166,7 @@ v0.6.1 reads v0.4.6 through v0.6.0 settings without migration. Missing preferenc
 | `locale` | `"auto"` (default: Chinese for `zh*` hosts, otherwise English), `"zh"`, `"en"`. |
 | `hoverDwellMs` | `0` (off), `200`, `400` (default), `800`. |
 | `gridSizeGlobal` (optional) | Full-page Grid: `"small"`, `"medium"` (default), `"large"`. |
-| `gridSizeAux` (optional) | Side-pane Grid: `"small"`, `"medium"` (default), `"large"`. |
+| `gridSizeAux` (optional) | Side-pane Grid: `"small"`, `"medium"` (Balanced, default), `"auto-4l"` (Clarity first), `"large"`. |
 | `showSeconds` (optional) | `true` (default) or `false` for gallery times and generated names. |
 | `onboardingDismissed` (optional) | `false` (default) allows the guide to open on an empty vault. `true` disables automatic opening. |
 
@@ -296,7 +300,7 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 - Stdio MCP (`src/mcp-entry.mjs`) exposes 6 model tools; a negotiated MCP Apps (`2025-11-25`) session adds 15 App-only tools (21 total, including `iris_app_manage`) and `ui://iris/app.html`. The App calls `iris_app_prewarm` only if `iris_app_open` advertises `_meta["agy-iris/prewarm"]: 1`, and requests terminal per-item status only if `_meta["agy-iris/prewarm-result"]: 1` is also advertised. Older v0.3.0/v0.3.1 servers degrade cleanly.
 - `npm run build:app` compiles `app/` into a self-contained `assets/app.html` with one inline script and one inline stylesheet. No remote assets, CDN, CSS `@import`, source maps, `localStorage` or `IndexedDB`. Override locally only when debugging via `IRIS_APP_HTML`.
 - The browser uses `app/mcp-client.mjs`, a dependency-free JSON-RPC 2.0 client. It requests MCP Apps protocol `2026-01-26` from the host. Fast tests compare its messages with the pinned official SDK. The SDK and Zod are development dependencies only: the browser build rejects bare imports and `node_modules/` inputs even if they contribute no bytes.
-- Both `npm run build:app` and `npm run build:app -- --check` report byte totals by component and the five largest JS and three largest CSS inputs. `npm test` requires **≤ 275 KiB (281,600 bytes)**, `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. CI’s zero-write check requires a byte-exact match and **< 480 KiB**. Local builds warn at 480 KiB (491,520 bytes) and fail above 512 KiB (524,288 bytes).
+- Both `npm run build:app` and `npm run build:app -- --check` report byte totals by component and the five largest JS and three largest CSS inputs. `npm test` requires **≤ 295 KiB (302,080 bytes)**, `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. CI’s zero-write check requires a byte-exact match and **< 480 KiB**. Local builds warn at 480 KiB (491,520 bytes) and fail above 512 KiB (524,288 bytes).
 - Vault v1 layout: `blobs/` (immutable originals), `notes/` (authoritative JSON), `index.json` (rebuildable projection), `thumbs/` (default 500 items / 128 MiB via `AGY_IRIS_MAX_THUMBS`, `AGY_IRIS_MAX_THUMB_BYTES`), and `crops/` (default 120 items via `AGY_IRIS_MAX_CROPS` and **256 MiB** via `AGY_IRIS_MAX_CROP_BYTES`). Separate files hold conversation aliases (`conversation-aliases.json`), sent history (`conversation-history.json`) and cache/deletion counters (`.iris-generations.json`).
 
 **Cache budgets.** Set `AGY_IRIS_MAX_CROP_BYTES` to a positive integer in bytes (default `268435456`) in the server environment and restart. Settings and Health & Log show the file and byte limits and their sources, not editable preferences. Foreground rendering releases the vault lock during image processing. Each managed overview, page, crop or sheet uses one slot; its PNG and checksum both count toward the byte budget. Eviction starts with the oldest eligible files and protects recent results for five seconds. The current foreground batch alone can exceed a very small byte budget after all eligible evictions. A thumbnail hit skips the writer lock and directory scan; the next cold write enforces changed thumbnail limits.
@@ -309,7 +313,7 @@ After `npm ci`, choose a command from the repository root:
 | --- | --- |
 | `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
 | `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
-| `npm run test:upgrade` | Four parallel suites: 30 installer versions and 19 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (89 cases). |
+| `npm run test:upgrade` | Four parallel suites: 31 installer versions and 20 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (93 cases). |
 | `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
 
 Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
@@ -346,7 +350,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.1`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

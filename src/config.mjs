@@ -23,6 +23,7 @@ const PLUGIN_DIR = fileURLToPath(new URL("../", import.meta.url));
 const MAX_BYTES = 64 * 1024;
 const initial = { schemaVersion: 1, revision: 0, locale: "auto", hoverDwellMs: 400 };
 export const gridSizes = Object.freeze(["small", "medium", "large"]);
+export const auxGridSizes = Object.freeze(["small", "medium", "auto-4l", "large"]);
 export const preferenceKeys = Object.freeze([
   "locale", "hoverDwellMs", "gridSizeGlobal", "gridSizeAux", "showSeconds", "onboardingDismissed",
 ]);
@@ -77,7 +78,7 @@ function validate(doc) {
   if (doc?.schemaVersion !== 1 || !positive(doc.revision) || Object.keys(doc).some(key => !keys.has(key)) ||
       !["auto", "zh", "en"].includes(doc.locale) || ![0, 200, 400, 800].includes(doc.hoverDwellMs) ||
       (Object.hasOwn(doc, "gridSizeGlobal") && !gridSizes.includes(doc.gridSizeGlobal)) ||
-      (Object.hasOwn(doc, "gridSizeAux") && !gridSizes.includes(doc.gridSizeAux)) ||
+      (Object.hasOwn(doc, "gridSizeAux") && !auxGridSizes.includes(doc.gridSizeAux)) ||
       (Object.hasOwn(doc, "showSeconds") && typeof doc.showSeconds !== "boolean") ||
       (Object.hasOwn(doc, "onboardingDismissed") && typeof doc.onboardingDismissed !== "boolean") ||
       (Object.hasOwn(doc, "vaultDir") && !absolute(doc.vaultDir))) throw invalid();

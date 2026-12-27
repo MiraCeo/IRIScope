@@ -339,10 +339,14 @@ test("gallery layout: centered fixed-width tiers, bottom selection and clickable
     }
   }
   assert.ok(css.includes("body[data-surface=aux_pane] #images { --card-w: 184px;"));
-  const auto = css.split("body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]) #images[data-layout=grid]")[1];
+  const [auto, clarity] = css.split("body[data-surface=aux_pane]:not([data-card-size=small]):not([data-card-size=large]):not([data-card-size=auto-4l]) #images[data-layout=grid]")[1]
+    .split("body[data-surface=aux_pane][data-card-size=auto-4l] #images[data-layout=grid]");
   const large = ["width < 324px", "452px <= width < 576px", "684px <= width < 772px", "916px <= width < 968px"];
   assert.ok(auto.includes("@container rows (" + large.join(") or (") + ") { --card-w: 220px;"));
   assert.ok(auto.includes("@container rows (324px <= width < 380px) { --card-w: 156px;"));
+  assert.ok(clarity.startsWith(" { --card-w: 220px; " +
+    "@container rows (324px <= width < 380px) { --card-w: 156px; } " +
+    "@container rows (380px <= width < 452px) { --card-w: 184px; } }"));
   const compact = css.split("@container style(--card-w: 156px)")[1].split("@media")[0];
   assert.match(compact, /\.tile-actions \{ right: 5px; gap: 2px;/);
   assert.match(compact, /min-width: 24px; min-height: 24px; padding: 3px;/);

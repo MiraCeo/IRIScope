@@ -2,6 +2,20 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] - 2026-12-28
+
+### Changed
+
+- Full-page Health & Log shows warnings first, with live cache meters, protected crop slots and upload diagnostics. Narrow or short windows use keyboard-accessible tabs. Verification opens errors and leaves warnings collapsed, with counts for both.
+- Side-pane Settings opens with Display and keeps Vault and Cache one jump away. Copy the active vault path even when a launch override locks it. Settings reads cache limits without fetching health statistics or logs.
+- The new side-pane **Clarity first (4L)** grid keeps large cards once two fit. **Balanced (5M)** remains the default. Only the App settings tool accepts the new `gridSizeAux: "auto-4l"` value. Before downgrading to v0.6.1 or earlier, switch it back to `"medium"`, `"small"` or `"large"`.
+- The single-file App limit is 295 KiB. The upgrade matrix includes v0.6.1 (93 cases). Tool counts remain at six model tools and 15 App tools. Runtime dependencies, Vault v1 and `config.json` v1 are unchanged.
+
+### Fixed
+
+- Retiring an upload updates the compact capture strip. Selecting a sent area while Model view loads no longer moves the live viewport prematurely.
+- Gallery notifications clear on departure without hiding maintenance receipts on Back. Warning colors, coverage markers and disabled primary buttons have stronger contrast in both themes.
+
 ## [0.6.1] - 2026-12-27
 
 ### Changed
@@ -422,6 +436,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.2]: https://github.com/MiraCeo/agy-iris/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/MiraCeo/agy-iris/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/MiraCeo/agy-iris/compare/v0.5.9...v0.6.0
 [0.5.9]: https://github.com/MiraCeo/agy-iris/compare/v0.5.8...v0.5.9

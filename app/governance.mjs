@@ -1,4 +1,4 @@
-import { bind, errorLabel, key, msg, setText } from "./i18n.mjs";
+import { bind, errorLabel, key, languageTag, msg, setText } from "./i18n.mjs";
 import { folderName } from "./gallery.mjs";
 import { dismissPreview } from "./hover-preview.mjs";
 import { button, composing, el, formatBytes } from "./ui.mjs";
@@ -15,6 +15,7 @@ const sourceNames = {
   explicit: key("显式指定"), legacy: key("旧版资料库"),
 };
 export const sourceLabel = source => msg(sourceNames[source] ?? key("未知"));
+export const number = value => Number.isFinite(value) ? value.toLocaleString(languageTag()) : "—";
 
 // Both surfaces use the same receipt. A post-commit failure must retire
 // stale cards, but must never appear to the user as a clean success.
@@ -69,7 +70,9 @@ export function cacheReceipt(root, receipt, target) {
     if (field !== target && target !== "both") continue;
     const data = receipt[field];
     if (!data) continue;
-    root.append(el("p", "", msg("{0}：清理 {1} 项，释放 {2} B", msg(label), data.cleared, data.bytesCleared)),
+    const line = el("p", "", msg("{0}：清理 {1} 项，释放 {2}", msg(label), data.cleared, formatBytes(data.bytesCleared)));
+    bind(line, "title", () => number(data.bytesCleared) + " B");
+    root.append(line,
       el("small", "", msg("保护中 {0} · 使用中 {1} · 不安全 {2} · 失败 {3}",
         data.skippedProtected, data.skippedActive, data.skippedUnsafe, data.failed)));
   }
