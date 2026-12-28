@@ -37,6 +37,7 @@ export const release058Rev = "78c44c5ae8590d06b50ac8c592e5e3a1d56c2aba";
 export const release059Rev = "29b53d04d8a31f6dd74d81ac894d285c268eee89";
 export const release060Rev = "3f6aa606d5df695603525064e21d1728396c65bf";
 export const release061Rev = "ecc32333e677a1d2ca123c1647f6406838b01c89";
+export const release062Rev = "d8cc3cfb61b3bf1d62e65bd399f6f51eb76b635f";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -44,7 +45,10 @@ export const release054Files = [...release053Files, "src/sheet.mjs"];
 export const release055Files = [...release054Files, "src/pack-grouping.mjs"]; // Also shipped in 0.5.6.
 export const release057Modules = ["diff", "mcp-serializers", "vault-schema"];
 export const release057Files = [...release055Files, ...release057Modules.map(mod => "src/" + mod + ".mjs")];
-export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping", ...release057Modules];
+export const release063Modules = ["clipboard"];
+export const release063Files = [...release057Files, ...release063Modules.map(mod => "src/" + mod + ".mjs")];
+export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping",
+  ...release057Modules, ...release063Modules];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
 
 // Register each installer once. The other three axes share the last pre-governance
@@ -81,6 +85,7 @@ export const allDeploymentUpgradeCases = [
   ["0.5.9", release059Rev, release057Files],
   ["0.6.0", release060Rev, release057Files],
   ["0.6.1", release061Rev, release057Files],
+  ["0.6.2", release062Rev, release057Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -205,6 +210,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     for (const mod of release057Modules) {
       assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.5.7"), mod);
     }
+    assert.equal(fs.existsSync(path.join(source, "src/clipboard.mjs")), releaseAtLeast(previous, "0.6.3"));
     assert.deepEqual(JSON.parse(read(path.join(source, "mcp_config.json"))).mcpServers.iris.tools.iris_sheet,
       hasSheet ? { eager: true } : undefined);
     if (releaseAtLeast(previous, "0.5.2")) {

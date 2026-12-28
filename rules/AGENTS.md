@@ -1,4 +1,4 @@
-# agy-iris v0.6.2 · Antigravity image routing
+# agy-iris v0.6.3 · Antigravity image routing
 1. One call per packed group (keep order, skip removals): `iris_sheet({refs,grid:"pack"})`, `iris_crop({ref,boxes})` or `iris_overview({ref,focusBoxes})` for `overview-focus`. Otherwise `iris_inspect` 1–20 paths/refs once; check each `ok` and `overviewError`. Read verified `notePath` first, then `read_file(blobPath)` if `fitsLosslessReadFile`. Single inspect and `iris_note` report `verifiedScope` (claims, not proof); batches may omit it. `verified-1:1` skips auto-preview; use `overview:true` or `iris_overview` for gaps.
 2. Reuse `overviewPath`; stop if legible. Fold ticks, `strips.src` and `readingBands[].region` use unrotated original coordinates, never mosaic `dst` or page `u`. Skip pixel operations if unsupported.
 3. For full reading, inspect with `overview:false` then `iris_overview({ref,layout:"pages"})`. Read `cropsDir/(filePrefix + suffix)` in order, `readRegion` for context, `coreRegion` once. Resolve relative paths from the vault.
@@ -10,3 +10,4 @@
 9. Browse with `iris_sheet` filters and its own cursor. Equal cells are navigation only. For whole images use `grid:"pack"` with refs, not paths; check each output’s `pixelExact/maxNoteLevel`. For changes use `iris_sheet({refs:[before,after],grid:"diff"})` (optional `threshold`: 8 default, 0 exact). Only `packedDiffRegions` count at 1:1, separately per image.
 10. On first useful `iris_note` append, include searchable `aiTitle` (8–16 Chinese characters) and `summary` (32–48, key details first).
 11. Pass a concise, plain `toolSummary` on eager `iris_*` calls; pass `project` to `iris_inspect` / `iris_note` only when the project name is clear. Never guess it.
+12. Inline Verification Cards: show the local original losslessly with `![short caption](file:///absolute/path)` (forward slashes on Windows). Display costs no image tokens and is not evidence of a new read.

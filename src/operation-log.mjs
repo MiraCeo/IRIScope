@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { CLIPBOARD_ERROR_CODES } from "./clipboard.mjs";
 import { GOVERNANCE_ERROR_CODES } from "./governance.mjs";
 import { captureParentId, checkNode, dirIdentity, retryTransient } from "./shared.mjs";
 
@@ -16,7 +17,7 @@ const governanceEvents = new Map([
   ["cache.clear", { bytes: true }],
   ["history.clear", {}],
 ]);
-const events = new Set(["inspect", "overview", "crop", "note", "sheet", "ingest.commit", "ingest.cancel",
+const events = new Set(["inspect", "clip", "overview", "crop", "note", "sheet", "ingest.commit", "ingest.cancel",
   "reveal", "verify", "recover", "rebuild-index", ...governanceEvents.keys()]);
 const sources = new Set(["mcp", "cli", "app", "prewarm"]);
 const strategies = new Set(["single", "fold", "pages", "crop", "sheet"]);
@@ -30,7 +31,7 @@ const codes = new Set([
   "UPLOAD_QUOTA", "UPLOAD_EXPIRED", "UPLOAD_COMMITTING", "UPLOAD_OFFSET", "UPLOAD_CHUNK_SIZE",
   "INVALID_UPLOAD_CHUNK", "CHUNK_SHA256_MISMATCH", "UPLOAD_COMPLETED", "UPLOAD_CHUNK_CONFLICT",
   "UPLOAD_WRITE_FAILED", "UPLOAD_INCOMPLETE", "SHA256_MISMATCH", "UPLOAD_RECEIPT_FAILED", "UPLOAD_RECEIPT_STALE",
-  "TRANSPORT_FAILED", "VAULT_BUSY", "UPLOAD_TRUNCATED", ...GOVERNANCE_ERROR_CODES,
+  "TRANSPORT_FAILED", "VAULT_BUSY", "UPLOAD_TRUNCATED", ...GOVERNANCE_ERROR_CODES, ...CLIPBOARD_ERROR_CODES,
 ]);
 export let droppedEvents = 0;
 // Neither an App audit nor prewarm may touch logs/. Bound them independently
@@ -71,13 +72,14 @@ function cacheStatus(parts) {
 // Only call with resolved business results, never arguments or exceptions.
 // MCP has raw inspect rows here; CLI has the unabridged inspect report.
 export function resultDiagnostics(event, result) {
-  const rows = event === "inspect" ? (Array.isArray(result) ? result : result?.items) : null;
-  const item = event === "inspect" ? (rows?.length === 1 ? rows[0] : null) : result;
+  const inspect = event === "inspect" || event === "clip";
+  const rows = inspect ? (Array.isArray(result) ? result : result?.items) : null;
+  const item = inspect ? (rows?.length === 1 ? rows[0] : null) : result;
   const governance = governanceEvents.get(event);
   if (!item || item.error) return {};
   if (governance) {
     if (!governance.ref || item.ok === false) return {};
-  } else if (!["inspect", "overview", "crop", "note", "sheet", "ingest.commit", "reveal"].includes(event)) return {};
+  } else if (!inspect && !["overview", "crop", "note", "sheet", "ingest.commit", "reveal"].includes(event)) return {};
   if (event === "sheet") {
     const managedSheets = (item.sheets ?? []).filter(sheet => !sheet.standalone);
     const cached = cacheStatus(managedSheets);
@@ -91,8 +93,7 @@ export function resultDiagnostics(event, result) {
   if (event === "crop") {
     out.strategy = "crop";
     cached = cacheStatus(item.crops);
-  } else if (event === "overview" || event === "inspect") {
-    const inspect = event === "inspect";
+  } else if (event === "overview" || inspect) {
     if ((inspect ? item.overviewStrategy : item.strategy) === "direct-blob") return out;
     const layout = inspect ? item.overviewLayout : item.layout;
     if (layout !== "single" && layout !== "fold" && layout !== "pages") return out;
@@ -197,9 +198,10 @@ export function recordResult(vault, event, started, result, error, opts = false)
   const batch = governanceEvents.has(event) ? undefined : result;
   const failed = batch?.items?.find(item => item.error || item.code);
   const ok = !error && !result?.failed && !result?.partial && result?.ok !== false &&
-    result?.indexUpdated !== false && !result?.pendingRecovery;
+    result?.indexUpdated !== false && !result?.pendingRecovery && !result?.copyError && !result?.overviewFailed &&
+    !batch?.items?.some(item => item?.indexUpdated === false || item?.pendingRecovery || item?.lockReleased === false);
   let bytes;
-  if (event === "inspect") {
+  if (event === "inspect" || event === "clip") {
     // An explicitly absent MCP total is untrusted, not a reason to sum the
     // bounded receipt. CLI supplies a complete, unabridged report instead.
     bytes = Object.hasOwn(opts, "totalBytes") ? opts.totalBytes : inspectTotalBytes(result?.items);
@@ -208,7 +210,7 @@ export function recordResult(vault, event, started, result, error, opts = false)
   } else {
     bytes = result?.bytes ?? batch?.totalBytes ?? batch?.items?.reduce((n, item) => n + (item.bytes ?? 0), 0);
   }
-  const code = error?.details?.code ?? error?.code ?? result?.code ?? failed?.code ??
+  const code = error?.details?.code ?? error?.code ?? result?.code ?? result?.copyCode ?? failed?.code ??
     (result?.pendingRecovery ? "PENDING_RECOVERY" : result?.partial ? "PARTIAL" : "FAILED");
   recordOperation(vault, event, { started, ok, bytes, code, defer, ref, source, cached, strategy });
 }

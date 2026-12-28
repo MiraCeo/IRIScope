@@ -46,6 +46,7 @@ export const healthTranslations = {
   "大小": "Size",
   "加载更多": "Load more",
   "检查图片": "Inspect images",
+  "剪贴板入库": "Clip from clipboard",
   "生成概览": "Generate overview",
   "像素裁切": "Crop pixels",
   "读写笔记": "Read/write notes",

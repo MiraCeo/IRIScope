@@ -6,9 +6,14 @@
 
 import { cropRef, overviewRef, layoutOptions } from "./imaging.mjs";
 import { generateSheet, gridMaxLimit, SHEET_GRIDS } from "./sheet.mjs";
+import {
+  CLIP_FORMATS, CLIPBOARD_ERROR_CODES, CLIPBOARD_MESSAGES, ClipboardError,
+  formatClipOutput, formatMarkdownCard, readClipboard, writeClipboardText,
+} from "./clipboard.mjs";
 import { resolveConfig } from "./config.mjs";
 import { SERVER_INFO, inspectReport, isDirectExecution, needsRecovery, resolveNoteAction, startStdioServer, toolError } from "./mcp-server.mjs";
-import { IrisVault } from "./vault.mjs";
+import { COMMIT_FIELDS, fields } from "./mcp-serializers.mjs";
+import { InvalidParamsError, IrisVault } from "./vault.mjs";
 import { recordResult, resultDiagnostics } from "./operation-log.mjs";
 
 function printHelp() {
@@ -16,6 +21,7 @@ function printHelp() {
 
 Usage:
   agy-iris inspect <path-or-ref...> [--overview|--no-overview] [--client agy] [--via local-path] [--conversation-id <cid>] [--project <name>] [--tag <t>] [--user-title "..."] [--vault <dir>]
+  agy-iris clip [--format ${CLIP_FORMATS.join("|")}] [--copy] [--overview|--no-overview] [--client <c>] [--conversation-id <cid>] [--project <p>] [--tag <t>] [--user-title "..."] [--vault <dir>]
   agy-iris overview <ref> [--layout auto|single|fold|pages] [--focus-box x,y,w,h ...] [--overlap 120] [--ruler|--no-ruler] [--mode auto|integer] [--max-side 2000] [--vault <dir>]
   agy-iris crop <ref> --box x,y,w,h [--box ...] [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
   agy-iris crop <ref> --grid COLSxROWS [--overlap 60] [--no-auto-tile] [--pack|--no-pack] [--vault <dir>]
@@ -31,6 +37,8 @@ Usage:
   agy-iris mcp [--vault <dir>]
 
 Options with values also accept --name=value. Use -- to end options.
+Clip reads an image or 1..20 local files and defaults to no overview for speed (--overview: up to 3 items).
+Clip prints JSON by default. --copy copies the selected format (paths for JSON) only on full success.
 Overview accepts 1..8 repeated --focus-box values with auto or single layout.
 Stop all writers before using --repair-links to remove verified publication temp hardlinks.
 Crop overlap always defaults to 60 px (120 suggested for long strips).
@@ -65,7 +73,7 @@ function parseGridString(raw) {
 
 // Every accepted flag has one spelling, scope and conversion rule. Repeated
 // options are permitted only for lists; aliases share the same destination.
-const sourceCommands = "inspect overview crop note";
+const sourceCommands = "inspect overview crop note clip";
 const definitions = {
   "--help": ["help", "*", true], "-h": ["help", "*", true],
   "--vault": ["vault", "*"],
@@ -73,9 +81,10 @@ const definitions = {
   "--conversation-id": ["conversationId", sourceCommands + " index sheet"],
   "--project": ["project", sourceCommands + " index sheet"],
   "--via": ["via", "inspect"],
-  "--tag": ["tags", "inspect note index sheet", String, true],
-  "--user-title": ["userTitle", "inspect note"],
-  "--overview": ["overview", "inspect", true], "--no-overview": ["overview", "inspect", false],
+  "--tag": ["tags", "inspect note clip index sheet", String, true],
+  "--user-title": ["userTitle", "inspect note clip"],
+  "--overview": ["overview", "inspect clip", true], "--no-overview": ["overview", "inspect clip", false],
+  "--format": ["format", "clip"], "--copy": ["copy", "clip", true],
   "--ruler": ["ruler", "overview", true], "--no-ruler": ["ruler", "overview", false],
   "--layout": ["layout", "overview"], "--mode": ["mode", "overview"],
   "--max-side": ["maxSide", "overview", integer],
@@ -114,7 +123,7 @@ function takeValue(name, inline, next) {
   return value;
 }
 
-const arity = { overview: 1, crop: 1, note: 1, index: 0, sheet: 0, verify: 0, "rebuild-index": 0, mcp: 0, help: 0 };
+const arity = { clip: 0, overview: 1, crop: 1, note: 1, index: 0, sheet: 0, verify: 0, "rebuild-index": 0, mcp: 0, help: 0 };
 
 export function parseArgs(argv) {
   const positionals = [], used = [];
@@ -160,6 +169,11 @@ export function parseArgs(argv) {
       if (rest.length !== arity[command]) throw new Error(command + " expects " + arity[command] + " positional arguments");
     }
     if (rest.some(ref => !ref.trim())) throw new Error("Expected a non-empty image reference");
+    if (command === "clip") {
+      flags.format ??= "json";
+      flags.overview ??= false;
+      if (!CLIP_FORMATS.includes(flags.format)) throw new InvalidParamsError("Invalid --format: expected " + CLIP_FORMATS.join("|"));
+    }
     if (command === "overview") layoutOptions(flags);
     if (command === "crop") {
       if (flags.grid) flags.grid = parseGridString(flags.grid);
@@ -208,36 +222,129 @@ export function parseArgs(argv) {
   return { command, rest, flags };
 }
 
-function main() {
-  const { command, rest, flags } = parseArgs(process.argv.slice(2));
+function dispatch(argv, deps) {
+  const { command, rest, flags } = parseArgs(argv);
   if (!command || flags.help || command === "help") return printHelp();
   if (command === "mcp") return startStdioServer({ vaultDir: flags.vault });
   const started = performance.now();
-  let vault, result, shouldLog = false;
+  let captured, vault, result, output, shouldLog = false;
+  if (command === "clip") {
+    // Don't adopt a legacy config or initialize a vault just to report an empty clipboard.
+    try {
+      captured = (deps.readClipboard ?? readClipboard)();
+    } catch (err) {
+      try {
+        const config = resolveConfig({ vaultDir: flags.vault, adopt: false });
+        recordResult(new IrisVault(config.root), command, started, null, err, { source: "cli" });
+      } catch { /* A config or logging error must not hide the capture error. */ }
+      throw err;
+    }
+  }
   try {
+    if (command === "clip" && captured.kind === "files") {
+      const total = captured.paths.length + (captured.rejected?.length ?? 0);
+      if (total < 1 || total > 20) throw new InvalidParamsError("Clipboard contains too many files (max 20)");
+      if (flags.overview === true && total > 3) throw new InvalidParamsError("--overview accepts at most 3 items");
+    }
     const readOnly = command === "verify" || command === "index" ||
       (command === "note" && resolveNoteAction(flags) === "read");
-    vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify", adopt: !readOnly }).root);
+    const adopt = !readOnly && (command !== "clip" || captured.kind === "image" || captured.paths.length > 0);
+    vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify", adopt }).root);
     shouldLog = !readOnly;
-    result = runCommand(vault, command, rest, flags);
+    if (command === "clip") {
+      result = runClip(vault, captured, flags, deps);
+      try {
+        output = formatClipOutput(result, flags.format);
+      } catch (err) {
+        // An ambiguous line-delimited path may have already failed the copy
+        // gate. Keep the committed receipt and emit its single diagnostic.
+        if (!result.copyError || !(err instanceof ClipboardError)) throw err;
+      }
+    } else {
+      result = runCommand(vault, command, rest, flags);
+      output = JSON.stringify(result, null, 2);
+    }
   } catch (err) {
-    if (shouldLog) recordResult(vault, command, started, null, err, { source: "cli" });
+    if (shouldLog) recordResult(vault, command, started, result, err, { source: "cli" });
     throw err;
+  } finally {
+    captured?.cleanup();
   }
   if (shouldLog) recordResult(vault, command, started, result, undefined, {
     source: "cli", ...resultDiagnostics(command, result),
   });
-  console.log(JSON.stringify(result, null, 2));
+  if (output) console.log(output);
+  if (command === "clip" && !result.ok && flags.format !== "json") {
+    console.error(JSON.stringify(result.copyError
+      ? { ok: false, code: result.copyCode, error: result.copyError }
+      : result));
+  }
   if (result.ok === false || result.failed || result.partial || needsRecovery(result)) process.exitCode = 1;
 }
 
-function runCommand(vault, command, rest, flags) {
-  const ref = rest[0];
-  const meta = {
+function sourceMeta(flags) {
+  return {
     client: flags.client || "cli", conversationId: flags.conversationId, project: flags.project,
     tags: flags.tags, via: flags.via, aiTitle: flags.aiTitle, summary: flags.summary,
     userTitle: flags.userTitle, allowOverwriteUserTitle: flags.userTitle !== undefined,
   };
+}
+
+export function runClip(vault, captured, flags = {}, deps = {}) {
+  const meta = { ...sourceMeta(flags), overview: flags.overview === true };
+  let rows;
+  if (captured.kind === "image") {
+    try {
+      rows = [vault.ingestClipboard(captured.filePath, meta)];
+    } catch (err) {
+      // Keep commit/recovery facts, not an ephemeral staging name from a probe error.
+      rows = [{ ...fields(err.details, ["sha256", ...COMMIT_FIELDS]), code: err.details?.code ?? err.code ?? "INSPECT_FAILED",
+        error: "Could not archive the clipboard image" }];
+    }
+  } else {
+    const { paths, rejected = [] } = captured;
+    const total = paths.length + rejected.length;
+    if (total < 1 || total > 20) throw new InvalidParamsError("Clipboard contains too many files (max 20)");
+    if (meta.overview && total > 3) throw new InvalidParamsError("--overview accepts at most 3 items");
+    rows = paths.length ? vault.inspect(paths, { ...meta, via: "clipboard-file" }) : [];
+    // Rejections are in input order and their offsets count both valid and rejected slots.
+    for (const { index, input, code, error } of rejected) {
+      rows.splice(index ?? rows.length, 0, { input, code, error });
+    }
+  }
+
+  const report = { ok: true, source: captured.kind, ...inspectReport(vault, rows) };
+  report.ok = report.failed === 0 && report.overviewFailed === 0 && !report.partial &&
+    !report.items.some(needsRecovery) && report.succeeded > 0;
+  const [item] = report.items;
+  if (report.count === 1 && report.succeeded === 1 && !report.failed && !item.error && item.noteCommitted !== false) {
+    Object.assign(report, fields(item, ["sha256", "shortId", "blobPath", "notePath", "width", "height",
+      "format", "bytes", "deduplicated", "overviewPath"]), { markdown: formatMarkdownCard(item) });
+  }
+  report.copied = false;
+  if (flags.copy === true && report.ok) {
+    const format = flags.format ?? "json";
+    const copyFormat = format === "json" ? "path" : format;
+    try {
+      const text = formatClipOutput(report, copyFormat);
+      if (!text) throw new ClipboardError("CLIPBOARD_FAILED");
+      (deps.writeClipboardText ?? writeClipboardText)(text, {
+        backend: captured.backend, expectedRevision: captured.revision,
+      });
+      report.copied = true;
+      report.copiedFormat = copyFormat;
+    } catch (err) {
+      report.copyCode = CLIPBOARD_ERROR_CODES.includes(err?.code) ? err.code : "CLIPBOARD_FAILED";
+      report.copyError = CLIPBOARD_MESSAGES[report.copyCode];
+      report.ok = false;
+    }
+  }
+  return report;
+}
+
+function runCommand(vault, command, rest, flags) {
+  const ref = rest[0];
+  const meta = sourceMeta(flags);
   let result;
   if (command === "inspect") {
     result = inspectReport(vault, vault.inspect(rest, { ...meta, overview: flags.overview }));
@@ -267,11 +374,13 @@ function runCommand(vault, command, rest, flags) {
   return result;
 }
 
-if (isDirectExecution(import.meta.url)) {
+export async function main(argv = process.argv.slice(2), deps = {}) {
   try {
-    await main();
+    await dispatch(argv, deps);
   } catch (err) {
     console.error(JSON.stringify(toolError(err)));
     process.exitCode = 1;
   }
 }
+
+if (isDirectExecution(import.meta.url)) await main();

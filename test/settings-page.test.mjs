@@ -261,6 +261,19 @@ test("Aux Settings moves real sections, tracks jump locations and resets on a fr
   assert.ok(calls.every(args => args.action === "get"));
 });
 
+test("Vault copy stays disabled without a copy handler even after loading a valid path", async t => {
+  const { page, n } = fixture(t, () => prefs);
+  const copy = n["vault-copy"];
+  await page.observe(sample);
+  await page.show();
+  assert.equal(n["vault-active"].textContent, prefs.vaultDir);
+  assert.equal(copy.disabled, true);
+  copy.disabled = false;
+  assert.doesNotThrow(() => copy.onclick());
+  page.refresh();
+  assert.equal(copy.disabled, true);
+});
+
 test("Vault copy delegates only the active directory, even under a launch override", async t => {
   let data = prefs;
   const copied = [];

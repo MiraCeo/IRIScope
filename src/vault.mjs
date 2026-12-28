@@ -1204,6 +1204,37 @@ export class IrisVault {
     return resume();
   }
 
+  #formatPreview(ov, count) {
+    const preview = {
+      ...releaseStatus(ov),
+      overviewPath: ov.outputPath, overviewSize: ov.outputSize,
+      overviewStrategy: ov.strategy, overviewCached: ov.cached,
+      overviewLayout: ov.layout, pixelExact: ov.pixelExact, maxNoteLevel: ov.maxNoteLevel,
+    };
+    if (ov.layout === "fold") {
+      Object.assign(preview, {
+        foldAxis: ov.axis, foldCount: ov.foldCount,
+        pageCount: ov.pageCount, pagesPixelExact: ov.pagesPixelExact,
+      });
+      if (ov.bandsOmitted) {
+        preview.bandsOmitted = true;
+        preview.bandsOmittedReason = ov.bandsOmittedReason;
+      }
+      if (count === 1) {
+        preview.strips = ov.strips;
+        if (ov.readingBands) preview.readingBands = ov.readingBands;
+      }
+    }
+    return preview;
+  }
+
+  #previewError(err) {
+    return {
+      code: err.code === "VAULT_BUSY" ? err.code : "RENDER_FAILED", renderCompleted: false, retryBy: "sha256",
+      ...err.details, overviewError: shorten(err.message, 240),
+    };
+  }
+
   *#inspectSteps(paths, meta, join) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 20 || paths.some(p => typeof p !== "string" || !p.trim())) {
       throw new InvalidParamsError("Expected 1..20 non-empty image paths or SHA references");
@@ -1247,33 +1278,10 @@ export class IrisVault {
             if (pending) yield pending;
             const ov = plan.render();
             offline = ov.lockReleased === false;
-            const preview = {
-              ...releaseStatus(ov),
-              overviewPath: ov.outputPath, overviewSize: ov.outputSize,
-              overviewStrategy: ov.strategy, overviewCached: ov.cached,
-              overviewLayout: ov.layout, pixelExact: ov.pixelExact, maxNoteLevel: ov.maxNoteLevel,
-            };
-            if (ov.layout === "fold") {
-              Object.assign(preview, {
-                foldAxis: ov.axis, foldCount: ov.foldCount,
-                pageCount: ov.pageCount, pagesPixelExact: ov.pagesPixelExact,
-              });
-              if (ov.bandsOmitted) {
-                preview.bandsOmitted = true;
-                preview.bandsOmittedReason = ov.bandsOmittedReason;
-              }
-              if (paths.length === 1) {
-                preview.strips = ov.strips;
-                if (ov.readingBands) preview.readingBands = ov.readingBands;
-              }
-            }
-            previews.set(item.sha256, preview);
+            previews.set(item.sha256, this.#formatPreview(ov, paths.length));
           } catch (err) {
             offline = err.details?.lockReleased === false;
-            previews.set(item.sha256, {
-              code: err.code === "VAULT_BUSY" ? err.code : "RENDER_FAILED", renderCompleted: false, retryBy: "sha256",
-              ...err.details, overviewError: shorten(err.message, 240),
-            });
+            previews.set(item.sha256, this.#previewError(err));
           }
         }
       } catch (err) {
@@ -1344,6 +1352,38 @@ export class IrisVault {
 
   ingestFile(filePath, meta = {}) {
     return this.#inspectResult(this.inspectRecord(filePath, meta, false));
+  }
+
+  ingestClipboard(tempFilePath, meta = {}) {
+    let snapshot = this.probeLocalFile(tempFilePath, { stage: true });
+    let record;
+    try {
+      const now = new Date(), pad = n => String(n).padStart(2, "0");
+      const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(pad).join("-");
+      const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join("");
+      snapshot.absInput = null;
+      snapshot.originalName = `clipboard-${day}-${time}.${snapshot.header.ext}`;
+      snapshot.fileMtime = now.toISOString();
+      const metadata = { ...meta, via: "clipboard" };
+      const staged = snapshot;
+      snapshot = null; // edit owns the staging name even on a failed commit.
+      record = this.edit(staged.sha256, metadata, { snapshot: staged });
+    } finally {
+      if (snapshot?.stagedPath) cleanupTemp(snapshot.stagedPath);
+    }
+    const result = this.#inspectResult(record, 1);
+    if (meta.overview === true && result.pixelOpsSupported && result.indexUpdated !== false &&
+        result.lockReleased !== false && !result.pendingRecovery) {
+      try {
+        const ov = prepareOverview(this, record.item, { layout: "auto" }).render();
+        Object.assign(result, this.#formatPreview(ov, 1));
+      } catch (err) {
+        Object.assign(result, this.#previewError(err));
+        if (result.code === "VAULT_BUSY" && result.archiveCommitted) result.retryable = false;
+      }
+      result.recommendation = recommend(result);
+    }
+    return result;
   }
 
   inspectRef(ref, meta = {}) {

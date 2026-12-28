@@ -1,6 +1,6 @@
 [English](guide.md) · 简体中文 · [返回 README](../README.zh-CN.md)
 
-# agy-iris v0.6.2 — 使用、CLI 与排障手册
+# agy-iris v0.6.3 — 使用、CLI 与排障手册
 
 本手册介绍 **IRIS Vault** 的[日常使用](#日常使用)、设置与资料库解析顺序、MCP/CLI 工具用法、恢复流程与部署迁移。版本历史见 [CHANGELOG.md](../CHANGELOG.md)，完整协议契约见 [SPEC.md](../SPEC.md)。
 
@@ -16,7 +16,7 @@
 
 ### `config.json` v1
 
-v0.6.2 可直接读取 v0.4.6 至 v0.6.1 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。若已选择 `"auto-4l"`，请在降级到 v0.6.1 或更早版本前先将辅栏网格改回 `"medium"`、`"small"` 或 `"large"`。
+v0.6.3 可直接读取 v0.4.6 至 v0.6.2 的配置，无需迁移。缺少的偏好字段按下表取默认值，读取时不把默认值补写进文件。旧版会拒绝未知字段，v0.4.7 无法读取含有 `onboardingDismissed` 的配置。若已选择 `"auto-4l"`，请在降级到 v0.6.1 或更早版本前先将辅栏网格改回 `"medium"`、`"small"` 或 `"large"`。
 
 | 字段 | 取值与默认值 |
 | --- | --- |
@@ -212,7 +212,7 @@ App 调用 `iris_app_image`，指定 `tier: "model"`。与[后台预热](#后台
 | --- | --- |
 | `npm test` | 快速测试（`test/*.test.mjs`），不执行历史升级。 |
 | `npm run test:integration` | 集成测试（`test/*.integration.mjs`），包括子进程、大型样本与当前版本部署。 |
-| `npm run test:upgrade` | 并行运行四组历史升级测试：部署 31 版，治理、中断恢复、回滚各 20 版，另含 v0.1.2 迁移和回滚，共 93 例。 |
+| `npm run test:upgrade` | 并行运行四组历史升级测试：部署 32 版，治理、中断恢复、回滚各 21 版，另含 v0.1.2 迁移和回滚，共 97 例。 |
 | `npm run test:all` | 依次运行快速、集成和升级测试。某层失败不阻断后续层，任一失败则命令失败。 |
 
 每层使用独立的临时主目录、配置和资料库，忽略继承的 `AGY_IRIS_*`、`IRIS_UPGRADE_MATRIX` 和 `IRIS_APP_HTML`。在 Git 工作区或 CI 中缺少所需的历史对象会导致测试失败。只有不带 Git 历史的本地源码导出包可跳过相应用例或使用备用样本。
@@ -381,6 +381,38 @@ node src/cli.mjs verify
 
 CLI 的 `verify`、`index` 和 `note --read` 仅读取，不保存首次选库结果、不加锁、不写日志。后两者检测到待恢复写入时会报 `PENDING_RECOVERY`，不会代为恢复。
 
+### 剪贴板快捷键
+
+复制一张位图（如截图）或 1–20 个本地图片文件，按需运行下列一条命令。在仓库中把 `agy-iris` 换成 `node src/cli.mjs`。
+
+```sh
+agy-iris clip --project report --tag chart
+agy-iris clip --format markdown --copy --user-title "四月汇总"
+agy-iris clip --overview --format ref
+```
+
+`clip` 仅限 CLI，无需常驻监听，不接受路径参数。优先读取文件，其次读取位图（上限 100 MiB）。UNC 路径、设备路径、远程 URI 和非法文件 URI 均计为失败，不会静默跳过。为加快响应，**默认不生成概览**（`--no-overview`）。加 `--overview` 时最多选 3 项，只为支持的图片渲染。还可指定 `--vault`、`--client` 和 `--conversation-id`。入库方式自动记录，`--via` 仅限 `inspect`。
+
+**输出**：`--format json`（默认）返回完整报告；`ref`、`path`、`markdown` 只输出成功项的短 ID、库内原件路径或**行内核验卡片**，每项一行。支持本地图片的宿主可通过 `![四月汇总](file:///C:/Charts/April.png)` 展示原件，不消耗图像 token。Windows 也用正斜杠。展示不代表模型重新读图。
+
+**写回**：仅在全部成功、所请求的概览无失败且无需恢复时，`--copy` 才按所选格式写回文本（JSON 模式复制路径）。Windows 和 macOS 写回前检查剪贴板版本，发生变化则不写。Linux 不校验版本，只写回捕获时使用的 Wayland 或 X11 剪贴板；系统工具可能继续运行以提供文本。
+
+**绑定快捷键**：将下面的 Node 和 CLI 路径换成实际绝对路径。
+
+* Windows：新建快捷方式，目标填 `"C:\Program Files\nodejs\node.exe" "C:\IRIS\src\cli.mjs" clip --format markdown --copy`，在属性中设置快捷键。
+* macOS：在「快捷指令」中添加「运行 Shell 脚本」，内容为 `/opt/homebrew/bin/node "$HOME/.gemini/config/plugins/agy-iris/src/cli.mjs" clip --format markdown --copy`。
+* Linux：在窗口管理器中绑定 `/usr/bin/node /opt/agy-iris/src/cli.mjs clip --format markdown --copy`。Wayland 使用 `wl-paste`/`wl-copy`，X11 使用 `xclip`（写回可回退到 `xsel`）。
+
+**退出码**：全部成功返回 `0`；返回 `1` 时查看 JSON 报告，逐行模式则查看 stderr 的 JSON 诊断。捕获失败只向 stderr 报错，不初始化新库。写回失败不撤销入库，在 JSON 模式查看 `copyCode` / `copyError`（逐行模式查看 stderr 中的 `code` / `error`），不要重复导入。「健康与日志 → 剪贴板入库」可查结果，不记录路径或剪贴板内容。
+
+| 错误码 | 含义 |
+| --- | --- |
+| `CLIPBOARD_EMPTY` | 没有支持的图片或文件列表。 |
+| `CLIPBOARD_UNAVAILABLE` / `CLIPBOARD_TOOL_MISSING` / `CLIPBOARD_UNSUPPORTED` | 无法访问剪贴板会话、缺少系统工具或不支持当前平台。 |
+| `CLIPBOARD_TOO_LARGE` | 图片或元数据超限。 |
+| `CLIPBOARD_CHANGED` / `CLIPBOARD_FAILED` | 写回前剪贴板已变更，或操作失败。 |
+| `INVALID_CLIPBOARD_URI` | 选中项被拒绝，查看对应行。 |
+
 ## 一次检查、一次记录
 
 单图 `iris_inspect` 对符合条件的大图返回 `overviewPath` 和 `overviewLayout`，已核实的优先读 `notePath`。`fitsReadFileSize` 只看长边是否 ≤2000 px；`fitsLosslessReadFile` 还要求是实测过的 PNG、JPEG 或 WebP。小 BMP/GIF 不自动视为 1:1 证据。`pixelOpsSupported:false` 时查看 `pixelOpsReason`，例如 `PNG_INTERLACED` 仅归档，不本地解码。
@@ -470,7 +502,7 @@ node src/cli.mjs verify
 
 安装依赖后先执行 `agy plugin validate --strict`。准备部署时运行 `node scripts/install.mjs`，默认目标为 `~/.gemini/config/plugins/agy-iris`；可用 `--target "../staging/agy-iris"` 指向独立目录。
 
-* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.9、v0.6.0–v0.6.1 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
+* **部署所有权**：目标父目录的 `.agy-iris-deploy-<物理目标哈希>.lock/` 独占覆盖检查到清理，崩溃后只可离线处理。暂存副本须通过 CLI、普通端和 App 端双握手、资源摘要及依赖版本核验，并实际解码 JPEG、解码及写回 PNG、比对像素。通过后生成 `.agy-iris-manifest.json`，记录含依赖的全部文件 SHA-256。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.9、v0.6.0–v0.6.2 均可直接升级，无需迁移资料库。缺失受管文件可补；本地修改、清单外文件、非法清单、源码、链接、嵌套库（含 `.pending/`、`.uploads/`、`logs/`、`thumbs/`、`conversation-history.json`）或锁都会阻止覆盖。
 * **旧版迁移**：仅结构完整且无清单的 v0.1.2 可迁移。先在插件扫描目录的同级 `.agy-iris-backups/v0.1.2-…/` 完整备份并逐项校验；成功后保留并输出 `backupPath`。无清单原位升级仅允许清理已核验的历史 npm 隐藏锁 `node_modules/.package-lock.json`，其他旧独有文件仍阻止迁移。
 * **常规替换**：首次安装到不存在的目标只需一次重命名，然后在平台支持时同步父目录。已有目录（包括空目录）则先把旧目录移到暂存区的 `previous`，再把 `next` 移到目标。这是两次重命名，并非一次目录交换。发布前出错时，只有旧目录核验通过且目标为空缺才尝试回滚。发布后不再回滚。
 * **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。只删除旧清单确认且未改动的受管文件，最后提交清单。失败则还原旧文件、移除本次新增项并报错；回滚失败保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。

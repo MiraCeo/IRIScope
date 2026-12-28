@@ -3,7 +3,7 @@ import { bind, errorLabel, key, languageTag, msg, setText, t, translateTemplate 
 import { cachePolicyBlock, cacheReceipt, clearSentHistory, number } from "./governance.mjs";
 
 const operations = {
-  inspect: msg("检查图片"), overview: msg("生成概览"), crop: msg("像素裁切"), note: msg("读写笔记"),
+  inspect: msg("检查图片"), clip: msg("剪贴板入库"), overview: msg("生成概览"), crop: msg("像素裁切"), note: msg("读写笔记"),
   "ingest.commit": msg("上传入库"), "ingest.cancel": msg("取消上传"), reveal: msg("定位原件"),
   verify: msg("全库校验"), recover: msg("提交恢复"), "rebuild-index": msg("重建索引"), "alias.set": msg("重命名对话"),
   "metadata.patch": msg("编辑元数据"), "record.delete": msg("删除记录"), "cache.clear": msg("清理缓存"),
@@ -49,7 +49,7 @@ export function auditStatus(report) {
 function metric(label, value, exactBytes) {
   const item = el("div");
   const data = el("dd", "", value);
-  if (Number.isFinite(exactBytes)) data.title = number(exactBytes) + " B";
+  if (Number.isFinite(exactBytes)) bind(data, "title", () => number(exactBytes) + " B");
   item.append(el("dt", "", msg(label)), data);
   return item;
 }

@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# agy-iris v0.6.2
+# agy-iris v0.6.3
 
 Keep original images on disk and send Antigravity a reference to the exact image or region you want it to read. **IRIS** (Immutable Raw Image Store) deduplicates originals by SHA-256, builds overviews and multi-column fold canvases for navigation, and stores pixel-coordinated observations so you can reuse verified facts across conversations.
 
@@ -49,6 +49,12 @@ node scripts/install.mjs
 ```
 
 Restart Antigravity Desktop, enable **agy-iris**, and open **IRIS Vault** from the side pane or full-page view. The installer targets `~/.gemini/config/plugins/agy-iris` (pass `--target <dir>` to stage separately). See the [User Guide](docs/guide.md) for settings, CLI usage, and recovery commands.
+
+### Archive from the clipboard
+
+Copy a screenshot or select and copy 1–20 local image files, then run `agy-iris clip --format markdown --copy` (from a checkout: `node src/cli.mjs clip --format markdown --copy`). Bind it to a Windows shortcut, macOS Shortcuts action or Linux window manager key. IRIS reads once, rejects UNC paths and remote URIs, and skips previews for speed (`--no-overview` by default; `--overview` for up to 3 items).
+
+`--format json|ref|path|markdown` selects the report, short IDs, original paths or **Inline Verification Cards**. Paste a card such as `![short caption](file:///absolute/path)` to show the local original, not to certify a new model read. `--copy` writes only after full success (paths for the default JSON report). Windows and macOS check for clipboard changes first; Linux writes to the same backend. Exit `0` means success; exit `1` includes partial success and copy errors such as `CLIPBOARD_CHANGED`. Saved images stay in the vault. [Examples and error codes](docs/guide.md#clipboard-shortcuts).
 
 ## Highlights
 
@@ -102,7 +108,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 - **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Log → Clear all sent history** for the whole vault. Neither affects the queue, originals or notes.
 - **[Deletion](docs/guide.md#vault-controls-and-deletion):** **Quick delete** and **Delete record** open the same preview. Observations, a review level, a custom title or multiple conversations or projects require a second confirmation. Batch deletion skips replaced records and stops if the deletion count changes unexpectedly. Deletion affects **every conversation in this vault**, not the external source file.
 - **[Offline recovery](docs/guide.md#recovery-and-troubleshooting):** `node src/cli.mjs verify` checks the vault without writing and returns a JSON report. On `lockReleased:false`, keep the receipt and recover the lock offline. On `HARDLINK_REPAIR_REQUIRED`, stop all access, back up and inspect the vault before running `rebuild-index --repair-links`, then verify again.
-- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.6.1 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
+- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.6.2 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
 
 ## Platform Support
 
@@ -110,7 +116,7 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 From a full Git clone, use `npm test` for fast checks, `npm run test:integration` for integration tests, or `npm run test:upgrade` for historical upgrades. `npm run test:all` runs all three in order. [Offline Edge tests](docs/guide.md#offline-browser-tests) run separately.
 
-Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 93 historical cases cover 31 installer versions, 20 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
+Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 97 historical cases cover 32 installer versions, 21 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
 
 ## Guardrails & Non-Goals
 
@@ -127,7 +133,7 @@ Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/2
 
 ## Roadmap
 
-- **Future workflows:** A daemon-free `agy-iris clip` CLI, cross-client reuse, inline verification cards and SEP-1865 `image` blocks when the host supports them.
+- **Future workflows:** Cross-client reuse and SEP-1865 `image` blocks when the host supports them.
 
 ## Documentation
 

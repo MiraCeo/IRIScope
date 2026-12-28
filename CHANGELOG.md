@@ -2,6 +2,22 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.3] - 2026-12-28
+
+### Added
+
+- [`agy-iris clip`](docs/guide.md#clipboard-shortcuts) archives a bitmap or 1–20 local image files on demand. UNC paths and remote URIs count as failures. It skips previews by default; `--overview` accepts up to 3 items.
+- `--format json|ref|path|markdown` prints a report, short IDs, original paths or Inline Verification Cards. Bind `agy-iris clip --format markdown --copy` to a Windows shortcut, macOS Shortcuts action or Linux window manager key. A card displays the local original without counting as a new read.
+- `--copy` writes only after full success (paths for JSON). Windows and macOS check for `CLIPBOARD_CHANGED`; Linux uses the capture backend. Exit `0` means success; partial results and copy failures exit `1` without undoing commits. Health & Log now filters clipboard operations without logging clipboard contents or paths.
+
+### Changed
+
+- The upgrade matrix covers 32 managed releases through v0.6.2 and 21 vault writers (97 cases). Runtime dependencies, tool schemas, Vault v1 and `config.json` v1 are unchanged.
+
+### Fixed
+
+- Exact byte tooltips in Health follow language changes. Settings disables **Copy vault path** when no copy handler is available.
+
 ## [0.6.2] - 2026-12-28
 
 ### Changed
@@ -436,6 +452,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.3]: https://github.com/MiraCeo/agy-iris/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/MiraCeo/agy-iris/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/MiraCeo/agy-iris/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/MiraCeo/agy-iris/compare/v0.5.9...v0.6.0

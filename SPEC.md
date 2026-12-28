@@ -1,11 +1,12 @@
-# agy-iris v0.6.2 规格说明（SPEC）
+# agy-iris v0.6.3 规格说明（SPEC）
 
 **IRIS = Immutable Raw Image Store**（不可变原始图像资料库）。
 
 `agy-iris` 是一个面向 **Antigravity（`agy`）** 的本地优先图像资料库与视觉路由插件。运行时为纯 JavaScript，提供 **CLI** 与 **标准 Stdio MCP** 两套入口，后者按客户端能力启用 MCP Apps。
 
-## 当前基线（v0.6.2）
+## 当前基线（v0.6.3）
 
+* **剪贴板入库**：`agy-iris clip` 按需读取一次，可输出行内核验卡片，不增加 MCP 工具（§4）。
 * **工具**：6 个模型工具 + 15 个 App 专用工具 = 21 个工具。`iris_sheet` 支持 `grid:"diff"` 和可选 `threshold`，对比两张原图的像素变化（§3.6、§4.0.1）。
 * **概览与焦点**：宽图和长条图按填充率与倍率增益选择单图或 2–6 段折叠。大图与同图选区可在一张画布中同时展示概览和 1:1 细节（§3.1、§3.2）。辅栏按可行布局推荐调用并按组预热（§4.1.4、§4.4）。
 * **存储**：沿用 Vault v1 和 `config.json` v1，无需迁移。库内的 `conversation-history.json` 按对话保存已发图片和选区的引用（§2、§4.5）。
@@ -51,7 +52,7 @@
 | `showSeconds`（可选） | 布尔值，控制图库时间与自动占位名的秒数 | `true` |
 | `onboardingDismissed`（可选） | 布尔值，是否已关闭自动弹出的首次使用引导 | `false` |
 
-v0.6.2 可直接读 v0.4.6 至 v0.6.1 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。辅栏保留 `"medium"` 时，配置格式和默认行为与 v0.6.1 相同。只有 `gridSizeAux` 接受 `"auto-4l"`，`gridSizeGlobal` 仍限三档。选用新值后，降级到 v0.6.1 或更早版本前，须先改回 `"medium"`、`"small"` 或 `"large"`。
+v0.6.3 可直接读 v0.4.6 至 v0.6.2 的配置，按字段补足默认值；读取或修改无关偏好不会把缺省的引导字段写入文件。兼容方向是旧配置升级；v0.4.6 不认识新增的显示偏好，v0.4.7 也会拒绝含 `onboardingDismissed` 的文件。辅栏保留 `"medium"` 时，配置格式和默认行为与 v0.6.1 相同。只有 `gridSizeAux` 接受 `"auto-4l"`，`gridSizeGlobal` 仍限三档。选用新值后，降级到 v0.6.1 或更早版本前，须先改回 `"medium"`、`"small"` 或 `"large"`。
 
 * 仅 Windows、无显式或环境覆盖、无已存 vaultDir 时，在运行期只读探测 `D:\agy-iris-vault`。仅有界面偏好仍需探测。按 `loadIndexRaw()` 语义识别有效 v1 数据，不调用 `loadIndex()`、不取库锁、不恢复或搬移档案。有效则保存旧库路径；无盘、目录不存在、空目录或与 IRIS 无关则保存跨平台默认值，以后挂载卷不触发切库。可识别但损坏或不可访问时要求恢复，不静默切库。部署只检查路径，不触发探测或保存。
 * **只读例外**：MCP `iris_index` 和 CLI `index`、`note --read`、`verify`（均 `adopt:false`，仅 `verify` 另设 `forVerify:true`）按相同优先级只读解析，不保存首次选择，不创建配置目录、配置锁、epoch 或资料库。游标续页沿用原快照绑定的物理库，不因默认目录变化而改查新库。
@@ -433,6 +434,7 @@ O 为**原图像素**，必须小于 L。竖图分栏 C1…，横图分行 R1…
 | MCP 工具名 | CLI 子命令 | 职责 |
 | :--- | :--- | :--- |
 | `iris_inspect` | `inspect <paths...>` | 批量算 SHA-256、无损入库、记录来源（`client`/`via`/`conversationId`），返回元信息与已有笔记状态 |
+| *(CLI 专用)* | `clip` | 从系统剪贴板入库，默认不生成概览，可写回文本 |
 | `iris_overview` | `overview <ref>` | 选择 auto、single、fold 或 pages，可调整缩放、标尺与重叠；auto / single 可带 `focusBoxes`（§3.1） |
 | `iris_crop` | `crop <ref>` | 按原图坐标框数组或 `grid` 进行 1:1 裁切，默认拼图，可用 `--no-pack` 逐片输出 |
 | `iris_note` | `note <ref>` | 读取、更新 AI 元信息（`aiTitle`/`summary`/`tags`）或追加分级结构化 `observations` |
@@ -442,6 +444,21 @@ O 为**原图像素**，必须小于 L。竖图分栏 C1…，横图分行 R1…
 | *(CLI 专用)* | `rebuild-index [--repair-links]` | 从权威 `notes/*.json` 与 `blobs/` 重建 `index.json`（修复索引丢失/中断）；仅显式加选项才修复硬链接 |
 
 ---
+
+### 剪贴板入库与行内核验卡片
+
+```text
+agy-iris clip [--format json|ref|path|markdown] [--copy] [--overview|--no-overview]
+              [--client <c>] [--conversation-id <cid>] [--project <p>] [--tag <t>]
+              [--user-title "..."] [--vault <dir>]
+```
+
+* **输入**：不接受位置参数或 `--via`。先捕获再决定首次选库；捕获失败不初始化库，不写配置，仅可向已初始化库记失败事件。优先导入 1–20 个本地文件（`via:"clipboard-file"`），其次为单张位图（`via:"clipboard"`）。文件列表按原序保留失败项，拒绝 UNC、设备路径、远程或非法 URI；`text/uri-list` 仅解码一次，非法项用 `INVALID_CLIPBOARD_URI`。位图按文件头验证并按 SHA 去重，以本地时间命名 `clipboard-YYYY-MM-DD-HHmmss.<ext>`，不保存临时路径。为缩短快捷键延迟，默认不生成概览（`--no-overview`）；`--overview` 限 3 项，跳过不支持像素处理的图片。
+* **系统接口**：无 IRIS 守护进程。每次系统工具调用限 15 秒，元数据上限 1 MiB，位图文件上限 100 MiB。Windows 用 STA PowerShell 依次取文件、原始 PNG 或位图转 PNG；macOS 用 AppKit 先取文件，再选 PNG、TIFF 转 PNG 或 JPEG。Linux 先用 Wayland 的 `wl-paste`，未配置或工具缺失时可用 X11 的 `xclip`；优先 URI 列表，其次 PNG、WebP、JPEG、GIF、BMP。按基础 MIME 排序，按原始目标名读取。
+* **输出**：默认 JSON 报告含来源 `image` 或 `files`、检查统计、`items`、`ok` 与 `copied`。单项入库成功时另在顶层提供摘要、路径、尺寸、格式、字节数、去重标记、`markdown` 及可用的 `overviewPath`。`ref`、`path`、`markdown` 仅逐行输出成功项的 `shortId`、`blobPath` 或行内核验卡片；路径含换行时拒绝逐行路径输出。
+* **写回**：仅当全部入库成功、概览无失败且无需恢复时，`--copy` 才写回所选格式的文本（JSON 模式写回路径）。Windows 核对剪贴板序号，macOS 核对 `changeCount`，变化则跳过写回。Linux 无版本校验，按捕获后端用 `wl-copy` 或 `xclip`（缺失时用 `xsel`），系统工具可继续持有剪贴板。成功附 `copied:true,copiedFormat`；失败附 `copied:false,copyCode,copyError`，不撤销入库。
+* **结果**：仅全部成功且所请求的写回成功时退出 `0`，其余退出 `1`。JSON 模式保留整份报告；逐行模式的诊断以 JSON 发往 stderr，全部失败时 stdout 为空。捕获失败只向 stderr 输出 JSON。剪贴板错误码为 `CLIPBOARD_EMPTY`、`CLIPBOARD_UNAVAILABLE`、`CLIPBOARD_TOOL_MISSING`、`CLIPBOARD_UNSUPPORTED`、`CLIPBOARD_TOO_LARGE`、`CLIPBOARD_CHANGED`、`CLIPBOARD_FAILED`。健康页可筛选 `clip`；日志按检查规则累计原件字节，写回失败记失败码，不含剪贴板内容、路径、文件名或原始异常。
+* **行内核验卡片**：可将 `agy-iris clip --format markdown --copy` 绑定到 Windows 快捷方式、macOS 快捷指令或 Linux 窗口管理器热键。兼容宿主以 `![short caption](file:///absolute/path)` 直接展示本地原件，无需传入模型。标题依次取用户标题、AI 标题、首个原文件名、短 ID；清理控制字符，先转义反斜杠再转义方括号。文件 URL 使用正斜杠，括号编码为 `%28` 和 `%29`。展示不构成模型新读取或 1:1 核验证据。
 
 ### 4.0 `iris_index`
 
@@ -634,7 +651,7 @@ App 图像读取、旧元数据探测及预热共用一个按需启动的 Worker
 * **快捷键**：Esc / Alt+← 忽略输入法合成、已处理事件和重复按键。优先收起悬停预览，其次交由打开的原生 dialog 处理，再依次取消画布选区、退出模型视角、关闭图库筛选、处理图库 Esc（见下）、返回上一工作页，最后仅 Alt+← 回退文件夹历史。一次最多处理一层。
 * **健康与操作日志**：只在全页创建。健康页容器宽度大于 870px 且视口高度大于 460px 时并排显示概览与日志。左栏宽 `clamp(340px,34%,440px)`，栏间距 16px，右栏在 871px 时仍有 515px。否则以「概览与维护」「操作日志」标签切换，支持左右箭头、Home、End。各栏独立记忆可见时的滚动位置，切换标签或往返设置不重启校验。日志总数按请求代次更新，重新读取时清空旧数。日志栏宽 ≤510px 用卡片，≤480px 筛选器并排另起一行，≤320px 收紧间距；宽栏使用固定五列表格、吸顶表头，截断的错误码可悬停查看。
 * **健康概览**：告警优先，展示原件用量、记录覆盖率、裁切和缩略图缓存字节数、裁切槽位及上传和恢复异常。槽位分为近 5 秒保护与可淘汰两段。进度条至多填满，实际百分比可超过 100%；零上限显示禁用，不报满额，数据未知时不推算占比。缓存策略只读，清理回执可查看精确字节。校验报告标明错误与提醒总数，默认只展开错误；详情列表最高 180px，超过后独立滚动。
-* **设置**：全页工作区居中，最大宽度 1120px。按「资料库 / 缓存与存储 / 界面与显示」切换右侧内容（最大 840px）。页面宽度 ≤820px 时导航置顶，≤420px 时压缩为单行。辅栏居中、最大宽度 760px，按「显示 → 资料库 → 缓存」排列控件，吸顶导航跟随滚动，重新打开时回到显示。当前路径可复制；外部指定路径与临时忙碌分开提示，忙碌时保留草稿并作废目录确认。设置不请求健康统计或日志，全页「前往健康与日志 →」切到概览并聚焦缓存维护区。打开健康页时保留目录草稿、分类、滚动位置和 `expectedRevision`，取消 350ms 防抖与在途预览，作废目录确认和新建勾选。返回不重读配置；真正退出后再次进入须重新读取。页面读取或保存期间禁止返回与跳转。
+* **设置**：全页工作区居中，最大宽度 1120px。按「资料库 / 缓存与存储 / 界面与显示」切换右侧内容（最大 840px）。页面宽度 ≤820px 时导航置顶，≤420px 时压缩为单行。辅栏居中、最大宽度 760px，按「显示 → 资料库 → 缓存」排列控件，吸顶导航跟随滚动，重新打开时回到显示。仅在提供复制回调且当前路径有效时启用复制；外部指定路径与临时忙碌分开提示，忙碌时保留草稿并作废目录确认。设置不请求健康统计或日志，全页「前往健康与日志 →」切到概览并聚焦缓存维护区。打开健康页时保留目录草稿、分类、滚动位置和 `expectedRevision`，取消 350ms 防抖与在途预览，作废目录确认和新建勾选。返回不重读配置；真正退出后再次进入须重新读取。页面读取或保存期间禁止返回与跳转。
 
 #### v0.4.7 图库选择与桌面操作
 
@@ -786,13 +803,13 @@ iris_crop boxes=[{"x":${x},"y":${y},"w":${w},"h":${h}}]
 ## 5. 部署与迁移
 
 1. 规范化物理目标，Windows 统一小写。拒绝与配置目录、已保存或实际生效的资料库相交的目标，未作首次选择时也保护旧库路径。目标父目录独占创建 `.agy-iris-deploy-<SHA256(目标键)>.lock/`，用 UUID 核验所有权；覆盖检查、备份、替换、回滚与清理，不按时间或 PID 抢锁。
-2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。暂存的 `package.json` 按白名单仅保留 `test`、`mcp`、`cli` 三个脚本。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
-   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.6.2",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.9 和 v0.6.0–v0.6.1 按各自旧文件集核验，允许原位或替换升级。
+2. 同卷暂存目录只复制部署白名单内的运行模块（含 `src/clipboard.mjs`、`src/diff.mjs`、`src/mcp-serializers.mjs`、`src/vault-schema.mjs`）、插件配置、规则、logo、App HTML 和两个生产包。暂存的 `package.json` 按白名单仅保留 `test`、`mcp`、`cli` 三个脚本。隔离子进程核对版本，解码固定 2×1 JPEG/PNG 并比对尺寸和 RGBA，再修改 PNG 像素、编码、回读校验。另运行 CLI `--help`，普通客户端握手验证六个模型工具、旧批次与拒绝 App 访问，App 握手验证 6+15、`iris_app_manage` 仅 App 可见、`agy-iris/governance` 五项能力均为 1（含 `historyClear`）、入口、预热与预热终态能力（`agy-iris/prewarm` 与 `agy-iris/prewarm-result`）、资源 MIME 和 HTML 摘要。
+   通过后生成 `.agy-iris-manifest.json`：`{schemaVersion:1,plugin:"agy-iris",version:"0.6.3",files:{...}}`。files 是规范 POSIX 相对路径到 SHA-256 的映射，覆盖依赖，不含清单自身。已有合法清单的 v0.1.3、v0.2.0–v0.2.5、v0.3.0–v0.3.2、v0.4.0–v0.4.8、v0.5.0–v0.5.9 和 v0.6.0–v0.6.2 按各自旧文件集核验，允许原位或替换升级。
 3. 受管文件缺失可补齐。拒绝绝对/逃逸/重复路径、大小写冲突、损坏清单、本地修改和清单外文件。递归拒绝链接、源码 checkout、资料库（含 `.pending/`、`.iris-generations.json`、`conversation-aliases.json` 或 `conversation-history.json`）和锁。无清单的非空目录仅迁移合法 v0.1.2（按旧版 5 个模型工具核验）；在插件扫描目录同级 `.agy-iris-backups/` 完整备份并核对文件和目录，永久保留并返回 `backupPath`，不从旧目标推导所有权。
 
-**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.7（`37c318d`）新增 `diff`、`mcp-serializers` 和 `vault-schema` 模块，v0.5.8（`78c44c5`）、v0.5.9（`29b53d0`）、v0.6.0（`3f6aa60`）和 v0.6.1（`ecc3233`）沿用相同文件集。对照这五版的 6 个模型工具与 15 个 App 工具时，先核对并仅剔除 `iris_app_settings.gridSizeAux` 新增枚举项 `auto-4l`，其余输入 schema 必须逐字节相同。对照 v0.5.2–v0.5.6 的共有工具时，还按版本排除当时尚未引入的 `focusBoxes`、`threshold` 和网格枚举项 `diff`。
+**升级兼容性**：历史写入器按各版文件集创建 Vault v1，当前运行时直接打开并执行差异比较。v0.5.7 至 v0.6.2（`d8cc3cf`）沿用同一套部署模块，v0.6.3 新增 `src/clipboard.mjs`，6 个模型工具和 15 个 App 工具的输入 schema 与 v0.6.2 逐字节相同。对照 v0.5.7–v0.6.1 时仅剔除 `iris_app_settings.gridSizeAux` 新增枚举项 `auto-4l`；对照 v0.5.2–v0.5.6 的共有工具时，还按版本排除当时尚未引入的 `focusBoxes`、`threshold` 和网格枚举项 `diff`。
 
-**升级测试**：历史升级仅由 `test/upgrade/*.upgrade.mjs` 注册，共 93 例。部署覆盖上述 31 个清单版本；治理、中断恢复和回滚各覆盖 20 版（v0.3.2、v0.4.2–v0.4.8、v0.5.0–v0.5.9、v0.6.0–v0.6.1）；另有 v0.1.2 迁移、回滚各一例。核心矩阵在固定锚点外选取 v0.5.9、v0.6.0、v0.6.1。快速测试只校验版本集合和选择逻辑，集成测试中的当前版本部署与故障注入不重复运行历史矩阵。每例在独立临时目录中还原旧版：`git ls-tree -r -z` 核对路径和普通文件类型，`git cat-file --batch` 按对象 ID 批量读取并核对顺序、类型和字节数。
+**升级测试**：历史升级仅由 `test/upgrade/*.upgrade.mjs` 注册，共 97 例。部署覆盖上述 32 个清单版本；治理、中断恢复和回滚各覆盖 21 版（v0.3.2、v0.4.2–v0.4.8、v0.5.0–v0.5.9、v0.6.0–v0.6.2）；另有 v0.1.2 迁移、回滚各一例。核心矩阵在固定锚点外选取 v0.6.0、v0.6.1、v0.6.2。快速测试只校验版本集合和选择逻辑，集成测试中的当前版本部署与故障注入不重复运行历史矩阵。每例在独立临时目录中还原旧版：`git ls-tree -r -z` 核对路径和普通文件类型，`git cat-file --batch` 按对象 ID 批量读取并核对顺序、类型和字节数。
 
 ### 5.1 双重命名事务
 

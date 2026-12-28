@@ -9,7 +9,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { parseArgs } from "../src/cli.mjs";
+import { parseArgs, runClip } from "../src/cli.mjs";
+import { CLIPBOARD_MESSAGES, parseFileUriList } from "../src/clipboard.mjs";
 import { createMcpHandler, executeTool } from "../src/mcp-server.mjs";
 import { readOperations } from "../src/operation-log.mjs";
 import { IrisVault } from "../src/vault.mjs";
@@ -280,27 +281,205 @@ function commandFixture(t, maxCrops = 120, nodeArgs = []) {
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const vaultDir = path.join(tmp, "vault");
   const env = { ...process.env, AGY_IRIS_VAULT: vaultDir, AGY_IRIS_MAX_CROPS: String(maxCrops) };
-  const spawn = (...args) => {
+  const execute = (entry, args) => {
     const files = ["stdout", "stderr"].map(name => path.join(tmp, name));
     const fds = files.map(file => fs.openSync(file, "w"));
     try {
-      const run = spawnSync(process.execPath, [...nodeArgs, CLI_PATH, ...args], {
+      const run = spawnSync(process.execPath, [...nodeArgs, entry, ...args], {
         cwd: tmp, stdio: ["ignore", ...fds], windowsHide: true, env, timeout: 10000,
       });
       assert.ifError(run.error);
       const [out, err] = files.map(file => fs.readFileSync(file, "utf8"));
-      return { status: run.status, out: out && JSON.parse(out), err: err && JSON.parse(err) };
+      return { status: run.status, out, err: err && JSON.parse(err) };
     } finally {
       for (const fd of fds) fs.closeSync(fd);
     }
+  };
+  const spawn = (...args) => {
+    const result = execute(CLI_PATH, args);
+    return { ...result, out: result.out && JSON.parse(result.out) };
   };
   const png = (name, width) => {
     const ref = path.join(tmp, name + ".png");
     fs.writeFileSync(ref, PNG.sync.write(new PNG({ width, height: 90 })));
     return ref;
   };
-  return { tmp, vaultDir, spawn, png, env };
+  return { tmp, vaultDir, spawn, png, env, execute };
 }
+
+// Run the real parser, config, vault, log and process exit path without
+// consulting the host's legacy vault or reading/replacing a live clipboard.
+function clipFixture(t) {
+  const fixture = commandFixture(t);
+  const { tmp, env, execute } = fixture;
+  env.HOME = env.USERPROFILE = tmp;
+  env.AGY_IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
+  const entry = path.join(tmp, "clip.mjs");
+  fs.writeFileSync(entry, `
+    import fs from "node:fs";
+    import { main } from ${JSON.stringify(new URL("../src/cli.mjs", import.meta.url).href)};
+    import { ClipboardError } from ${JSON.stringify(new URL("../src/clipboard.mjs", import.meta.url).href)};
+    const { lstatSync } = fs;
+    fs.lstatSync = (file, ...args) => file === "D:\\\\agy-iris-vault" ? undefined : lstatSync(file, ...args);
+    const { captured, failCopy } = JSON.parse(process.env.CLIP_FIXTURE);
+    const calls = { reads: 0, cleaned: 0, writes: [] };
+    await main(process.argv.slice(2), {
+      readClipboard() {
+        calls.reads++;
+        if (!captured) throw new ClipboardError("CLIPBOARD_EMPTY");
+        return { ...captured, backend: "fixture", revision: 17, cleanup() { calls.cleaned++; } };
+      },
+      writeClipboardText(text, options) {
+        calls.writes.push({ text, ...options });
+        if (failCopy) throw Object.assign(new Error("private helper stderr"), { code: failCopy });
+      },
+    });
+    fs.writeFileSync("calls.json", JSON.stringify(calls));
+  `);
+  const clip = (captured, args = [], failCopy) => {
+    env.CLIP_FIXTURE = JSON.stringify({ captured, failCopy });
+    const result = execute(entry, ["clip", ...args]);
+    const { reads, cleaned, writes } = JSON.parse(fs.readFileSync(path.join(tmp, "calls.json"), "utf8"));
+    assert.deepEqual([reads, cleaned], [1, captured ? 1 : 0]);
+    return { ...result, writes };
+  };
+  return { ...fixture, clip };
+}
+
+test("CLI clip defaults, flag scopes and counts reject invalid input before ingest", () => {
+  assert.deepEqual(parseArgs(["clip"]).flags, { format: "json", overview: false });
+  for (const format of ["json", "ref", "path", "markdown"]) {
+    assert.equal(parseArgs(["clip", "--format=" + format, "--no-overview"]).flags.format, format);
+  }
+  for (const args of [
+    ["clip", "extra"], ["clip", "--via=path"], ["clip", "--format=bad"], ["clip", "--copy=1"],
+    ["clip", "--copy", "--copy"], ["clip", "--overview", "--no-overview"], ["clip", "--layout=auto"],
+    ["inspect", "file", "--copy"], ["inspect", "file", "--format=json"],
+  ]) assert.throws(() => parseArgs(args), args.join(" "));
+
+  const capture = n => ({ kind: "files", paths: Array(n).fill("file"), rejected: [{ input: "remote" }] });
+  assert.throws(() => runClip({}, capture(20)), /max 20/);
+  assert.throws(() => runClip({}, { kind: "files", paths: [] }), /max 20/);
+  assert.throws(() => runClip({}, capture(3), { overview: true }), /at most 3/);
+});
+
+test("CLI clip captures before config adoption and logs read failures only in initialized vaults", t => {
+  const { clip, vaultDir, env, png } = clipFixture(t);
+  const empty = clip(null, ["--copy"]);
+  assert.deepEqual([empty.status, empty.out, empty.err.code, empty.writes], [1, "", "CLIPBOARD_EMPTY", []]);
+  assert.equal(fs.existsSync(vaultDir), false);
+  delete env.AGY_IRIS_VAULT;
+  assert.equal(clip(null).err.code, "CLIPBOARD_EMPTY");
+  assert.equal(fs.existsSync(path.join(env.HOME, ".agy-iris-vault")), false);
+  assert.equal(fs.existsSync(path.dirname(env.AGY_IRIS_CONFIG)), false);
+  env.AGY_IRIS_VAULT = vaultDir;
+
+  const vault = new IrisVault(vaultDir);
+  const filePath = png("init", 12);
+  vault.ingestFile(filePath);
+  assert.equal(clip(null, ["--format=path"]).err.code, "CLIPBOARD_EMPTY");
+  const [event] = readOperations(vault).items;
+  assert.deepEqual([event.event, event.ok, event.code, event.source], ["clip", false, "CLIPBOARD_EMPTY", "cli"]);
+  fs.mkdirSync(path.dirname(env.AGY_IRIS_CONFIG));
+  fs.writeFileSync(env.AGY_IRIS_CONFIG, "{");
+  assert.equal(clip(null).err.code, "CLIPBOARD_EMPTY");
+  assert.equal(clip({ kind: "image", filePath }).err.code, "CONFIG_INVALID");
+});
+
+test("CLI clip reports a single image, copies paths for JSON and preserves metadata and output formats", t => {
+  const { clip, png, vaultDir } = clipFixture(t);
+  const image = { kind: "image", filePath: png("private-temp", 36) };
+  const result = clip(image, ["--copy", "--user-title=图一", "--client=shortcut", "--conversation-id=topic",
+    "--project=demo", "--tag=a", "--tag=b", "--vault", vaultDir]);
+  const report = JSON.parse(result.out);
+  assert.deepEqual([result.status, result.err, report.source, report.ok, report.copied, report.copiedFormat],
+    [0, "", "image", true, true, "path"]);
+  assert.deepEqual(result.writes, [{ text: report.blobPath, backend: "fixture", expectedRevision: 17 }]);
+  assert.doesNotMatch(result.out, /private-temp/);
+  assert.match(report.markdown, /^!\[图一\]\(file:\/\/\//);
+  assert.ok(!("overviewPath" in report) && !("overviewPath" in report.items[0]));
+  for (const key of ["sha256", "shortId", "blobPath", "notePath", "width", "height", "format", "bytes", "deduplicated"]) {
+    assert.ok(key in report, key);
+    assert.equal(report[key], report.items[0][key]);
+  }
+  const note = JSON.parse(fs.readFileSync(report.notePath, "utf8"));
+  const [source] = note.sources;
+  assert.deepEqual([source.via, source.path, source.client, source.conversationId], ["clipboard", null, "shortcut", "topic"]);
+  assert.deepEqual([note.userTitle, note.projects, note.tags], ["图一", ["demo"], ["a", "b"]]);
+  const preview = JSON.parse(clip(image, ["--overview"]).out);
+  assert.ok(preview.deduplicated && !preview.copied && fs.existsSync(preview.overviewPath));
+  for (const [format, text] of [["ref", report.shortId], ["markdown", report.markdown], ["path", report.blobPath]]) {
+    const { status, out, err, writes } = clip(image, ["--copy", "--format", format]);
+    assert.deepEqual([status, out, err], [0, text + "\n", ""]);
+    assert.deepEqual(writes, [{ text, backend: "fixture", expectedRevision: 17 }]);
+  }
+});
+
+test("CLI clip interleaves rejected slots and never overwrites on partial, total or preview failure", t => {
+  const { clip, png } = clipFixture(t);
+  const paths = [png("one", 17), png("two", 22)];
+  const rejected = [{ index: 1, input: "file://remote/img", code: "INVALID_CLIPBOARD_URI", error: "Not local" }];
+  const mixed = { kind: "files", paths, rejected };
+  const json = clip(mixed, ["--copy"]);
+  const report = JSON.parse(json.out);
+  assert.deepEqual([json.status, json.err, report.ok, report.partial, report.source, report.copied, json.writes],
+    [1, "", false, true, "files", false, []]);
+  assert.deepEqual(report.items.map(row => row.width ?? row.code), [17, "INVALID_CLIPBOARD_URI", 22]);
+  assert.ok(!("blobPath" in report) && !("markdown" in report));
+  const [a, , b] = report.items;
+  assert.equal(JSON.parse(fs.readFileSync(a.notePath, "utf8")).sources[0].via, "clipboard-file");
+  const refs = clip(mixed, ["--copy", "--format=ref"]);
+  assert.deepEqual([refs.status, refs.out, refs.err.failed, refs.writes], [1, a.shortId + "\n" + b.shortId + "\n", 1, []]);
+  const complete = clip({ kind: "files", paths }, ["--copy", "--format=ref"]);
+  assert.deepEqual([complete.status, complete.out, complete.err, complete.writes[0].text], [0, refs.out, "", refs.out.trim()]);
+
+  const badImage = png("private-invalid", 23);
+  fs.truncateSync(badImage, 0);
+  for (const captured of [{ kind: "files", paths: [], rejected }, { kind: "image", filePath: badImage }]) {
+    const failure = clip(captured, ["--copy"]);
+    assert.deepEqual([failure.status, failure.err, JSON.parse(failure.out).succeeded, failure.writes], [1, "", 0, []]);
+    assert.doesNotMatch(failure.out, /private-invalid/);
+    const text = clip(captured, ["--copy", "--format=markdown"]);
+    assert.deepEqual([text.status, text.out, text.err.failed, text.writes], [1, "", 1, []]);
+  }
+  const broken = png("broken", 100);
+  fs.truncateSync(broken, 33);
+  const preview = clip({ kind: "image", filePath: broken }, ["--overview", "--copy", "--format=path"]);
+  assert.deepEqual([preview.status, preview.err.overviewFailed, preview.writes], [1, 1, []]);
+  assert.equal(preview.out, preview.err.blobPath + "\n");
+});
+
+test("CLI clip blocks copy on recovery or every rejected URI without dropping original positions", () => {
+  let writes = 0;
+  const deps = { writeClipboardText() { writes++; } };
+  const valid = { blobPath: path.resolve("image.png"), sha256: "1".repeat(64) };
+  for (const status of [{ lockReleased: false }, { pendingRecovery: true }, { indexUpdated: false },
+    { recovery: "rebuild-index" }, { noteCommitted: false }]) {
+    const vault = { ingestClipboard: () => ({ ...valid, ...status }) };
+    assert.equal(runClip(vault, { kind: "image" }, { copy: true }, deps).ok, false);
+  }
+  const captured = parseFileUriList("https://remote\nfile:///local.png\nfile://remote/file\nfile:///bad%00", "linux");
+  const report = runClip({ inspect: () => [valid] }, { kind: "files", ...captured }, { copy: true }, deps);
+  assert.deepEqual(report.items.map(item => item.ok), [false, true, false, false]);
+  assert.equal(writes, 0);
+});
+
+test("CLI clip copy failures leave a committed archive, nonzero exit and exact sanitized log code", t => {
+  const { clip, png, vaultDir } = clipFixture(t);
+  const image = { kind: "image", filePath: png("sensitive", 19) };
+  const failed = clip(image, ["--copy"], "CLIPBOARD_CHANGED");
+  const report = JSON.parse(failed.out);
+  assert.deepEqual([failed.status, failed.err, report.ok, report.copied, report.copyCode, report.copyError],
+    [1, "", false, false, "CLIPBOARD_CHANGED", CLIPBOARD_MESSAGES.CLIPBOARD_CHANGED]);
+  assert.ok(report.items[0].archiveCommitted && fs.existsSync(report.blobPath));
+  const [event] = readOperations(new IrisVault(vaultDir)).items;
+  assert.deepEqual([event.event, event.ok, event.code, event.bytes], ["clip", false, "CLIPBOARD_CHANGED", report.bytes]);
+  const text = clip(image, ["--copy", "--format=ref"], "PRIVATE_ERROR");
+  assert.deepEqual([text.status, text.out], [1, report.shortId + "\n"]);
+  assert.deepEqual(text.err, { ok: false, code: "CLIPBOARD_FAILED", error: CLIPBOARD_MESSAGES.CLIPBOARD_FAILED });
+  const log = fs.readFileSync(path.join(vaultDir, "logs", "iris.jsonl"), "utf8");
+  assert.doesNotMatch(log + failed.out, /private helper stderr|sensitive|PRIVATE_ERROR/);
+});
 
 test("CLI verify diagnoses configured roots without creating a vault or bypassing config boundaries", t => {
   const { tmp, vaultDir, env, spawn } = commandFixture(t);

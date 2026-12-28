@@ -33,6 +33,21 @@ test("health renders live bilingual crop slots and distinguishes prewarm capacit
   check(null, ["CROPS_UNAVAILABLE"], ["无法统计裁切缓存"], ["Cannot measure crop cache"]);
 });
 
+test("Health refreshes exact-byte tooltips in place on locale changes", t => {
+  dom(t);
+  t.after(() => setLocale("zh"));
+  renderSummary(document.body, { totalBlobBytes: 12345, reservedBytes: 1024 });
+  const originals = find(document.body, "health-totals").children[1].lastChild;
+  const reserved = find(document.body, "health-metrics").children[1].lastChild;
+  for (const locale of ["en", "zh"]) {
+    // Both locales use the same thousands separator; detect a stale binding explicitly.
+    originals.title = reserved.title = "stale";
+    setLocale(locale);
+    assert.equal(originals.title, "12,345 B");
+    assert.equal(reserved.title, "1,024 B");
+  }
+});
+
 test("Health reports real utilization but clamps byte and protected/evictable rails to their budgets", t => {
   dom(t);
   const root = document.body;
@@ -246,6 +261,30 @@ test("Health tabs use roving focus, save only visible scroll positions and prior
   health.show({ cache: true });
   check("overview");
   document.hidden = false;
+  health.destroy();
+});
+
+test("Health filters clipboard activity and translates both row and filter in place", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  const items = ["inspect", "clip"].map(event => ({ event, recordedAt: "2026-01-01", ok: true, source: "cli" }));
+  const health = createHealth({ root, call: async name => name === "logs" ? { items, total: 2 } : { warnings: [] } });
+  health.show();
+  await tick();
+  const filter = find(root, "health-event");
+  const option = filter.children.find(item => item.value === "clip");
+  filter.value = option.value;
+  filter.onchange();
+  const rows = find(root, "tbody").querySelectorAll("tr");
+  assert.equal(rows.length, 1);
+  const cell = rows[0].children[1];
+  assert.equal(cell.title, "clip");
+  for (const [locale, label] of [["zh", "剪贴板入库"], ["en", "Clip from clipboard"]]) {
+    setLocale(locale);
+    assert.equal(option.textContent, label);
+    assert.equal(cell.textContent, label);
+    assert.equal(find(cell, "health-log-detail").textContent, "CLI");
+  }
   health.destroy();
 });
 

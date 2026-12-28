@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.6.2 — User Guide, CLI & Recovery
+# agy-iris v0.6.3 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
@@ -156,7 +156,7 @@ Leaving Settings cancels directory checks and clears creation confirmation. Afte
 
 ### `config.json` v1
 
-v0.6.2 reads v0.4.6 through v0.6.1 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
+v0.6.3 reads v0.4.6 through v0.6.2 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -210,6 +210,38 @@ node src/cli.mjs verify
 Replace `SHA_OR_PREFIX` with the returned `sha256` or a unique prefix (8–64 hex characters). The 12-character `shortId` may be ambiguous. Only original pixels or pixel-exact derivatives qualify for `verified-1:1`. Supported JPEGs and non-interlaced 8-bit PNG support local pixel operations within decode budgets (≤64 MP, ≤100 MiB); other supported originals can still be archived.
 
 Stop if the overview is legible for the task. For wide images and long strips, `layout:"auto"` weighs canvas fill and scale gain when choosing a single view or 2–6 folded strips. A fold is navigation only, never 1:1 evidence. Request `layout:"pages"` for continuous reading or use `iris_crop` for unclear details. Keep supplied boxes exact; for new boxes, group nearby targets with generous margins. Default `overlap` is 120 source pixels for `overview --layout fold`, 120 output pixels for `overview --layout pages`, and 60 source pixels for `crop`. A crop grid expands on both sides of each internal boundary.
+
+### Clipboard shortcuts
+
+Copy a bitmap (for example, a screenshot) or 1–20 local image files. Run one of these commands once per selection. Replace `agy-iris` with `node src/cli.mjs` in a checkout.
+
+```sh
+agy-iris clip --project report --tag chart
+agy-iris clip --format markdown --copy --user-title "April totals"
+agy-iris clip --overview --format ref
+```
+
+`clip` is CLI-only. It prefers files over a bitmap (up to 100 MiB), accepts no path arguments and never watches the clipboard. UNC and device paths, remote URIs and invalid file URIs count as failures, not skipped entries. For fast shortcuts the default is **no overview** (`--no-overview`). With `--overview`, select at most 3 entries; only supported images get previews. You can also set `--vault`, `--client` and `--conversation-id`. The source is automatic; `--via` is for `inspect` only.
+
+**Output.** `--format json` (default) returns the full report. `ref`, `path` and `markdown` print one short ID, archived original path or **Inline Verification Card** per successful item. A card like `![April totals](file:///C:/Charts/April.png)` displays the local original in compatible hosts without sending image tokens. Use forward slashes even on Windows. Display alone is not evidence of a new model read.
+
+**Copy-back.** `--copy` writes the selected text (paths for JSON) only after every item succeeds, including requested previews, with no pending recovery. Windows and macOS skip the write if the clipboard revision changed. Linux has no revision check; it uses the same Wayland or X11 clipboard and the system tool may stay running to serve the text.
+
+**Bind a key.** Substitute absolute paths to Node and the installed CLI:
+
+- Windows: set a shortcut target to `"C:\Program Files\nodejs\node.exe" "C:\IRIS\src\cli.mjs" clip --format markdown --copy` and assign a shortcut key.
+- macOS: in Shortcuts, add **Run Shell Script** with `/opt/homebrew/bin/node "$HOME/.gemini/config/plugins/agy-iris/src/cli.mjs" clip --format markdown --copy`.
+- Linux: bind `/usr/bin/node /opt/agy-iris/src/cli.mjs clip --format markdown --copy` in the window manager. Use `wl-paste`/`wl-copy` on Wayland or `xclip` on X11 (`xsel` is a write fallback).
+
+**Exit status.** `0` means full success. On `1`, check the JSON report or, in line mode, the JSON diagnostic on stderr. A capture error goes to stderr without initializing a vault. Copy failure leaves the archived originals intact; check `copyCode`/`copyError` in JSON mode (or `code`/`error` on stderr in line mode) rather than importing again. **Health & Log → Clip from clipboard** shows the outcome without paths or clipboard contents.
+
+| Code | Meaning |
+| --- | --- |
+| `CLIPBOARD_EMPTY` | No supported image or file selection. |
+| `CLIPBOARD_UNAVAILABLE` / `CLIPBOARD_TOOL_MISSING` / `CLIPBOARD_UNSUPPORTED` | No accessible clipboard session, missing helper or unsupported OS. |
+| `CLIPBOARD_TOO_LARGE` | Image or metadata exceeds its budget. |
+| `CLIPBOARD_CHANGED` / `CLIPBOARD_FAILED` | Clipboard changed before copy-back, or the operation failed. |
+| `INVALID_CLIPBOARD_URI` | Rejected selection entry; check the corresponding row. |
 
 ### Overview with 1:1 details
 
@@ -313,7 +345,7 @@ After `npm ci`, choose a command from the repository root:
 | --- | --- |
 | `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
 | `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
-| `npm run test:upgrade` | Four parallel suites: 31 installer versions and 20 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (93 cases). |
+| `npm run test:upgrade` | Four parallel suites: 32 installer versions and 21 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (97 cases). |
 | `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
 
 Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
@@ -350,7 +382,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.1`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.2`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

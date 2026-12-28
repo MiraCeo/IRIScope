@@ -102,7 +102,7 @@ export function createSettings({
     jumpTimer = setTimeout(clearJump, jumpSmooth ? 150 : 80);
     category.section.scrollIntoView({ block: "start", behavior: jumpSmooth ? "smooth" : "instant" });
   };
-  copy.onclick = () => { if (!copy.disabled) return onCopyPath(saved.vaultDir, "vault"); };
+  copy.onclick = () => { if (!copy.disabled) return onCopyPath?.(saved.vaultDir, "vault"); };
   back.onclick = () => { if (visible && !pending) return onBack(); };
   health.onclick = () => { if (!aux && visible && enabled && !pending) return onHealth(); };
   function applyLanguage() {
@@ -132,7 +132,7 @@ export function createSettings({
     if (busy && (check || timer)) clearPreview();
     dir.readOnly = locked || pending || busy;
     dir.dataset.overridden = saved?.vaultOverridden ? "true" : "";
-    copy.disabled = !visible || !enabled || !saved?.vaultDir;
+    copy.disabled = !visible || !enabled || !onCopyPath || !saved?.vaultDir;
     get("vault-override").hidden = !saved?.vaultOverridden;
     get("vault-blocked").hidden = !busy;
     get("create-option").hidden = !checked?.needsCreate;

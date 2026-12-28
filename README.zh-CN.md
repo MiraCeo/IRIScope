@@ -1,6 +1,6 @@
 [English](README.md) · 简体中文
 
-# agy-iris v0.6.2
+# agy-iris v0.6.3
 
 面向 **Antigravity（`agy`）** 的本地无损原图资料库与视觉路由插件。**IRIS**（Immutable Raw Image Store，不可变原始图像资料库）按 SHA-256 去重归档无损原图，生成带原图坐标标尺的概览与多列折叠画布，并保存带像素坐标的核验记录，便于跨会话精准复用。
 
@@ -49,6 +49,12 @@ node scripts/install.mjs
 ```
 
 重启 Antigravity Desktop，启用 **agy-iris**，即可从辅栏或全页打开 **IRIS Vault**。安装器默认写入 `~/.gemini/config/plugins/agy-iris`（可用 `--target <目录>` 指向独立位置）。设置项、CLI 用法与故障恢复详见[使用、CLI 与排障手册](docs/guide.zh-CN.md)。
+
+### 剪贴板入库
+
+复制一张截图或 1–20 个本地图片文件，运行 `agy-iris clip --format markdown --copy`（在仓库中用 `node src/cli.mjs clip --format markdown --copy`）。可绑定到 Windows 快捷方式、macOS「快捷指令」或 Linux 窗口管理器热键。每次只读取一次，拒绝 UNC 路径和远程 URI。为加快响应，默认不生成概览（`--no-overview`），加 `--overview` 最多处理 3 项。
+
+`--format json|ref|path|markdown` 分别输出报告、短 ID、库内原件路径或**行内核验卡片**。粘贴 `![简短说明](file:///absolute/path)` 可展示本地原件，不代表模型又读了一次。仅在全部成功后，`--copy` 才写回剪贴板（默认 JSON 模式复制路径）。Windows 和 macOS 写前核对剪贴板版本，Linux 写回同一后端。成功退出码为 `0`，部分成功或写回失败（如 `CLIPBOARD_CHANGED`）等情况为 `1`，已入库的图片不会回滚。[快捷键示例与错误码](docs/guide.zh-CN.md#剪贴板快捷键)。
 
 ## 核心亮点
 
@@ -102,7 +108,7 @@ node scripts/install.mjs
 * **已发历史**：要清空当前对话的已发记录，点「本对话已发 → 清空本对话」；要清空整个库的已发记录，点「健康与日志 → 清空全部已发历史」。两者都不影响队列、原件和笔记。
 * **[分级删除](docs/guide.zh-CN.md#资料库管理与删除)**：「快捷删除」和「删除记录」打开同一份预览。已有观察、核验记录、自定义标题或关联多个对话、项目时需二次确认。批量删除跳过已被替换的记录，删除计数异常变化时停止确认。删除影响**本库所有对话共用的整条记录**，不影响库外源文件。
 * **[离线恢复](docs/guide.zh-CN.md#校验与恢复)**：`node src/cli.mjs verify` 只读校验并输出 JSON 报告。遇到 `lockReleased:false`，保留回执并离线恢复锁。遇到 `HARDLINK_REPAIR_REQUIRED`，先停止所有访问、备份并核对现场，再执行 `rebuild-index --repair-links`，随后重新校验。
-* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.6.1 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
+* **[升级中断](docs/guide.zh-CN.md#挂载到-antigravity-与部署排障)**：包括 v0.6.2 在内的受管版本可直接升级，无需转换 Vault v1。若替换目录时中断，安装器根据父目录中的 `.tx.json` 诊断两次重命名的状态，不重放事务。
 
 ## 平台支持
 
@@ -110,7 +116,7 @@ node scripts/install.mjs
 
 在完整克隆的 Git 仓库中，`npm test` 运行快速测试，`npm run test:integration` 运行集成测试，`npm run test:upgrade` 只测历史升级。`npm run test:all` 依次运行三层测试。[离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)需单独运行。
 
-CI 共 6 个任务：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）。每个任务分三步运行上述三层测试，另逐字节核对 App 产物并模拟 `--target` 部署。暂存包只保留 `test`、`mcp`、`cli` 三个脚本。历史升级共 93 例：部署 31 版，治理、中断恢复和回滚各 20 版，另含 v0.1.2 迁移和回滚。
+CI 共 6 个任务：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22/24）。每个任务分三步运行上述三层测试，另逐字节核对 App 产物并模拟 `--target` 部署。暂存包只保留 `test`、`mcp`、`cli` 三个脚本。历史升级共 97 例：部署 32 版，治理、中断恢复和回滚各 21 版，另含 v0.1.2 迁移和回滚。
 
 ## 设计红线与明确不做
 
@@ -127,7 +133,7 @@ CI 共 6 个任务：Ubuntu（Node.js 20/22/24）、macOS（22）、Windows（22
 
 ## 后续方向
 
-* **工作流设想**：无需常驻进程的 `agy-iris clip` CLI、跨客户端复用、行内核验卡片，以及在宿主支持后接入 SEP-1865 `image` 块。
+* **工作流设想**：跨客户端复用，以及在宿主支持后接入 SEP-1865 `image` 块。
 
 ## 详细文档
 

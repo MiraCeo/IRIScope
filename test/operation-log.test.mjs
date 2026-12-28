@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { executeAppTool } from "../src/app-router.mjs";
 import { beginUpload } from "../src/app-upload.mjs";
+import { CLIPBOARD_ERROR_CODES } from "../src/clipboard.mjs";
 import {
   droppedEvents, inspectTotalBytes, readOperations, recordOperation, recordResult, resultDiagnostics,
 } from "../src/operation-log.mjs";
@@ -68,6 +69,67 @@ test("diagnostics use resolved identities and cache-backed layouts, never raw re
       assert.deepEqual(project(parts), { ref, strategy });
     }
   }
+});
+
+test("clip capture errors log only the clipboard code, never helper diagnostics or clipboard contents", t => {
+  const { vault, current, file } = fixture(t);
+  vault.ensureLayout();
+  const expected = [];
+  for (const code of [...CLIPBOARD_ERROR_CODES, "CLIPBOARD_PRIVATE"]) {
+    const error = Object.assign(new Error("private clipboard text"), {
+      details: { code, input: file }, stderr: "private subprocess output",
+    });
+    recordResult(vault, "clip", performance.now(), null, error, { source: "cli" });
+    expected.push({ event: "clip", source: "cli", ok: false, code: code === "CLIPBOARD_PRIVATE" ? "FAILED" : code });
+  }
+  const fields = ({ id, recordedAt, durationMs, ...rest }) => rest;
+  assert.deepEqual(read(current).trim().split("\n").map(line => fields(JSON.parse(line))), expected);
+  assert.deepEqual(readOperations(vault).items.reverse().map(fields), expected);
+});
+
+test("clip records one resolved ref and optional overview, but sums only committed originals across a batch", t => {
+  const { vault, current, file } = fixture(t);
+  vault.ensureLayout();
+  const ref = "deadcafe", sha256 = ref.repeat(8);
+  const image = { sha256, blobPath: file, originalNames: ["private.png"], userTitle: "secret", bytes: 17 };
+  const preview = { ...image, overviewLayout: "fold", overviewCached: false, overviewPath: file };
+  const invalid = { input: "https://remote/private.png", code: "INVALID_CLIPBOARD_URI", error: "denied", bytes: 99 };
+  const log = result => recordResult(vault, "clip", performance.now(), result, null,
+    { source: "cli", ...resultDiagnostics("clip", result) });
+  log({ items: [image], markdown: "![secret](file:///private.png)" });
+  log({ items: [preview] });
+  log({ items: [{ ...preview, overviewStrategy: "direct-blob" }] });
+  log({ items: [image, { ...image, bytes: 22 }] });
+  log({ partial: true, items: [image, invalid, { ...image, noteCommitted: false }, preview] });
+  assert.deepEqual(resultDiagnostics("clip", { items: [{ ...invalid, sha256 }] }), {});
+  const rows = read(current).trim().split("\n").map(line => JSON.parse(line));
+  assert.ok(rows.every(row => row.event === "clip" && row.source === "cli"));
+  assert.deepEqual(rows.map(({ id, recordedAt, durationMs, event, source, ...rest }) => rest), [
+    { ok: true, ref, bytes: 17 },
+    { ok: true, ref, bytes: 17, strategy: "fold", cached: false },
+    { ok: true, ref, bytes: 17 },
+    { ok: true, bytes: 39 },
+    { ok: false, bytes: 34, code: "FAILED" },
+  ]);
+});
+
+test("clip copy, preview and recovery failures retain committed bytes even if the report still says ok", t => {
+  const { vault, current } = fixture(t);
+  vault.ensureLayout();
+  const row = { shortId: "a83f21cd0001", bytes: 31, archiveCommitted: true, noteCommitted: true };
+  const log = (extra, item = row) => {
+    const result = { ok: true, items: [item], ...extra };
+    recordResult(vault, "clip", performance.now(), result, null, { source: "cli", ...resultDiagnostics("clip", result) });
+  };
+  for (const copyCode of CLIPBOARD_ERROR_CODES) log({ copied: false, copyError: "private failure", copyCode });
+  log({ overviewFailed: 1 }, { ...row, code: "OVERVIEW_FAILED", overviewError: "private preview" });
+  for (const state of [{ pendingRecovery: true }, { indexUpdated: false }, { lockReleased: false }]) {
+    log({}, { ...row, ...state, code: "PENDING_RECOVERY" });
+  }
+  const codes = [...CLIPBOARD_ERROR_CODES, "OVERVIEW_FAILED", ...Array(3).fill("PENDING_RECOVERY")];
+  assert.deepEqual(readOperations(vault).items.reverse().map(({ id, recordedAt, durationMs, ...rest }) => rest),
+    codes.map(code => ({ event: "clip", source: "cli", ok: false, code, bytes: 31, ref: "a83f21cd" })));
+  assert.doesNotMatch(read(current), /private|copyError|copyCode|a83f21cd0001/);
 });
 
 test("H3: inspect bytes count resolved originals, not failed slots or preview bytes; invalid totals stay absent", t => {
