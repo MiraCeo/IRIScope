@@ -168,10 +168,16 @@ function dom(t, visible = () => false, overrides = {}) {
   nodes["gallery-scroll"].append(nodes.unresolved, nodes["all-in-thread"], nodes.images, nodes.empty, nodes.pages);
   nodes.pages.append(nodes.previous, nodes.range, nodes.more);
   nodes["search-open"].offsetWidth = 0; // Wide unless a test supplies a narrow layout.
-  nodes["search-box"].append(nodes.query, nodes["run-search"], nodes["search-close"]);
+  nodes["search-box"].append(nodes["search-close"], nodes.query, nodes["run-search"]);
   nodes.tools.append(nodes.scope, nodes["search-box"], nodes["search-open"], nodes["filter-toggle"], nodes.facets, nodes.layout);
   nodes.gallery.append(nodes.tools, nodes.trail, nodes["gallery-scroll"]);
   nodes["settings-nav"].append(nodes["settings-nav-display"], nodes["settings-nav-vault"], nodes["settings-nav-cache"]);
+  nodes["vault-blocked"].append(nodes["vault-blocked-back"]);
+  nodes["create-option"].append(nodes["vault-create"]);
+  nodes["vault-switch-form"].append(nodes["vault-dir"], nodes["vault-preview"], nodes["vault-result"],
+    nodes["vault-canonical"], nodes["create-option"], nodes["vault-blocked"], nodes["vault-switch"]);
+  nodes["settings-vault"].append(nodes["vault-source"], nodes["vault-active"], nodes["vault-copy"],
+    nodes["vault-override"], nodes["vault-switch-form"]);
   nodes["settings-content"].append(nodes["settings-status"], nodes["settings-display"], nodes["settings-vault"], nodes["settings-cache"]);
   nodes.settings.append(nodes["settings-nav"], nodes["settings-content"]);
   doc.body.append(...Object.values(nodes).filter(node => !node.parentNode));

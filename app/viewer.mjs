@@ -97,7 +97,7 @@ function setTitle(heading, detail) {
   bind(heading, "title", title);
 }
 
-function metadata(detail, panel, deletion, copyPath) {
+function metadata(detail, panel, copyPath) {
   const { image } = detail;
   const summary = div("section");
   summary.append(panel);
@@ -128,7 +128,7 @@ function metadata(detail, panel, deletion, copyPath) {
   copy("ref", key("复制 ref="), "ref=" + detail.sha256, "ref");
   copy("sha", key("复制 SHA"), detail.sha256, "sha");
   digest.append(div("sub", "SHA-256"), node("code", "digest-code", detail.sha256), actions);
-  summary.append(specs, digest, deletion);
+  summary.append(specs, digest);
   return summary;
 }
 
@@ -141,6 +141,7 @@ function sessionControls(ctx, label, { alias, conversationId: id, nodeId }, unli
   const text = div("sub");
   if (label) text.append(node("span", null, msg(label)));
   const actions = div("session");
+  if (id && !alias) actions.dataset.bare = "true";
   const name = id ? alias || id : msg(conversation ? key("此对话") : key("未关联对话"));
   const title = el("bdi", id && alias ? "thread-alias" : "", name);
   if (token && ctx.onOpenFolder) {
@@ -568,7 +569,9 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   const editor = createMetadataPanel(ctx, detail, updateDetail);
   function renderInfo() {
     setText(info, msg("信息与记录 ({0})", detail.obsTotal));
-    aside.replaceChildren(metadata(detail, editor.panel, deletion.panel, ctx.copyPath), observations, provenance(detail, ctx));
+    const scroll = aside.scrollTop;
+    aside.replaceChildren(metadata(detail, editor.panel, ctx.copyPath), observations, provenance(detail, ctx), deletion.panel);
+    aside.scrollTop = scroll;
   }
   // Refresh in place: even equal counts can hide changed conversations.
   // Keep the decoded bitmap, zoom and ROI, never mix observation revisions.

@@ -71,11 +71,12 @@ input::placeholder { color: var(--muted); opacity: .92; }
 h1 { font-size: 19px; letter-spacing: -.55px; white-space: nowrap; }
 #status { color: var(--muted); border-left: 1px solid var(--line); padding-left: 16px; font-size: 13px; }
 .head-actions { margin-left: auto; gap: 8px; }
-.head-actions .btn.icon-only, .sort, #order, #filter-toggle:not(.active) {
+.head-actions .btn.icon-only, .sort, #order, #filter-toggle:not(.active), #search-open:not(.active) {
   border-color: transparent; background: transparent;
 }
 .head-actions .btn.icon-only:is(:hover,:focus-visible), .sort:is(:hover,:focus-within),
-#order:is(:hover,:focus-visible), #filter-toggle:not(.active):is(:hover,:focus-visible) {
+#order:is(:hover,:focus-visible), #filter-toggle:not(.active):is(:hover,:focus-visible),
+#search-open:not(.active):is(:hover,:focus-visible) {
   background: var(--soft);
 }
 .head-actions .btn[aria-current=page] { color:var(--accent); background:var(--tint); border-color:var(--accent); }
@@ -114,6 +115,8 @@ main.wrap { padding-block: 22px; }
 .search:focus-within kbd, #run-search:not([hidden]) + kbd { display:none; }
 #run-search { color:var(--accent); flex:none; height:34px; font-weight:600; }
 #search-open, #search-close { display:none; }
+/* Preserve keyboard focus until ResizeObserver transfers it to the wide input. */
+.tools[data-search-open=true] #search-close:focus { display:inline-flex; }
 #facets { display:contents; }
 #filter-toggle, #search-open { position:relative; }
 #filter-toggle.active:after, #search-open.active:after { content:""; width:6px; height:6px; border-radius:50%; background:var(--accent); position:absolute; right:3px; top:3px; }
@@ -176,6 +179,9 @@ body:is([data-page=gallery],[data-page=health],[data-page=settings]) main.wrap, 
   display:flex; flex-direction:column; flex:1; min-height:0; min-width:0;
 }
 body[data-page=gallery] main.wrap { padding-bottom:0; }
+@media (max-height: 460px) {
+  body[data-page=health] main.wrap { padding-block: 8px; }
+}
 body:not(.fixed)[data-page=gallery] #top { position:static; }
 #gallery { container: gallery / inline-size; }
 #gallery-scroll { container: rows / inline-size; display:flex; flex-direction:column; margin-top:8px; padding-block:4px 10px; }
@@ -233,7 +239,7 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
 @container gallery (width < 930px) {
   .tools, #sorting { gap:7px; }
   .tools .switch button, #filter-toggle, .search { padding-inline:6px; }
-  .search svg, .search kbd, .sort svg { display:none; }
+  .search > svg, .search kbd, .sort svg { display:none; }
   .sort { padding-inline:5px; min-width:0; }
   .sort select { max-width:170px; }
 }
@@ -267,9 +273,9 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
   /* Keep focused controls alive until ResizeObserver opens the narrow row. */
   .tools:not([data-search-open=true]) .search:not(:focus-within),
   .tools[data-search-open=true] :is(#scope,#search-open,#filter-toggle,#layout) { display:none; }
-  .search { grid-column:1/-1; }
+  .search { grid-column: 1 / -1; padding-left: 4px; }
   #search-open, #search-close { display:inline-flex; }
-  #search-close { border:0; padding:0; min-height:30px; font-size:18px; }
+  #search-close { border: 0; padding: 0; min-width: 28px; min-height: 30px; }
 }
 @container gallery (width < 420px) {
   #filters { grid-template-columns:minmax(0,1fr); }

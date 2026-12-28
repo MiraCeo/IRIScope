@@ -17,14 +17,14 @@ const assets = new URL("../assets/", import.meta.url);
 const file = new URL("app.html", assets);
 const shipped = fs.readFileSync(file);
 
-test("the release regression budget is 295 KiB inclusive, independent of the build ceiling", () => {
-  const fitsRelease = bytes => bytes <= 295 * 1024;
-  assert.equal(RELEASE_VERSION, "0.6.4");
+test("the release regression budget is 320 KiB inclusive, independent of the build ceiling", () => {
+  const fitsRelease = bytes => bytes <= 320 * 1024;
+  assert.equal(RELEASE_VERSION, "0.6.5");
   assert.ok(shipped.includes(RELEASE_VERSION));
   assert.ok(fitsRelease(shipped.length), `App: ${shipped.length} B`);
-  assert.equal(fitsRelease(302080), true);
-  assert.equal(fitsRelease(302081), false);
-  assert.equal(bundleBudget(302081, true), "pass");
+  assert.equal(fitsRelease(327680), true);
+  assert.equal(fitsRelease(327681), false);
+  assert.equal(bundleBudget(327681, true), "pass");
 });
 
 test("attribution groups repository, SDK and Zod inputs by path boundary", () => {
@@ -61,6 +61,10 @@ test("shipped App has a single inline script and style, no external assets, sour
     .replace(/<script>[\s\S]*?<\/script>/, "<script>/* IRIS_APP */</script>");
   assert.equal(restored, compactHTML(template));
   assert.doesNotMatch(restored, />\s*\n\s*</);
+  const health = fs.readFileSync(new URL("../app/health.mjs", import.meta.url), "utf8");
+  const shell = health.match(/root\.innerHTML = `([^`]*)`/)[1];
+  assert.doesNotMatch(shell, /\$\{/);
+  assert.match(compactHTML(shell), /^<header class="workspace-header health-header"><button/);
   assert.match(html, /<header class="workspace-header health-header"><button/);
   const svg = '<svg viewBox="0 0 24 24">\n  <path d="M3 7V4h3"/>\n</svg>';
   assert.equal(compactHTML(svg + "<b> a </b> <i>b</i>"), svg.replace(/\n */g, "") + "<b> a </b> <i>b</i>");
@@ -170,7 +174,7 @@ async function bundleFixture() {
   const { outputFiles } = await build({
     stdin: { resolveDir: fileURLToPath(new URL("../", import.meta.url)),
       contents: `export * from "./app/i18n.mjs";
-        export { auditStatus } from "./app/health.mjs";
+        export { auditStatus, filterOperations } from "./app/health.mjs";
         export { App } from "./app/mcp-client.mjs";` },
     plugins: [appPlugin()], bundle: true, minify: true, write: false, format: "esm", target: "es2022",
     legalComments: "none", drop: ["debugger"], pure: ["console.debug", "console.log", "console.warn"],
@@ -180,6 +184,19 @@ async function bundleFixture() {
 
 let fixture;
 const bundled = () => fixture ??= bundleFixture();
+
+test("Health and shared catalogs declare each translation only once", () => {
+  const seen = new Set();
+  for (const file of ["i18n", "health-i18n"]) {
+    const catalog = fs.readFileSync(new URL("../app/" + file + ".mjs", import.meta.url), "utf8")
+      .match(/export const (?:en|healthTranslations) = \{([\s\S]*?)^\};/m)[1];
+    for (const [, key] of catalog.matchAll(/^\s*"([^"]+)":/gm)) {
+      assert.ok(!seen.has(key), "Duplicate translation: " + key);
+      seen.add(key);
+    }
+  }
+  assert.deepEqual(seen, new Set(Object.keys(source.en)));
+});
 
 test("source and minified App share every bilingual key, error, placeholder and live binding", async t => {
   const built = await bundled();
@@ -222,7 +239,12 @@ test("source and minified App share every bilingual key, error, placeholder and 
       assert.equal(label.textContent, english ? "Selection Settings" : "选区 设置");
       assert.equal(button.title, english ? "Remove B" : "移除 C");
       assert.deepEqual(user.map(n => n.textContent), ["设置", "D:/图库/设置", "移除 {0}"]);
-      if (api === built) assert.equal(api.auditStatus({ ok: true }).title, english ? "Vault verified" : "全库校验通过");
+      if (api === built) {
+        assert.equal(api.auditStatus({ ok: true }).title, english ? "Vault verified" : "全库校验通过");
+        // Production stores the source and strategy keys as numeric catalog indices.
+        const rows = [{ source: "prewarm", strategy: "fold", ref: "abcd0123", event: "overview" }];
+        assert.deepEqual(api.filterOperations(rows, "", "", english ? "#ABCD Prewarm Fold" : "#ABCD 预热 折叠"), rows);
+      }
     }
   }
 });

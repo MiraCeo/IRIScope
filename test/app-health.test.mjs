@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { auditStatus, createHealth, filterOperations, logRow, renderSummary, requestLogPage } from "../app/health.mjs";
-import { setLocale, t as translate } from "../app/i18n.mjs";
+import { en, setLocale, t as translate } from "../app/i18n.mjs";
 import { dom, find, fire, mountApp } from "./app-fixture.mjs";
 
 test("health renders live bilingual crop slots and distinguishes prewarm capacity from CACHE_BUSY", t => {
   dom(t);
   t.after(() => setLocale("zh"));
   const slots = (used, protectedCount) => ({ used, limit: 120, protected: protectedCount, graceMs: 5000 });
-  function check(cropSlots, warnings, zh, en) {
+  function check(cropSlots, warnings, zh, en, evictable = false) {
     renderSummary(document.body, { cropSlots, warnings, cropsBytes: cropSlots ? 1024 : null });
     const meter = find(document.body, "health-cache").children[1], alert = find(document.body, "health-notices");
     for (const [locale, slotLabel, protectedLabel, unknown, expected] of [
@@ -20,14 +20,21 @@ test("health renders live bilingual crop slots and distinguishes prewarm capacit
       assert.equal(meter.firstChild.textContent, slotLabel);
       assert.equal(find(meter, "health-value").textContent, cropSlots ?
         `${cropSlots.used} / 120 · ${Math.round(cropSlots.used / 120 * 100)}%` : unknown + " / " + unknown);
-      assert.equal(meter.querySelector("small").textContent, protectedLabel + " " + (cropSlots?.protected ?? unknown));
+      const suffix = locale === "zh" ? " · 冷缓存可自动淘汰" : " · Cold files can be evicted automatically";
+      assert.equal(find(meter, "health-slot-note").textContent,
+        protectedLabel + " " + (cropSlots?.protected ?? unknown) + (evictable ? suffix : ""));
       assert.equal(alert.dataset.tone, expected.length ? "notice" : "ok");
       assert.deepEqual(alert.children.map(node => node.textContent), expected);
       if (!expected.length) assert.equal(alert.textContent, locale === "zh" ? "无待处理告警" : "No outstanding warnings");
     }
   }
-  check(slots(117, 0), [], [], []);
-  check(slots(120, 119), [], ["无空闲预热槽位，冷缓存仍可淘汰。"], ["No free prewarm slots. Cold files can still be evicted."]);
+  check(slots(101, 0), [], [], []);
+  check(slots(102, 101), [], [], [], true);
+  check(slots(117, 0), [], [], [], true);
+  check(slots(117, 117), [], [], []);
+  check(slots(117, 118), [], [], []);
+  check(slots(120, undefined), [], [], []);
+  check(slots(120, 119), [], ["无空闲预热槽位，冷缓存仍可淘汰。"], ["No free prewarm slots. Cold files can still be evicted."], true);
   check(slots(121, 120), ["VAULT_LOCK"], ["受保护的槽位已达上限，生成新概览或裁切图时可能遇到 CACHE_BUSY。", "资料库锁占用"],
     ["Protected slots have reached the limit. New overviews or crops may hit CACHE_BUSY.", "Vault locked"]);
   check(null, ["CROPS_UNAVAILABLE"], ["无法统计裁切缓存"], ["Cannot measure crop cache"]);
@@ -146,7 +153,12 @@ test("activity rows translate diagnostics in the event cell in place and leave l
     assert.equal(cell.children.length, zh ? 1 : 0);
     for (const [locale, expected] of [["zh", zh], ["en", en], ["zh", zh]]) {
       setLocale(locale);
-      assert.equal(find(cell, "health-log-detail")?.textContent, expected);
+      const parts = find(cell, "health-log-detail")?.children;
+      assert.deepEqual(parts?.map(part => part.textContent), expected?.split(" · "));
+      for (const part of parts ?? []) {
+        assert.equal(part.tagName, "SPAN");
+        assert.equal(part.className, "health-log-part");
+      }
       if (!expected) assert.equal(cell.textContent, locale === "zh" ? "定位原件" : "Reveal original");
     }
   }
@@ -180,6 +192,92 @@ test("health filters keep the server order, include later pages and never mutate
   assert.deepEqual(filterOperations(both, "crop", ""), [first[0], first[2], second[1]]);
   assert.deepEqual(filterOperations(both, "crop", "success"), [first[0], second[1]]);
   assert.deepEqual(filterOperations(both, "", ""), both);
+});
+
+test("log search ANDs raw fields, short IDs, localized codes and labels from 1-based catalog keys", t => {
+  t.after(() => setLocale("zh"));
+  const first = { event: "overview", source: "prewarm", strategy: "fold", ref: "a83f21cd", ok: false, code: "CACHE_BUSY" };
+  const legacy = { event: "inspect", ok: true };
+  const rows = [first, legacy, { event: "overview", strategy: "pages", source: "cli", ok: true },
+    { event: "constructor", strategy: "__proto__", source: "toString", ref: null }];
+  const search = query => filterOperations(rows, "", "", query);
+  // Match the compiler's numeric key representation; app-bundle also runs
+  // the actual minified filter against these translated fields.
+  const keys = ["生成概览", "预热", "折叠", "缓存正忙，请稍后重试。"].map(key => Object.keys(en).indexOf(key) + 1);
+  assert.ok(keys.every(index => index > 0));
+  for (const locale of ["zh", "en"]) {
+    setLocale(locale);
+    assert.deepEqual(search(keys.map(index => translate(index)).join(" ")), [first]);
+    assert.deepEqual(search("  #a83F\tCACHE_BuSy \n FoLd   OVERVIEW prewarm"), [first]);
+    assert.deepEqual(search("21cd pages"), []);
+    assert.deepEqual(search("#undefined"), []);
+    assert.deepEqual(search("#null"), []);
+    assert.deepEqual(search("constructor __proto__ toString"), [rows[3]]);
+    assert.deepEqual(search("inspect"), [legacy]);
+    assert.deepEqual(search(" \t "), rows);
+    assert.deepEqual(search(null), rows);
+    assert.deepEqual(search("折叠"), locale === "zh" ? [first] : []);
+    assert.deepEqual(search("generate busy"), locale === "en" ? [first] : []);
+    assert.deepEqual(filterOperations(rows, "overview", "failure", "a83f"), [first]);
+    assert.deepEqual(filterOperations(rows, "overview", "success", "a83f"), []);
+    assert.deepEqual(filterOperations(rows, "inspect", "", "a83f"), []);
+  }
+});
+
+test("log search respects IME and Escape and re-filters in place on locale, Back and pagination", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  const calls = [];
+  const health = createHealth({ root, async call(name, args) {
+    calls.push([name, args]);
+    if (name === "health") return { warnings: [] };
+    const item = { recordedAt: "2026-01-01", event: args.cursor ? "inspect" : "overview", source: "prewarm", ok: true };
+    return { items: [item], total: 2, nextCursor: args.cursor ? null : "snapshot:next" };
+  } });
+  health.show();
+  await tick();
+  const get = name => find(root, "health-" + name);
+  const search = get("search"), counter = get("counter");
+  const rows = () => find(root, "tbody").querySelectorAll("tr").map(row => row.children[1].title);
+  get("tab-logs").click();
+  search.focus();
+  search.value = "预";
+  fire(search, "input", { isComposing: true });
+  assert.doesNotMatch(counter.textContent, /匹配/);
+  search.value = "预热";
+  fire(search, "compositionend");
+  assert.match(counter.textContent, /匹配 1 条.*1 \/ 2/);
+  for (const options of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+    assert.ok(!fire(search, "keydown", { key: "Escape", ...options }).defaultPrevented);
+    assert.equal(search.value, "预热");
+  }
+  search.selectionStart = 1;
+  setLocale("en");
+  assert.equal(document.activeElement, search);
+  assert.equal(search.selectionStart, 1);
+  assert.deepEqual(rows(), []);
+  assert.match(counter.textContent, /0 matching.*Loaded 1 of 2/);
+  health.hide();
+  health.show();
+  assert.equal(get("search"), search);
+  assert.equal(search.value, "预热");
+  assert.equal(calls.length, 2);
+  assert.equal(get("more").hidden, false);
+  await get("more").onclick();
+  assert.deepEqual(calls[2], ["logs", { cursor: "snapshot:next", limit: 100 }]);
+  assert.equal(get("more").hidden, true);
+  assert.match(counter.textContent, /0 matching.*Loaded 2 of 2/);
+  setLocale("zh");
+  assert.deepEqual(rows(), ["overview", "inspect"]);
+  search.value = "inspect";
+  fire(search, "input");
+  assert.deepEqual(rows(), ["inspect"]);
+  assert.ok(fire(search, "keydown", { key: "Escape" }).defaultPrevented);
+  assert.equal(search.value, "");
+  assert.deepEqual(rows(), ["overview", "inspect"]);
+  assert.ok(!fire(search, "keydown", { key: "Escape" }).defaultPrevented);
+  assert.equal(calls.length, 3);
+  health.destroy();
 });
 
 test("health audit distinguishes warnings, failed verification and failed lock release from a clean vault", () => {
@@ -283,7 +381,7 @@ test("Health filters clipboard activity and translates both row and filter in pl
     setLocale(locale);
     assert.equal(option.textContent, label);
     assert.equal(cell.textContent, label);
-    assert.equal(find(cell, "health-log-detail").textContent, "CLI");
+    assert.equal(find(cell, "health-log-part").textContent, "CLI");
   }
   health.destroy();
 });
@@ -475,6 +573,150 @@ test("Health retains a single verify or clear task across navigation without scr
 const allReceipt = { ok: true, action: "clearHistory", scope: "all", changed: true,
   clearedConversations: 2, clearedEntries: 15, revision: 5 };
 
+test("Health separates maintenance groups and requires an explicit, cancellable history confirmation", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  const calls = [];
+  const health = createHealth({ root, async call(name, args) {
+    calls.push(args.action ?? args.mode ?? name);
+    return name === "logs" ? { items: [], total: 0 } : { ok: true, warnings: [] };
+  } });
+  health.show();
+  await tick();
+  const history = find(root, "health-history-clear"), cache = find(root, "health-clear");
+  health.setCacheClear(true);
+  health.setHistoryClear(true);
+  assert.equal(find(cache, "health-subhead").textContent, "缓存维护");
+  assert.equal(find(history, "health-subhead").textContent, "已发历史");
+  const get = name => find(history, "btn clear-history-" + name);
+  const trigger = get("all"), cancel = get("cancel"), execute = get("confirm-run");
+  const confirm = find(history, "clear-history-confirm"), note = find(history, "health-confirm-note");
+  assert.equal(note.getAttribute("role"), "status");
+  assert.equal(note.getAttribute("aria-atomic"), "true");
+  assert.equal(execute.getAttribute("aria-describedby"), note.id);
+  assert.deepEqual(find(history, "clear-confirm-actions").children, [cancel, execute]);
+  const idle = () => {
+    assert.equal(trigger.hidden, false);
+    assert.equal(confirm.hidden, true);
+    assert.equal(note.textContent, "");
+    execute.click();
+  };
+  idle();
+  trigger.click();
+  trigger.click();
+  assert.equal(trigger.hidden, true);
+  assert.equal(confirm.hidden, false);
+  assert.equal(document.activeElement, cancel);
+  assert.equal(note.textContent, "将清空所有对话的已发历史，此操作无法撤销。");
+  assert.equal(cancel.textContent, "取消");
+  assert.equal(execute.textContent, "确认清空");
+  assert.equal(translate("健康与日志"), "健康与日志");
+  assert.match(root.innerHTML, /<h2 id="health-title">健康与日志<\/h2>/);
+  setLocale("en");
+  assert.equal(translate("健康与日志"), "Health & Logs");
+  assert.equal(translate("前往健康与日志 →"), "Open Health & Logs →");
+  assert.equal(find(history, "health-subhead").textContent, "Sent history");
+  assert.match(note.textContent, /all conversations.*cannot be undone/);
+  assert.equal(cancel.textContent, "Cancel");
+  assert.equal(execute.textContent, "Confirm clear");
+  assert.equal(document.activeElement, cancel);
+  assert.equal(confirm.hidden, false);
+  for (const button of [trigger, cancel, execute]) {
+    assert.ok(fire(button, "keydown", { key: "Enter", repeat: true }).defaultPrevented);
+  }
+  cancel.click();
+  idle();
+  assert.equal(document.activeElement, trigger);
+  assert.ok(!fire(trigger, "keydown", { key: "Escape" }).defaultPrevented);
+  trigger.click();
+  for (const options of [{ isComposing: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
+    assert.ok(!fire(cancel, "keydown", { key: "Escape", ...options }).defaultPrevented);
+  }
+  cancel.onkeydown = e => e.preventDefault();
+  fire(cancel, "keydown", { key: "Escape" });
+  cancel.onkeydown = null;
+  assert.equal(confirm.hidden, false);
+  find(root, "health-back").focus();
+  assert.ok(!fire(cancel, "keydown", { key: "Escape" }).defaultPrevented);
+  execute.focus();
+  assert.ok(fire(execute, "keydown", { key: "Escape" }).defaultPrevented);
+  idle();
+  assert.equal(document.activeElement, trigger);
+  assert.deepEqual(calls, ["summary", "logs"]);
+  trigger.click();
+  const logs = find(root, "health-tab-logs");
+  logs.focus();
+  logs.click();
+  idle();
+  assert.equal(document.activeElement, logs);
+  find(root, "health-tab-overview").click();
+  trigger.click();
+  health.hide();
+  trigger.click();
+  idle();
+  health.show();
+  for (const button of [find(root, "health-refresh"), find(root, "health-verify"), find(cache, "btn clear-both")]) {
+    trigger.click();
+    button.focus();
+    const pending = button.click();
+    idle();
+    assert.equal(document.activeElement, button);
+    await pending;
+  }
+  trigger.click();
+  health.setHistoryClear(false);
+  assert.equal(history.hidden, true);
+  assert.equal(cache.hidden, false);
+  idle();
+  health.setHistoryClear(true);
+  trigger.click();
+  execute.click();
+  assert.equal(find(history, "clear-history-confirm").hidden, true);
+  get("all").click();
+  const lastConfirm = find(history, "clear-history-confirm"), lastRun = get("confirm-run");
+  health.destroy();
+  assert.equal(lastConfirm.hidden, true);
+  lastRun.click();
+  assert.deepEqual(calls, ["summary", "logs", "summary", "logs", "verify", "clearCache", "summary", "logs"]);
+});
+
+test("cache notifications sum only selected numeric details, preserve partial results and suppress revoked replies", async t => {
+  const { health: root } = dom(t);
+  t.after(() => setLocale("zh"));
+  const notifications = [];
+  let receipt;
+  const health = createHealth({ root, notify: value => notifications.push(value), async call(name) {
+    if (name === "logs") return { items: [], total: 0 };
+    return name === "manage" ? receipt : { warnings: [] };
+  } });
+  health.setCacheClear(true);
+  health.show();
+  await tick();
+  const details = { crops: { cleared: 3, bytesCleared: 512 }, thumbs: { cleared: 4, bytesCleared: 512 } };
+  const clear = target => find(root, "btn clear-" + target).onclick();
+  for (const [target, reply, expected] of [
+    ["both", details, "缓存清理完成：清理 7 项，释放 1 KiB"],
+    ["crops", details, "缓存清理完成：清理 3 项，释放 512 B"],
+    ["thumbs", { ...details, partial: true }, "部分缓存未清理：清理 4 项，释放 512 B"],
+    ["both", { partial: false }, "缓存清理完成"],
+    ["both", { partial: true, crops: { cleared: 1 } }, "部分缓存未清理"],
+    ["both", { ...details, lockReleased: false }, "资料库锁释放失败 · 需离线恢复"],
+  ]) {
+    receipt = reply;
+    await clear(target);
+    assert.equal(notifications.at(-1)(), expected);
+  }
+  receipt = details;
+  const pending = clear("both");
+  health.setCacheClear(false);
+  await pending;
+  assert.equal(notifications.length, 6);
+  setLocale("en");
+  assert.equal(notifications[0](), "Cache cleared: 7 cleared, 1 KiB freed");
+  assert.match(notifications.at(-1)(), /Offline recovery/);
+  health.destroy();
+});
+
 test("Global Health clears all history without a conversation only for numeric governance capability 1", async t => {
   const writes = [];
   let historyClear = true;
@@ -504,6 +746,8 @@ test("Global Health clears all history without a conversation only for numeric g
     if (!clear()) continue;
     assert.equal(find(n.health, "btn clear-both"), undefined);
     await clear().onclick();
+    assert.deepEqual(writes, []);
+    await find(n.health, "btn clear-history-confirm-run").onclick();
     assert.match(find(n.health, "clear-result").textContent, /0 个对话、0 条记录/);
   }
   assert.deepEqual(writes, [{ action: "clearHistory", scope: "all", vaultEpoch: 7 }]);
@@ -512,10 +756,10 @@ test("Global Health clears all history without a conversation only for numeric g
 test("History shares the Health lock through refresh, renders a bilingual receipt and logs history.clear", async t => {
   const { health: root } = dom(t);
   t.after(() => setLocale("zh"));
-  const calls = [];
+  const calls = [], notices = [];
   let release, finishLogs;
   const health = createHealth({
-    root,
+    root, notify: value => notices.push(value),
     async call(name, args, signal) {
       calls.push([name, args]);
       if (name === "health") return { warnings: [] };
@@ -535,8 +779,12 @@ test("History shares the Health lock through refresh, renders a bilingual receip
   await tick();
   assert.equal(clear.textContent, "清空全部已发历史");
   const result = find(find(root, "health-history-clear"), "clear-result");
-  const controls = [clear, find(root, "btn clear-both"), find(root, "health-refresh"), find(root, "health-verify")];
-  const pending = clear.onclick();
+  const execute = find(root, "btn clear-history-confirm-run");
+  const controls = [clear, execute, find(root, "btn clear-both"), find(root, "health-refresh"), find(root, "health-verify")];
+  clear.click();
+  const pending = execute.onclick();
+  assert.equal(clear.hidden, false);
+  assert.equal(find(root, "clear-history-confirm").hidden, true);
   assert.equal(result.textContent, "正在清理已发历史…");
   for (const button of controls) {
     assert.equal(button.disabled, true);
@@ -544,6 +792,8 @@ test("History shares the Health lock through refresh, renders a bilingual receip
   }
   release({ ...allReceipt, lockReleased: true });
   await tick();
+  assert.match(result.textContent, /已发历史已清空.*2 个对话、15 条记录/);
+  assert.deepEqual(notices.map(value => value()), ["已发历史已清空"]);
   assert.ok(controls.every(button => button.disabled));
   assert.deepEqual(calls, [
     ["health", { mode: "summary" }], ["logs", { limit: 100 }],
@@ -561,6 +811,7 @@ test("History shares the Health lock through refresh, renders a bilingual receip
   assert.equal(cell.textContent, "清理已发历史");
   assert.equal(option.textContent, cell.textContent);
   setLocale("en");
+  assert.equal(notices[0](), "Sent history cleared");
   assert.equal(clear.textContent, "Clear all sent history");
   assert.match(result.textContent, /Sent history cleared.*Cleared 2 conversations and 15 entries\./);
   assert.equal(cell.textContent, "Clear sent history");
@@ -568,12 +819,35 @@ test("History shares the Health lock through refresh, renders a bilingual receip
   health.destroy();
 });
 
+test("a failed summary and logs refresh cannot overwrite the committed history receipt", async t => {
+  const { health: root } = dom(t);
+  let committed = false;
+  const health = createHealth({ root, async call(name) {
+    if (name === "manage") {
+      committed = true;
+      return allReceipt;
+    }
+    if (committed) throw new Error();
+    return name === "logs" ? { items: [], total: 0 } : { warnings: [] };
+  } });
+  health.setHistoryClear(true);
+  health.show();
+  await tick();
+  find(root, "btn clear-history-all").click();
+  await find(root, "btn clear-history-confirm-run").click();
+  assert.match(find(root, "health-log-error").textContent, /无法读取日志/);
+  assert.match(find(root, "health-stats").textContent, /无法获取统计/);
+  assert.equal(find(root, "clear-result").dataset.tone, "ok");
+  assert.match(find(root, "clear-result").textContent, /已发历史已清空.*2 个对话、15 条记录/);
+  health.destroy();
+});
+
 test("Health reports lock and history errors, retires stale clear writes independently of cache", async t => {
   const { health: root } = dom(t);
-  const calls = [];
+  const calls = [], notices = [];
   let respond, active;
   const health = createHealth({
-    root,
+    root, notify: value => notices.push(value()),
     async call(name, args, signal) {
       calls.push(name);
       if (name === "health") return { warnings: [] };
@@ -586,6 +860,7 @@ test("Health reports lock and history errors, retires stale clear writes indepen
   await tick();
   health.setHistoryClear(true);
   const clear = find(root, "btn clear-history-all"), result = find(root, "clear-result");
+  const execute = find(root, "btn clear-history-confirm-run");
   for (const [reply, message] of [
     [() => ({ ...allReceipt, scope: "current" }), /无法清理/],
     [() => ({ ...allReceipt, changed: false }), /无法清理/],
@@ -599,15 +874,18 @@ test("Health reports lock and history errors, retires stale clear writes indepen
   ]) {
     respond = reply;
     calls.length = 0;
-    await clear.onclick();
+    clear.click();
+    await execute.onclick();
     assert.equal(result.dataset.tone, "error");
     assert.match(result.textContent, message);
+    assert.deepEqual(notices.splice(0), [result.textContent]);
     assert.deepEqual(calls, ["manage", "health", "logs"]);
   }
   calls.length = 0;
   let release;
   respond = () => new Promise(resolve => { release = resolve; });
-  const pending = clear.onclick();
+  clear.click();
+  const pending = execute.onclick();
   health.setCacheClear(true);
   const cache = find(root, "btn clear-both");
   assert.equal(cache.disabled, true);
@@ -619,6 +897,8 @@ test("Health reports lock and history errors, retires stale clear writes indepen
   release(allReceipt);
   await pending;
   await clear.onclick();
+  await execute.onclick();
+  assert.deepEqual(notices, []);
   assert.deepEqual(calls, ["manage"]);
   assert.equal(cache.disabled, false);
   assert.equal(find(find(root, "health-history-clear"), "clear-result").textContent ?? "", "");

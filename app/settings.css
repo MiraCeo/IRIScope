@@ -3,14 +3,18 @@
 .settings-workspace {
   display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; gap: 10px;
 }
-#settings-nav { display: flex; gap: 6px; }
-#settings-nav button {
-  min-width: 0; color: var(--muted); font-weight: 550; border-radius: 20px;
-  background: var(--panel); border: 1px solid var(--line); padding: 7px 18px;
+#settings-nav {
+  display: inline-flex; width: fit-content; max-width: 100%; gap: 4px; padding: 4px;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 10px;
 }
-#settings-nav button:enabled:hover { background: var(--soft); }
+#settings-nav button {
+  min-width: 0; color: var(--muted); font-weight: 550; border-radius: 7px;
+  background: transparent; border: 0; padding: 6px 18px; white-space: nowrap;
+}
+#settings-nav button:enabled:not([aria-selected=true]):hover { color: var(--fg); background: var(--hover); }
 #settings-nav button[aria-selected=true] {
-  color: var(--accent); background: var(--tint); border-color: var(--accent); font-weight: 650;
+  color: var(--accent); background: var(--panel); font-weight: 650;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 12%, transparent);
 }
 #settings-content {
   container: settings-body / inline-size;
@@ -50,9 +54,21 @@
 #settings #vault-result[data-kind=missing] { color: var(--warning); }
 #settings #vault-result[data-kind=invalid] { color: var(--red); }
 #settings select, #vault-dir { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 7px; }
-#vault-dir { flex: 1; }
-#vault-dir[data-overridden=true] { border-style: dashed; color: var(--muted); }
-#create-option { display: inline-flex; align-items: center; gap: 8px; margin: 12px 12px 12px 0; }
+#vault-dir { flex: 1; font-family: monospace; font-size: 13px; }
+#vault-dir[data-blocked=true], #vault-dir[data-overridden=true] {
+  background: var(--soft); color: var(--muted); cursor: default;
+}
+#vault-blocked {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 12px; font-size: 13px; margin: 8px 0;
+}
+#vault-blocked-back {
+  /* Keep the fallback link above 6:1 on the tinted alert, without overriding host colors. */
+  --accent: var(--color-text-info, light-dark(#1d54ba, #89baff));
+  color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
+  flex: none; white-space: nowrap;
+}
+#create-option { display: flex; width: fit-content; align-items: center; gap: 8px; margin: 12px 0 10px; }
 #vault-switch { margin-top: 8px; }
 #settings-health { margin-top: 20px; }
 #settings-health, #replay-guide { color: var(--accent); }
@@ -64,9 +80,9 @@
 .setting-help { color: var(--muted); font-size: 12px; font-weight: 400; }
 #settings select { width: min(48%, 260px); font-weight: 400; }
 @container settings (max-width: 420px) {
+  #settings-nav { display: flex; width: 100%; }
   #settings-nav button {
-    flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    font-size: 12.5px; padding: 7px 6px;
+    flex: 1; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; padding: 6px;
   }
 }
 @container settings-body (max-width: 480px) {

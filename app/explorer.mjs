@@ -159,8 +159,11 @@ export function createGallery(options) {
     const next = entry.contentRect.width < 440;
     if (next === narrow) return;
     narrow = next;
-    if (!narrow) closeSearch();
-    else if (searchBox.contains(document.activeElement)) openSearch(false);
+    if (!narrow) {
+      const moveFocus = document.activeElement === get("search-close");
+      closeSearch();
+      if (moveFocus) search.focus({ preventScroll: true });
+    } else if (searchBox.contains(document.activeElement)) openSearch(false);
   });
   resize.observe(get("gallery"));
   searchOpen.onclick = () => openSearch();

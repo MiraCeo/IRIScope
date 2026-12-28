@@ -218,6 +218,27 @@ for (const [width, expected] of [[320, 2 * (320 - 24) / 720], [640, 1], [960, 2]
   });
 }
 
+test("Zoom: captured badge and small-mark clicks select the matching card and suppress the stage double-click", async t => {
+  const { stage, source, root } = await setup(t, "direct");
+  const [full, small] = root.querySelectorAll(".viewer-mark");
+  const [region, overview] = root.querySelectorAll(".viewer-card");
+  assert.equal(full.dataset.small, "false");
+  assert.equal(small.dataset.small, "true");
+  const p = { button: 0, pointerId: 1, clientX: 180, clientY: 200 };
+  const fit = matrix(source);
+  for (const [target, card] of [[full.firstChild, overview], [small, region]]) {
+    fire(target, "pointerdown", p);
+    fire(stage, "pointerup", p);
+    fire(stage, "dblclick", p);
+    assert.equal(card.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(matrix(source), fit);
+  }
+  fire(stage, "pointerdown", p);
+  fire(stage, "pointerup", p);
+  fire(stage, "dblclick", p);
+  assert.ok(matrix(source)[0] > fit[0]);
+});
+
 test("Zoom: pointer down, view change, suspension, visibility and disposal interrupt the current trajectory", async t => {
   const { stage, source, btn, viewRoi, viewer } = await setup(t, "direct");
   const { step, finish, pending } = animationFrames();

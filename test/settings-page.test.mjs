@@ -129,7 +129,9 @@ test("Settings adopts an outstanding host read and blocks navigation only once v
   assert.deepEqual(n["settings-content"].children.slice(-3).map(el => el.id),
     ["settings-display", "settings-vault", "settings-cache"]);
   assert.equal(n["settings-back"].disabled, true);
+  assert.equal(n["vault-blocked-back"].disabled, true);
   n["settings-back"].onclick();
+  n["vault-blocked-back"].onclick();
   n["settings-health"].onclick();
   n["settings-nav-cache"].onclick();
   assert.ok(!fire(n["settings-nav-display"], "keydown", { key: "End" }).defaultPrevented);
@@ -141,6 +143,7 @@ test("Settings adopts an outstanding host read and blocks navigation only once v
   assert.equal(page.pending, false);
   assert.equal(n["settings-status"].dataset.tone, "");
   assert.equal(n["settings-back"].disabled, false);
+  assert.equal(n["vault-blocked-back"].disabled, false);
   n["settings-nav-cache"].onclick();
   n["settings-health"].onclick();
   assert.deepEqual(routes, ["health"]);
@@ -200,7 +203,7 @@ test("Aux Settings shows a bilingual cache hint, never a Health route", async t 
   const hint = n["settings-budget"].children.at(-1);
   assert.match(hint.textContent, /请在完整版的「健康与日志」中清理缓存/);
   setLocale("en");
-  assert.match(hint.textContent, /Health & Log in the full-page app/);
+  assert.match(hint.textContent, /Health & Logs in the full-page app/);
   setLocale("zh");
 });
 
@@ -295,10 +298,66 @@ test("Vault copy delegates only the active directory, even under a launch overri
   assert.equal(dir.readOnly, true);
   assert.equal(dir.dataset.overridden, "true");
   assert.equal(n["vault-override"].hidden, false);
+  assert.equal(n["vault-switch-form"].hidden, true);
   copy.click();
   assert.deepEqual(copied, [["/fixture", "vault"], ["/from-env", "vault"]]);
   page.observe({ capabilities: {} });
   assert.equal(copy.disabled, true);
+});
+
+for (const canCopy of [true, false]) {
+  test("A new vault override takes precedence over the queue and moves focus to " + (canCopy ? "copy" : "the tab"), async t => {
+    let data = prefs;
+    const { page, n } = fixture(t, () => data, true, { blocked: () => true, onCopyPath: canCopy ? assert.fail : null });
+    await page.observe(sample);
+    await page.show();
+    n["settings-nav-vault"].click();
+    const form = n["vault-switch-form"], blocked = n["vault-blocked"], dir = n["vault-dir"];
+    assert.ok(!form.hidden && !blocked.hidden && dir.readOnly);
+    (canCopy ? n["vault-blocked-back"] : dir).focus();
+    data = { ...prefs, vaultOverridden: true, vaultSource: "explicit" };
+    await n["hover-dwell"].onchange();
+    assert.equal(document.activeElement, n[canCopy ? "vault-copy" : "settings-nav-vault"]);
+    assert.ok(form.hidden && blocked.hidden && !n["vault-override"].hidden);
+    assert.ok(dir.readOnly && n["vault-preview"].disabled && n["vault-switch"].disabled);
+    assert.equal(dir.dataset.overridden, "true");
+    assert.equal(dir.dataset.blocked, "");
+    data = prefs;
+    await n["hover-dwell"].onchange();
+    assert.ok(!form.hidden && !blocked.hidden && n["vault-override"].hidden);
+  });
+}
+
+test("The queue shortcut requires visible, blocked and idle Settings, and retires with its panel", async t => {
+  let busy = true;
+  const { page, n, routes } = fixture(t, () => prefs, true, { blocked: () => busy });
+  const shortcut = n["vault-blocked-back"], dir = n["vault-dir"];
+  await page.observe(sample);
+  shortcut.onclick();
+  await page.show();
+  n["settings-nav-vault"].click();
+  const saving = n["hover-dwell"].onchange();
+  assert.equal(shortcut.disabled, true);
+  shortcut.onclick();
+  await saving;
+  assert.deepEqual(routes, []);
+  assert.equal(shortcut.disabled, false);
+  shortcut.click();
+  assert.deepEqual(routes, ["back"]);
+  shortcut.focus();
+  busy = false;
+  shortcut.onclick();
+  page.refresh();
+  assert.equal(document.activeElement, dir);
+  assert.ok(!dir.readOnly && n["vault-blocked"].hidden);
+  busy = true;
+  page.refresh();
+  shortcut.focus();
+  page.observe({ capabilities: {} });
+  assert.equal(document.activeElement, n["settings-nav-vault"]);
+  assert.deepEqual(routes, ["back"]);
+  page.destroy();
+  assert.equal(shortcut.onclick, null);
 });
 
 test("Blocked vault keeps the draft but rejects pre-dispatch and in-flight confirmations", async t => {
@@ -316,6 +375,7 @@ test("Blocked vault keeps the draft but rejects pre-dispatch and in-flight confi
   await checking;
   assert.equal(dir.readOnly, true);
   assert.equal(dir.dataset.overridden, "");
+  assert.equal(dir.dataset.blocked, "true");
   assert.equal(n["vault-blocked"].hidden, false);
   assert.equal(n["vault-canonical"].textContent, "");
   assert.ok(preview.disabled && change.disabled);
@@ -323,6 +383,7 @@ test("Blocked vault keeps the draft but rejects pre-dispatch and in-flight confi
   page.refresh();
   assert.equal(change.disabled, true);
   assert.equal(dir.readOnly, false);
+  assert.equal(dir.dataset.blocked, "");
   const second = preview.onclick();
   finish(reply);
   await second;
@@ -362,6 +423,7 @@ test("Settings distinguishes switching, saved warnings, errors and a clean reply
   const saving = n["hover-dwell"].onchange();
   assert.equal(n["vault-dir"].readOnly, true);
   assert.equal(n["vault-dir"].dataset.overridden, "");
+  assert.equal(n["vault-dir"].dataset.blocked, "");
   await saving;
   assert.equal(status.dataset.tone, "warning");
   assert.match(status.textContent, /目录同步失败/);

@@ -881,6 +881,32 @@ test("quick delete is a localized sibling shortcut on both surfaces; revocation 
   }
 });
 
+test("viewer: raw session IDs stay paired with copy and deletion follows the complete provenance section", async t => {
+  const { viewer: root } = galleryDOM(t);
+  const sources = [
+    { conversationId: "issued", nodeId: "node" }, { conversationId: "legacy" },
+    { conversationId: "named", nodeId: "node2", alias: "Alias" }, { nodeId: "other" },
+  ];
+  const detail = { ...image, image, sources, observations: [], obsTotal: 0 };
+  const viewer = createViewer({
+    root, call: async () => detail, loadImage: bitmap, onOpenFolder: assert.fail,
+    canDelete: true, deletion: { open: assert.fail },
+  });
+  t.after(() => viewer.close());
+  await viewer.open(image.sha256);
+  const aside = root.querySelector(".viewer-info"), panel = aside.lastChild;
+  assert.equal(panel.className, "delete-actions");
+  assert.ok(panel.querySelector(".delete-record"));
+  assert.equal(aside.children.at(-2).tagName, "DETAILS");
+  const sessions = aside.querySelectorAll(".viewer-session");
+  assert.deepEqual(sessions.map(el => el.dataset.bare), ["true", "true", undefined, undefined]);
+  assert.deepEqual(sessions.slice(0, 2).map(el => el.firstChild.tagName), ["BUTTON", "BDI"]);
+  for (const session of sessions.slice(0, 2)) assert.equal(session.lastChild.className, "copy-id");
+  viewer.setDelete(false);
+  assert.equal(aside.lastChild, panel);
+  assert.equal(panel.children.length, 0);
+});
+
 test("both viewers start in Original unless given a queued ROI; EXIF spotlight reuses the unrotated region", async t => {
   galleryDOM(t);
   for (const aux of [false, true]) {

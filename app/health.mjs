@@ -1,5 +1,5 @@
-import { formatBytes as bytes, icon, el } from "./ui.mjs";
-import { bind, errorLabel, key, languageTag, msg, setText, t, translateTemplate } from "./i18n.mjs";
+import { composing, formatBytes as bytes, icon, el } from "./ui.mjs";
+import { bind, errorLabel, key, languageTag, msg, onLocaleChange, setText, t, translateTemplate } from "./i18n.mjs";
 import { cachePolicyBlock, cacheReceipt, clearSentHistory, number } from "./governance.mjs";
 
 const operations = {
@@ -27,9 +27,21 @@ const clock = date => () => clocks.get(languageTag()).format(date);
 
 // Filters apply to loaded pages only. Continue from the server cursor, not the
 // number of visible events (a page can contain no matches).
-export function filterOperations(rows, event, result) {
-  return rows.filter(row => (!event || row.event === event) &&
-    (!result || (result === "success" ? row.ok === true : row.ok === false)));
+export function filterOperations(rows, event, result, query = "") {
+  const terms = String(query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter(row => {
+    if ((event && row.event !== event) || (result && row.ok !== (result === "success"))) return false;
+    if (!terms.length) return true;
+    // Catalog keys are integer indices in the shipped App, not label strings.
+    const text = [
+      row.event, Object.hasOwn(operations, row.event) ? operations[row.event]() : "",
+      row.source, Object.hasOwn(sources, row.source) ? t(sources[row.source]) : "",
+      row.strategy, Object.hasOwn(strategies, row.strategy) ? t(strategies[row.strategy]) : "",
+      ...(row.ref ? [row.ref, "#" + row.ref] : []),
+      ...(row.code ? [row.code, errorLabel(row.code, "")] : []),
+    ].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
 }
 
 // Rows can rotate out of both live files while browsing a snapshot.
@@ -74,7 +86,12 @@ function meter(label, used, limit, slots) {
     pair(slots ? number : bytes) + (mode === "bar" ? " · " + pct + "%" : ""));
   if (!slots) bind(value, "title", () => pair(n => number(n) + " B"));
   row.append(el("span", "", msg(label)), value);
-  if (slots) row.append(el("small", "", () => t("近 5 秒保护") + " " + amount(slots.protected, number)));
+  if (slots) {
+    const evictable = mode === "bar" && used >= limit * .85 && known(slots.protected) &&
+      slots.protected < used && slots.protected < limit;
+    row.append(el("small", "health-slot-note", () => t("近 5 秒保护") + " " + amount(slots.protected, number) +
+      (evictable ? " · " + t("冷缓存可自动淘汰") : "")));
+  }
   if (mode === "bar" || mode === "disabled") {
     const track = el("span", "health-track");
     const segment = (name, width) => {
@@ -139,7 +156,8 @@ export function renderSummary(root, data, policy = root) {
   const alert = el("div", "health-notices");
   const slotWarning = slots && Number.isFinite(slots.limit) && slots.limit > 0 && (slots.protected >= slots.limit
     ? msg("受保护的槽位已达上限，生成新概览或裁切图时可能遇到 CACHE_BUSY。")
-    : slots.used >= slots.limit ? msg("无空闲预热槽位，冷缓存仍可淘汰。") : null);
+    : known(slots.used) && slots.used >= slots.limit && known(slots.protected) ?
+      msg("无空闲预热槽位，冷缓存仍可淘汰。") : null);
   alert.dataset.tone = warnings.length || slotWarning ? "notice" : "ok";
   if (slotWarning) alert.append(el("span", "", slotWarning));
   else if (!warnings.length) setText(alert, msg("无待处理告警"));
@@ -184,12 +202,15 @@ export function logRow(item) {
   bind(time, "title", () => date.toLocaleString(languageTag()));
   const event = el("td", "", Object.hasOwn(operations, item.event) ? operations[item.event] : item.event);
   event.title = item.event;
-  const source = sources[item.source], strategy = strategies[item.strategy];
+  const source = Object.hasOwn(sources, item.source) && sources[item.source];
+  const strategy = Object.hasOwn(strategies, item.strategy) && strategies[item.strategy];
   const cache = typeof item.cached === "boolean" && (item.cached ? key("缓存命中") : key("新生成"));
   if (source || strategy || item.ref || cache) {
-    event.append(el("small", "health-log-detail", () => [
-      source && t(source), strategy && t(strategy), item.ref && "#" + item.ref, cache && t(cache),
-    ].filter(Boolean).join(" · ")));
+    const detail = el("small", "health-log-detail");
+    for (const part of [source && msg(source), strategy && msg(strategy), item.ref && "#" + item.ref, cache && msg(cache)]) {
+      if (part) detail.append(el("span", "health-log-part", part));
+    }
+    event.append(detail);
   }
   const status = el("span", "health-result", msg(item.ok ? key("成功") : key("失败")));
   status.dataset.tone = item.ok ? "ok" : "error";
@@ -209,12 +230,12 @@ export function logRow(item) {
   return row;
 }
 
-function mount({ root, call, onBack, visible }) {
+function mount({ root, call, onBack, visible, notify }) {
   // Static shell only. User-supplied data and diagnostics always use textContent.
   root.innerHTML = `
     <header class="workspace-header health-header">
       <button type="button" class="btn health-back">返回</button>
-      <h2 id="health-title">健康与操作日志</h2>
+      <h2 id="health-title">健康与日志</h2>
       <button type="button" class="btn health-refresh" aria-label="刷新" title="刷新"><span class="health-refresh-label">刷新</span></button>
     </header>
     <div class="health-tabs" role="tablist" aria-labelledby="health-title">
@@ -227,8 +248,8 @@ function mount({ root, call, onBack, visible }) {
         <div class="health-stats" role="status"></div>
         <section class="health-maintenance" tabindex="-1" aria-label="资料库维护">
           <div class="health-policy"></div>
-          <div class="health-clear" hidden></div>
-          <div class="health-history-clear" hidden></div>
+          <section class="health-clear" aria-label="缓存维护" hidden></section>
+          <section class="health-history-clear" aria-label="已发历史" hidden></section>
         </section>
         <button type="button" class="btn health-verify">执行全库校验</button>
         <p class="health-hint">只读检查原件、笔记和索引，不自动修复。</p>
@@ -241,6 +262,7 @@ function mount({ root, call, onBack, visible }) {
           <select class="health-outcome" aria-label="按结果筛选">
             <option value="">全部结果</option><option value="success">成功</option><option value="failure">失败</option>
           </select>
+          <input type="search" class="health-search" aria-label="搜索日志" placeholder="筛选短 ID、错误码或来源" autocomplete="off">
         </div>
         <p class="health-counter" role="status"></p>
         <div class="health-scroll" tabindex="0" role="region" aria-label="操作记录">
@@ -263,6 +285,7 @@ function mount({ root, call, onBack, visible }) {
   const stats = get(".health-stats"), report = get(".health-report"), scroll = get(".health-scroll");
   const verify = get(".health-verify"), refresh = get(".health-refresh"), more = get(".health-more");
   const event = get(".health-event"), outcome = get(".health-outcome"), table = get("tbody");
+  const search = get(".health-search");
   const logError = get(".health-log-error"), counter = get(".health-counter"), empty = get(".health-empty");
   back.prepend(icon("arrow-left", 16));
   back.onclick = onBack;
@@ -275,6 +298,7 @@ function mount({ root, call, onBack, visible }) {
   }
 
   let entries = [], next = null, total = 0, invalid = 0, logGeneration = 0;
+  let query = "", lastLang, resetHistory;
   const badge = () => setText(tabLogs, () => total > 0 ? t("操作日志 ({0})", total) : t("操作日志"));
   const saved = { overview: 0, scroll: 0 };
   function saveScroll() {
@@ -288,6 +312,7 @@ function mount({ root, call, onBack, visible }) {
   }
   function setTab(next) {
     saveScroll();
+    if (next === "logs") resetHistory?.();
     root.dataset.tab = next;
     for (const [tab, name] of [[tabOverview, "overview"], [tabLogs, "logs"]]) {
       tab.setAttribute("aria-selected", String(next === name));
@@ -310,8 +335,10 @@ function mount({ root, call, onBack, visible }) {
     (next === "logs" ? tabLogs : tabOverview).focus({ preventScroll: true });
   };
   function renderLogs(append = false) {
-    const matches = filterOperations(entries, event.value, outcome.value);
-    const filtering = event.value || outcome.value;
+    if (lastLang !== languageTag()) append = false;
+    lastLang = languageTag();
+    const matches = filterOperations(entries, event.value, outcome.value, query);
+    const filtering = event.value || outcome.value || query.trim();
     setText(counter, () => (filtering ? t("匹配 {0} 条 · ", matches.length) : "") +
       t("已加载 {0} / {1} 条", entries.length, total) + (invalid ? t(" · 已跳过 {0} 条异常记录", invalid) : ""));
     if (!append) {
@@ -327,6 +354,22 @@ function mount({ root, call, onBack, visible }) {
     more.hidden = next == null;
   }
   event.onchange = outcome.onchange = () => renderLogs();
+  function applySearch() {
+    query = search.value;
+    renderLogs();
+  }
+  search.oninput = e => { if (!composing(e)) applySearch(); };
+  search.oncompositionend = applySearch;
+  search.onkeydown = e => {
+    if (e.key === "Escape" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.defaultPrevented && !composing(e) && search.value) {
+      e.preventDefault();
+      search.value = "";
+      applySearch();
+    }
+  };
+  onLocaleChange(search, () => {
+    if (lastLang !== languageTag() && query.trim() && entries.length) renderLogs();
+  });
 
   async function summary() {
     setText(stats, msg("正在读取统计…"));
@@ -388,7 +431,7 @@ function mount({ root, call, onBack, visible }) {
   const buttons = new Set([refresh, verify, more]);
   // Each capability retires its own controls and queued writes. Both use the
   // same busy lock through the post-write summary and log refresh.
-  function clearGroup(controls, targets, clear, hint) {
+  function clearGroup(controls, title, setup) {
     let permission;
     return enabled => {
       if (enabled === !!permission) return;
@@ -401,60 +444,131 @@ function mount({ root, call, onBack, visible }) {
       const { signal } = permission;
       const result = el("div", "clear-result");
       result.setAttribute("role", "status");
-      const actions = el("div", "clear-actions");
-      for (const [target, label] of targets) {
-        const button = el("button", "btn clear-" + target, msg(label));
+      function action(name, label) {
+        const button = el("button", "btn clear-" + name, msg(label));
+        button.type = "button";
         button.disabled = busy;
-        button.onclick = () => {
-          if (signal.aborted) return;
-          return run(button, async () => {
-            await clear(result, signal, target);
-            if (!signal.aborted) await reload();
-          });
-        };
         buttons.add(button);
-        actions.append(button);
+        return button;
       }
-      controls.append(actions);
-      if (hint) controls.append(el("p", "health-hint", hint));
+      function submit(button, clear, target) {
+        if (signal.aborted) return;
+        return run(button, async () => {
+          // Publish the write receipt before either independent read settles.
+          await clear(result, signal, target);
+          if (!signal.aborted) await reload();
+        });
+      }
+      controls.append(el("h4", "health-subhead", msg(title)));
+      setup(controls, action, submit, signal);
       controls.append(result);
     };
   }
-  const setCacheClear = clearGroup(get(".health-clear"), [
-    ["crops", key("清理切片缓存")], ["thumbs", key("清理缩略图缓存")], ["both", key("清理全部缓存")],
-  ], clearCache, msg("跳过使用中或近 5 秒内的缓存，保留原件和笔记。"));
-  const setHistoryClear = clearGroup(get(".health-history-clear"), [
-    ["history-all", key("清空全部已发历史")],
-  ], clearHistory);
+  const setCacheClear = clearGroup(get(".health-clear"), key("缓存维护"), (controls, action, submit) => {
+    const actions = el("div", "clear-actions");
+    for (const [target, label] of [
+      ["crops", key("清理切片缓存")], ["thumbs", key("清理缩略图缓存")], ["both", key("清理全部缓存")],
+    ]) {
+      const button = action(target, label);
+      button.onclick = () => submit(button, clearCache, target);
+      actions.append(button);
+    }
+    controls.append(actions, el("p", "health-hint", msg("跳过使用中或近 5 秒内的缓存，保留原件和笔记。")));
+  });
+  const setHistoryClear = clearGroup(get(".health-history-clear"), key("已发历史"), (controls, action, submit, signal) => {
+    const trigger = action("history-all", key("清空全部已发历史"));
+    const confirm = el("div", "clear-history-confirm");
+    const note = el("p", "health-confirm-note");
+    note.id = "health-history-confirm-note";
+    note.setAttribute("role", "status");
+    note.setAttribute("aria-atomic", "true");
+    const actions = el("div", "clear-confirm-actions");
+    const cancel = action("history-cancel", key("取消"));
+    const execute = action("history-confirm-run", key("确认清空"));
+    execute.setAttribute("aria-describedby", note.id);
+    actions.append(cancel, execute);
+    confirm.append(note, actions);
+    controls.append(trigger, confirm);
+
+    function reset(returnFocus = false) {
+      confirm.hidden = true;
+      trigger.hidden = false;
+      setText(note, "");
+      if (returnFocus) trigger.focus();
+    }
+    resetHistory = reset;
+    reset();
+    trigger.onclick = e => {
+      if (!visible() || busy || signal.aborted || !confirm.hidden) return;
+      trigger.hidden = true;
+      confirm.hidden = false;
+      setText(note, msg("将清空所有对话的已发历史，此操作无法撤销。"));
+      // A pointer double-click must not scroll the second button under the pointer.
+      cancel.focus({ preventScroll: e?.detail > 0 });
+    };
+    cancel.onclick = () => { if (!confirm.hidden) reset(true); };
+    controls.onkeydown = e => {
+      if (e.key === "Enter" && e.repeat) e.preventDefault();
+      if (e.key === "Escape" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+          !e.defaultPrevented && !composing(e) && !confirm.hidden && controls.contains(document.activeElement)) {
+        e.preventDefault();
+        reset(true);
+      }
+    };
+    execute.onclick = () => {
+      if (!confirm.hidden) return submit(trigger, clearHistory);
+    };
+    signal.onabort = () => {
+      reset();
+      resetHistory = controls.onkeydown = null;
+    };
+  });
+
   async function clearCache(result, signal, target) {
     result.dataset.tone = "notice";
     setText(result, msg("正在清理缓存…"));
+    let receipt;
     try {
-      const receipt = await call("manage", { action: "clearCache", target }, signal);
-      if (!signal.aborted) cacheReceipt(result, receipt, target);
+      receipt = await call("manage", { action: "clearCache", target }, signal);
     } catch (err) {
       if (signal.aborted) return;
-      if (err.details?.crops || err.details?.thumbs) cacheReceipt(result, err.details, target);
+      if (err.details?.crops || err.details?.thumbs || err.details?.lockReleased === false) receipt = err.details;
       else {
         result.dataset.tone = "error";
-        setText(result, () => errorLabel(err.code, "无法清理缓存。"));
+        const problem = () => errorLabel(err.code, "无法清理缓存。");
+        setText(result, problem);
+        notify?.(problem);
+        return;
       }
     }
+    if (signal.aborted) return;
+    cacheReceipt(result, receipt, target);
+    if (receipt.lockReleased === false) return notify?.(msg("资料库锁释放失败 · 需离线恢复"));
+    const problem = receipt.partial ? key("部分缓存未清理") : key("缓存清理完成");
+    const details = (target === "both" ? [receipt.crops, receipt.thumbs] : [receipt[target]])
+      .filter(item => known(item?.cleared) && known(item.bytesCleared));
+    if (!details.length) return notify?.(msg(problem));
+    const cleared = details.reduce((sum, item) => sum + item.cleared, 0);
+    const bytesCleared = details.reduce((sum, item) => sum + item.bytesCleared, 0);
+    notify?.(msg("{0}：清理 {1} 项，释放 {2}", msg(problem), cleared, bytes(bytesCleared)));
   }
   async function clearHistory(result, signal) {
     result.dataset.tone = "notice";
     setText(result, msg("正在清理已发历史…"));
-    const { clearedConversations, clearedEntries, error } = await clearSentHistory(call, "all", signal);
+    const { committed, clearedConversations, clearedEntries, error } = await clearSentHistory(call, "all", signal);
     if (signal.aborted) return;
     result.dataset.tone = error ? "error" : "ok";
     setText(result, error ?? (() => t("已发历史已清空") + " · " +
       t("已清理 {0} 个对话、{1} 条记录。", number(clearedConversations), number(clearedEntries))));
+    if (error) notify?.(error);
+    else if (committed) notify?.(msg("已发历史已清空"));
   }
 
   // Navigation never cancels a committed task or starts another one.
   let busy = false;
   async function run(task, execute) {
     if (busy || !visible()) return;
+    resetHistory?.();
     busy = true;
     for (const button of buttons) button.disabled = true;
     task.setAttribute("aria-busy", "true");
@@ -476,10 +590,10 @@ function mount({ root, call, onBack, visible }) {
     (cache ? maintenance : back).focus({ preventScroll: true });
     if (cache) maintenance.scrollIntoView({ block: "nearest" });
   }
-  return { focus, refresh: refresh.onclick, restoreScroll, saveScroll, setCacheClear, setHistoryClear };
+  return { focus, refresh: refresh.onclick, restoreScroll, hide() { saveScroll(); resetHistory?.(); }, setCacheClear, setHistoryClear };
 }
 
-export function createHealth({ root, call, onBack }) {
+export function createHealth({ root, call, onBack, notify }) {
   let panel, cacheClear = false, historyClear = false, destroyed = false;
   const visible = () => !destroyed && !root.hidden;
   return {
@@ -488,7 +602,7 @@ export function createHealth({ root, call, onBack }) {
       root.hidden = false;
       // Keep the actual DOM, log snapshot and both scroll containers on Back.
       if (!panel) {
-        panel = mount({ root, call, onBack, visible });
+        panel = mount({ root, call, onBack, visible, notify });
         panel.setCacheClear(cacheClear);
         panel.setHistoryClear(historyClear);
         panel.refresh();
@@ -496,7 +610,7 @@ export function createHealth({ root, call, onBack }) {
       panel.focus(cache);
     },
     hide() {
-      if (panel && !root.hidden) panel.saveScroll();
+      if (!root.hidden) panel?.hide();
       root.hidden = true;
     },
     setCacheClear(enabled) {

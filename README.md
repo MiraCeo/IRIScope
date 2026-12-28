@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# agy-iris v0.6.4
+# agy-iris v0.6.5
 
 Keep original images on disk and send Antigravity a reference to the exact image or region you want it to read. **IRIS** (Immutable Raw Image Store) deduplicates originals by SHA-256, builds overviews and multi-column fold canvases for navigation, and stores pixel-coordinated observations so you can reuse verified facts across conversations.
 
@@ -75,7 +75,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 ### Gallery and queue
 
 - **Upload and attach:** Drop, paste (`Ctrl+V`), or pick images up to 100 MiB each. In the side pane, click **＋** for a whole image or draw a box and click **Queue area**. Drag to reorder up to 8 items per conversation. Click a card’s queue number to remove the whole image without removing queued regions.
-- **Browse:** Use Folders or group Overview by date, project or size. The toolbar and address bar take two rows. On narrow screens, press `/` or click the magnifier to search. In Details, double-click the original to zoom or Shift-drag to select a **Region**. **Back** restores the gallery page and scroll position; returning from Settings or Health & Log restores the viewer, selection and unsaved edits. Refresh beside the address bar reloads just the current view.
+- **Browse:** Use Folders or group Overview by date, project or size. The toolbar and address bar take two rows. On narrow screens, press `/` or click the magnifier to search. In Details, double-click through an observation box to zoom, click its number to select the note, or Shift-drag to select a **Region**. **Back** restores the gallery page and scroll position; returning from Settings or Health & Logs restores the viewer, selection and unsaved edits. Refresh beside the address bar reloads just the current view.
 - **[Desktop shortcuts](docs/guide.md#selecting-and-opening-cards):** Click to select, double-click or press Enter to open. Ctrl/Cmd-click toggles cards; Shift-click selects a range. Use F2 to rename, Ctrl/Cmd+F to select the query and Delete or Cmd+Backspace to preview deletion. In Folders, use Alt+←/→/↑ or `Cmd+[` / `Cmd+]` / `Cmd+↑` for back, forward and up.
 - **Search:** The App and `iris_index` match **all** whitespace-separated terms (try `invoice April`) and rank results by relevance. `iris_index` is lock-free and never writes to disk.
 - **[Trace an image](docs/guide.md#finding-related-images-from-details):** Open a source or review conversation’s IRIS folder or copy its exact ID. **Unlinked local images** appears only if no source or observation links the image to a conversation. **Copy short ID** copies the first 12 SHA-256 characters (`shortId`); **Copy ref=** copies `ref=` plus the full hash. **Copy SHA** copies the hash alone.
@@ -100,15 +100,15 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 - **Immutable Vault v1:** IRIS streams SHA-256 for local files over 4 MiB and stores original bytes once in `blobs/`. Provenance and notes live in `notes/`; `index.json` can be rebuilt. The App budgets memory separately for the catalog and browsing snapshots.
 - **Vault location:** IRIS defaults to `~/.agy-iris-vault` after a one-time legacy vault check on Windows. Reveal originals with `explorer.exe`, `open -R` or `xdg-open`.
 - **[Pre-warming](docs/guide.md#background-pre-warming):** After host confirmation, `iris_app_prewarm` uses free cache slots for overviews, crops and packed sheets. **Cold ↻** retries the item or its entire group without resending the draft. Set `AGY_IRIS_PREWARM=0` in the MCP server environment to disable pre-warming.
-- **Cache limits:** `crops/` defaults to 120 PNGs and 256 MiB including checksums (`AGY_IRIS_MAX_CROP_BYTES`). Settings and Health & Log show the effective limits. Foreground misses render outside the vault lock; thumbnail hits skip the cache lock and directory scan.
+- **Cache limits:** `crops/` defaults to 120 PNGs and 256 MiB including checksums (`AGY_IRIS_MAX_CROP_BYTES`). Settings and Health & Logs show the effective limits. Foreground misses render outside the vault lock; thumbnail hits skip the cache lock and directory scan.
 
 ### Vault management and recovery
 
-- **Vault controls:** Rename conversations locally, edit metadata, copy the active path or switch vaults without moving files. Both Settings views use the same tabs: **Display** (default), **Vault** and **Cache**. On the full page, **Health & Log** shows cache usage, protected slots and recent operations. In a narrow or short window, switch between **Overview & Maintenance** and **Activity log**. Verification is read-only; clearing caches is a separate action.
-- **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Log → Clear all sent history** for the whole vault. Neither affects the queue, originals or notes.
+- **Vault controls:** Rename conversations locally, edit metadata, copy the active path or switch vaults without moving files. Both Settings views use the same tabs: **Display** (default), **Vault** and **Cache**. On the full page, **Health & Logs** shows cache usage, protected slots and a searchable activity log. In a narrow or short window, switch between **Overview & Maintenance** and **Activity log**. Verification is read-only; clearing caches is a separate action.
+- **Sent history:** Choose **Sent → Clear this chat** for one conversation or **Health & Logs → Clear all sent history → Confirm clear** for the whole vault. Neither affects the queue, originals or notes.
 - **[Deletion](docs/guide.md#vault-controls-and-deletion):** **Quick delete** and **Delete record** open the same preview. Observations, a review level, a custom title or multiple conversations or projects require a second confirmation. Batch deletion skips replaced records and stops if the deletion count changes unexpectedly. Deletion affects **every conversation in this vault**, not the external source file.
 - **[Offline recovery](docs/guide.md#recovery-and-troubleshooting):** `node src/cli.mjs verify` checks the vault without writing and returns a JSON report. On `lockReleased:false`, keep the receipt and recover the lock offline. On `HARDLINK_REPAIR_REQUIRED`, stop all access, back up and inspect the vault before running `rebuild-index --repair-links`, then verify again.
-- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.6.3 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
+- **[Interrupted upgrades](docs/guide.md#interrupted-deployment):** Managed installs through v0.6.4 upgrade without a Vault v1 migration. If replacement stops midway, the installer diagnoses the two renames using the parent directory’s `.tx.json` without replaying them.
 
 ## Platform Support
 
@@ -116,13 +116,13 @@ Gallery timestamps use local `MM/DD HH:mm:ss`, with a year prefix outside the cu
 
 From a full Git clone, use `npm test` for fast checks, `npm run test:integration` for integration tests, or `npm run test:upgrade` for historical upgrades. `npm run test:all` runs all three in order. [Offline Edge tests](docs/guide.md#offline-browser-tests) run separately.
 
-Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 101 historical cases cover 33 installer versions, 22 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
+Each of six CI jobs (Ubuntu on Node.js 20/22/24, macOS on 22 and Windows on 22/24) runs the three suites as separate steps, checks the App bundle byte for byte and simulates a `--target` deployment. The staged package keeps only the `test`, `mcp` and `cli` scripts. The 105 historical cases cover 34 installer versions, 23 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback.
 
 ## Guardrails & Non-Goals
 
 ### Architectural guardrails
 - **Minimal runtime footprint:** Pure JavaScript with only `jpeg-js@0.4.4` and `pngjs@^7.0.0` at runtime; self-contained `assets/app.html` with no external URLs/CDN, source maps, `localStorage`, or `IndexedDB`.
-- **Bundle budget:** The App uses a dependency-free MCP Apps client. The build accepts only `app/` and `src/` inputs. `npm test` caps the HTML at **295 KiB** and checks `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. The read-only `--check` build requires a byte-exact match and `< 480 KiB`. Local builds warn at 480 KiB and fail above 512 KiB.
+- **Bundle budget:** The App uses a dependency-free MCP Apps client. The build accepts only `app/` and `src/` inputs. `npm test` caps the HTML at **320 KiB** and checks `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. The read-only `--check` build requires a byte-exact match and `< 480 KiB`. Local builds warn at 480 KiB and fail above 512 KiB.
 - **Strictly local & non-invasive:** No HTTP server, open ports, background daemon, clipboard watcher, binary/DOM patching, per-step blocking hooks, cloud sync, or external OCR/billing APIs.
 - **Immutable originals:** Archived blobs are never modified, re-encoded, or silently moved; damaged vaults or configs are reported for explicit recovery rather than overwritten.
 

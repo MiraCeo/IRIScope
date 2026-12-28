@@ -622,7 +622,7 @@ function mount(aux, postNotice = null) {
         },
       });
     } else {
-      health = createHealth({ root: get("health"), call, onBack: back });
+      health = createHealth({ root: get("health"), call, onBack: back, notify });
     }
     // Register before the explorer so a visibility resume also fences old cursors.
     document.addEventListener("visibilitychange", checkHost);

@@ -2,6 +2,15 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.5] - 2026-12-28
+
+### Changed
+
+- Zoom and drag through observation boxes; click a badge or a tiny box to select its note. **Delete record** now sits at the bottom of **Info & Notes**. Narrow gallery search separates Back from Clear.
+- **Health & Logs** filters loaded activity by keyword, shows cache cleanup totals and requires a separate confirmation to clear all sent history.
+- Settings hides the switch form for externally selected vaults. A busy queue leaves the path visible with a **Back to gallery** shortcut.
+- The App regression budget is 320 KiB. Upgrade tests cover 34 managed releases through v0.6.4 and 23 vault writers (105 cases). No changes to tool schemas, runtime dependencies or storage formats.
+
 ## [0.6.4] - 2026-12-28
 
 ### Changed
@@ -460,6 +469,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.5]: https://github.com/MiraCeo/agy-iris/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/MiraCeo/agy-iris/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/MiraCeo/agy-iris/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/MiraCeo/agy-iris/compare/v0.6.1...v0.6.2

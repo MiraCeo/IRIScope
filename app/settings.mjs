@@ -37,6 +37,7 @@ export function createSettings({
     button: get("settings-nav-" + name), section: get("settings-" + name),
   }));
   const dir = get("vault-dir"), preview = get("vault-preview"), create = get("vault-create");
+  const form = get("vault-switch-form"), blockedBack = get("vault-blocked-back");
   const change = get("vault-switch"), result = get("vault-result"), status = get("settings-status");
   const canonical = get("vault-canonical"), active = get("vault-active"), source = get("vault-source");
   const budget = get("settings-budget"), copy = get("vault-copy");
@@ -76,6 +77,7 @@ export function createSettings({
   });
   copy.onclick = () => { if (!copy.disabled) return onCopyPath?.(saved.vaultDir, "vault"); };
   back.onclick = () => { if (visible && !pending) return onBack(); };
+  blockedBack.onclick = () => { if (visible && !pending && blocked()) return onBack(); };
   health.onclick = () => { if (!aux && visible && enabled && !pending) return onHealth(); };
   function applyLanguage() {
     if (setLocale(resolveLocale(pref, hostLocale()))) dismissPreview();
@@ -99,13 +101,22 @@ export function createSettings({
   }
   function refresh() {
     if (disposed) return;
-    const locked = !visible || !enabled || !saved || !!saved.vaultOverridden;
+    const overridden = saved?.vaultOverridden === true;
+    const locked = !visible || !enabled || !saved || overridden;
     const busy = !locked && blocked();
     if (busy && (check || timer)) clearPreview();
     dir.readOnly = locked || pending || busy;
-    dir.dataset.overridden = saved?.vaultOverridden ? "true" : "";
+    dir.dataset.overridden = overridden ? "true" : "";
+    dir.dataset.blocked = busy ? "true" : "";
     copy.disabled = !visible || !enabled || !onCopyPath || !saved?.vaultDir;
-    get("vault-override").hidden = !saved?.vaultOverridden;
+    for (const category of categories) category.button.disabled = pending;
+    if (overridden && form.contains(document.activeElement)) {
+      (copy.disabled ? get("settings-nav-vault") : copy).focus({ preventScroll: true });
+    } else if (!busy && document.activeElement === blockedBack) {
+      (dir.readOnly ? get("settings-nav-vault") : dir).focus({ preventScroll: true });
+    }
+    form.hidden = overridden;
+    get("vault-override").hidden = !overridden;
     get("vault-blocked").hidden = !busy;
     get("create-option").hidden = !checked?.needsCreate;
     create.disabled = pending || locked || busy;
@@ -113,8 +124,7 @@ export function createSettings({
     change.disabled = pending || locked || busy || !checked || checked.input !== dir.value ||
       (checked.needsCreate && !create.checked);
     for (const control of displayControls) control.disabled = pending || !visible || !enabled || !saved;
-    back.disabled = health.disabled = pending;
-    for (const category of categories) category.button.disabled = pending;
+    back.disabled = health.disabled = blockedBack.disabled = pending;
   }
   function clearPreview() {
     clearTimeout(timer);
@@ -369,6 +379,7 @@ export function createSettings({
       disposed = true;
       editing = visible = false;
       for (const { button } of categories) button.onkeydown = button.onclick = null;
+      blockedBack.onclick = null;
       copy.disabled = true;
       clearTimeout(timer);
       check?.abort();

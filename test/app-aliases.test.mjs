@@ -263,7 +263,7 @@ test("unbound rows use only the image's unlinked token, including with zero sour
     data.sources = sources;
     await viewer.open(image.sha256);
     const aside = find(panel, "viewer-info");
-    for (const section of [find(aside, "viewer-review"), aside.children.at(-1)]) {
+    for (const section of [find(aside, "viewer-review"), aside.querySelector("details")]) {
       const link = find(section, "viewer-folder");
       assert.equal(link.children.at(-1).textContent, "Unlinked local images");
       link.onclick();

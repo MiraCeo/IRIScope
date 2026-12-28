@@ -39,6 +39,7 @@ export const release060Rev = "3f6aa606d5df695603525064e21d1728396c65bf";
 export const release061Rev = "ecc32333e677a1d2ca123c1647f6406838b01c89";
 export const release062Rev = "d8cc3cfb61b3bf1d62e65bd399f6f51eb76b635f";
 export const release063Rev = "048cc1332b389937c069b14e5900996d25ad5e09";
+export const release064Rev = "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -88,6 +89,7 @@ export const allDeploymentUpgradeCases = [
   ["0.6.1", release061Rev, release057Files],
   ["0.6.2", release062Rev, release057Files],
   ["0.6.3", release063Rev, release063Files],
+  ["0.6.4", release064Rev, release063Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases

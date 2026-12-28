@@ -23,7 +23,7 @@ const stylesheet = name => readFileSync(new URL("../app/" + name + ".css", impor
 test("toolbar: quiet actions retain hover and keyboard feedback without flattening search or view switches", () => {
   const css = stylesheet("style");
   const [idle, feedback] = css.match(/\.head-actions \.btn\.icon-only[^{}]*\{[^}]*\}/g);
-  for (const selector of [".head-actions .btn.icon-only", ".sort", "#order", "#filter-toggle:not(.active)"]) {
+  for (const selector of [".head-actions .btn.icon-only", ".sort", "#order", "#filter-toggle:not(.active)", "#search-open:not(.active)"]) {
     assert.ok(idle.includes(selector), selector);
     const focus = selector === ".sort" ? ":focus-within" : ":focus-visible";
     assert.ok(feedback.includes(selector + ":is(:hover," + focus + ")"), selector);
@@ -43,7 +43,7 @@ test("toolbar: quiet actions retain hover and keyboard feedback without flatteni
   assert.match(css, /@container gallery \(width < 440px\)\s*\{\s*\.tools \{ grid-template-columns:minmax\(0,1fr\) auto auto auto;/);
   assert.match(css, /#filter-toggle\[aria-expanded=true\] \+ #facets/);
   const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
-  assert.match(html, /id="tools"[^]*id="scope"[^]*id="search-box"[^]*id="query"[^]*id="search-close"[^]*id="search-open"[^]*id="filter-toggle"[^]*?<\/button>\s*<div id="facets">\s*<div id="sorting">/);
+  assert.match(html, /id="tools"[^]*id="scope"[^]*id="search-box"[^]*id="search-close"[^>]*data-icon="arrow-left"[^>]*><\/button>\s*<input id="query"[^]*id="search-open"[^]*id="filter-toggle"[^]*?<\/button>\s*<div id="facets">\s*<div id="sorting">/);
   assert.match(css, /#sortBy, #groupBy \{ field-sizing: content/);
   assert.match(css, /#crumbs > button:first-child:not\(\[aria-current\]\) span \{[^}]*clip-path:inset\(50%\)/);
 });
@@ -78,6 +78,13 @@ test("gallery search: container breakpoints, keyboard, IME, draft rollback and f
   resize(439);
   expanded(true);
   assert.equal(document.activeElement, query);
+  close.focus();
+  resize(440);
+  expanded(false);
+  assert.equal(document.activeElement, query);
+  assert.deepEqual(query.focusOptions, { preventScroll: true });
+  resize(439);
+  expanded(true);
   for (const button of [n["run-search"], close]) {
     fire(query, "focusout", { relatedTarget: null });
     button.focus();

@@ -99,7 +99,7 @@ test("Health and Settings show the same bilingual read-only policy, including ze
     setLocale(locale);
     assert.equal(text(summary), text(budget));
     assert.doesNotMatch(text(n["settings-budget"]), /请在完整版|full-page app/);
-    assert.equal(translate("前往健康与日志 →"), locale === "zh" ? "前往健康与日志 →" : "Open Health & Log →");
+    assert.equal(translate("前往健康与日志 →"), locale === "zh" ? "前往健康与日志 →" : "Open Health & Logs →");
     assert.match(text(summary), locale === "zh" ? /只读.*83.*默认.*\b0\b.*环境变量.*10241 B.*显式/ :
       /read.only.*83.*default.*\b0\b.*env.*10241 B.*explicit/i);
     assert.match(text(summary), locale === "zh" ? /裁切空间.*256 MiB.*268435456 B.*默认/ :
@@ -174,6 +174,8 @@ for (const [vaultSource, zh, en] of [
     setLocale("en");
     assert.equal(n["vault-source"].textContent, en);
     assert.equal(n["vault-override"].hidden, !vaultOverridden);
+    assert.equal(n["vault-switch-form"].hidden, vaultOverridden);
+    assert.equal(n["vault-blocked"].hidden, true);
     assert.equal(n["vault-dir"].readOnly, vaultOverridden);
     if (vaultOverridden) {
       assert.match(n["vault-override"].textContent, vaultSource === "env" ? /AGY_IRIS_VAULT/ : /launch argument/);

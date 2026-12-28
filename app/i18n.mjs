@@ -7,7 +7,7 @@ export const en = {
   // template
   "正在连接…": "Connecting…",
   "刷新图库": "Refresh gallery",
-  "健康与日志": "Health & Log",
+  "健康与日志": "Health & Logs",
   "投递与待发送图片": "Upload and queue",
   "图片检验工作台": "Image inspector",
   "图库": "Gallery",
@@ -73,7 +73,7 @@ export const en = {
   "切换文件夹与总览，慢单击或按 F2 重命名，右键打开菜单，框选批量操作。": "Switch between Folders and Overview. Slow-click or press F2 to rename, right-click for actions, or drag to select multiple images.",
   "开始使用": "Get started",
   "重新查看使用引导": "Show welcome guide again",
-  "前往健康与日志 →": "Open Health & Log →",
+  "前往健康与日志 →": "Open Health & Logs →",
   "关闭通知": "Dismiss",
   "资料库目录": "Vault directory",
   "当前资料库": "Active vault",
@@ -83,7 +83,7 @@ export const en = {
   "请粘贴单行路径，不含控制字符。": "Paste one path without line breaks or control characters.",
   "路径过长，最多 4096 个字符。": "Path too long. Maximum: 4096 characters.",
   "无法检查目录，请核对路径和访问权限。": "Cannot check this directory. Check the path and permissions.",
-  "请在完整版的「健康与日志」中清理缓存。": "To clear caches, open Health & Log in the full-page app.",
+  "请在完整版的「健康与日志」中清理缓存。": "To clear caches, open Health & Logs in the full-page app.",
   "预览": "Preview",
   "将新建此目录": "Create this directory",
   "切换资料库不会移动或复制文件。": "Switching vaults does not move or copy files.",
@@ -108,7 +108,7 @@ export const en = {
   "显示秒（HH:mm:ss）": "Show seconds (HH:mm:ss)",
   "精简（HH:mm）": "Compact (HH:mm)",
   "切换资料库": "Switch vault",
-  "先清空待发送队列并等待上传、发送和回执核对完成。": "Clear queued images and wait for uploads, pending edits and receipt checks to finish.",
+  "先清空待发送队列并等待上传、发送和回执核对完成。": "Clear queued images and wait for uploads, delivery and receipt checks to finish.",
   "IRIS Vault 已更新，请重启 Antigravity 以加载匹配的 MCP 服务。": "IRIS Vault was updated. Restart Antigravity to load the matching MCP server.",
 
   // app
@@ -215,7 +215,7 @@ export const en = {
   "已清理 {0} 个对话、{1} 条记录。": "Cleared {0} conversations and {1} entries.",
   "已清空当前对话的已发记录": "Cleared sent history for this conversation",
   "无法清理已发历史。": "Could not clear sent history.",
-  "已发历史文件无效，可在健康与日志中清空全部已发历史。": "Invalid sent history file. Clear all sent history in Health & Log to reset it.",
+  "已发历史文件无效，可在健康与日志中清空全部已发历史。": "Invalid sent history file. Clear all sent history in Health & Logs to reset it.",
   "无法读取已发历史，请检查资料库访问权限。": "Cannot read sent history. Check vault permissions.",
   "已清空历史，但目录同步失败，请检查磁盘状态。": "History cleared, but directory sync failed. Check disk status.",
   "清空": "Clear",
@@ -576,6 +576,9 @@ export const msg = (key, ...args) => () => t(key, ...args);
 // locale change. Replacing content retires its binding without a registry
 // of detached cards, dialogs, file objects or other stale vault state.
 const bindings = new WeakMap();
+// A localized filter can change which rows exist, not just their labels.
+const localizers = new WeakMap();
+export const onLocaleChange = (node, update) => localizers.set(node, update);
 function write(node, prop, value) {
   if (prop.startsWith("aria-")) node.setAttribute(prop, render(value));
   else node[prop] = render(value);
@@ -618,6 +621,7 @@ export function translateTemplate(root) {
 export function refreshBindings(doc = globalThis.document) {
   if (!doc?.body) return;
   walk(doc.body, node => {
+    localizers.get(node)?.();
     for (const [prop, value] of bindings.get(node) ?? []) write(node, prop, value);
   });
 }

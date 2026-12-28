@@ -26,11 +26,7 @@
 #health .health-history > * { margin-inline: 12px; }
 @container health (max-width: 870px) {
   #health[data-tab=overview] .health-history, #health[data-tab=logs] .health-overview { display: none; }
-}
-@media (max-height: 460px) {
-  #health[data-tab=overview] .health-history, #health[data-tab=logs] .health-overview { display: none; }
-  .health-history { gap: 5px; padding-block: 8px; }
-  .health-tabs { margin-bottom: 6px; }
+  .health-overview > h3, .health-filters > h3 { display: none; }
 }
 @media (height > 460px) {
   @container health (width > 870px) {
@@ -50,6 +46,15 @@
 @container health (max-width: 340px) {
   .health-refresh-label { display: none; }
   .health-tabs button { font-size: 12px; padding: 4px; }
+}
+@media (max-height: 460px) {
+  #health[data-tab=overview] .health-history, #health[data-tab=logs] .health-overview { display: none; }
+  .health-overview > h3, .health-filters > h3 { display: none; }
+  #health .health-header { padding-bottom: 6px; }
+  .health-tabs { margin-bottom: 6px; padding: 3px; }
+  .health-tabs button { padding: 4px 6px; }
+  .health-overview { padding-block: 8px; }
+  .health-history { gap: 5px; padding-block: 8px; }
 }
 .health-overview dt, .health-hint, .health-counter, .health-log-error, .health-report { font-size: 12px; }
 .health-overview dt, .health-hint, .health-counter, .health-report { color: var(--muted); }
@@ -79,7 +84,7 @@
 .health-scale span:last-child, .health-legend > div:last-child dt::before { background: var(--neutral-dot); }
 .health-legend { grid-template-columns: repeat(3, 1fr); align-items: start; }
 .health-legend > div { display: flex; flex-direction: column-reverse; }
-.health-legend dt::before {
+.health-legend dt::before, .health-slot-note::before {
   display: inline-block;
   content: "";
   width: 7px;
@@ -101,16 +106,18 @@
 .health-meter small { width: 100%; font-size: 12px; font-weight: 400; color: var(--muted); }
 .health-track { display: flex; width: 100%; height: 6px; overflow: hidden; background: var(--soft); border-radius: 6px; }
 .health-fill { background: var(--accent); }
-.health-protected { background: var(--warning); }
+.health-protected, .health-slot-note::before { background: var(--warning); }
 .health-meter[data-alert=warning] .health-value { color: var(--warning); }
 .health-meter[data-alert=warning] .health-fill { background: var(--warning); }
-.health-meter[data-alert=warning] .health-protected { background: var(--red); }
+.health-meter[data-alert=warning] .health-protected,
+.health-meter:is([data-alert=warning],[data-alert=error]) .health-slot-note::before { background: var(--red); }
 .health-meter[data-alert=error] .health-value { color: var(--red); }
 .health-meter[data-alert=error] .health-track span { background: var(--red); }
 .health-metrics > div {
   display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; justify-content: space-between;
   border-radius: 7px; background: var(--soft); padding: 6px 8px; font-size: 13px;
 }
+.health-metrics > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .health-metrics [data-alert=error] { background: var(--danger-bg); color: var(--red); }
 .health-metrics [data-alert=warning] { background: var(--warning-bg); color: var(--warning); }
 .health-metrics [data-alert] dt { color: inherit; }
@@ -128,16 +135,26 @@
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
   gap: 8px 12px; margin-top: 8px; font-size: 12px;
 }
+.cache-policy > div + div { border-top: 1px solid var(--line); padding-top: 8px; }
 .cache-policy bdi { text-align: right; font-weight: 600; }
 .cache-policy span:last-child { width: 7em; }
 .cache-policy small, .cache-policy span:last-child { color: var(--muted); text-align: right; }
 .cache-policy small { display: block; font-size: 11px; font-weight: 400; }
 .health-maintenance { margin-block: 20px; scroll-margin-block: 12px; border-radius: 6px; }
 .health-clear, .health-history-clear { margin-top: 14px; }
-.clear-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.clear-actions .btn { font-size: 12px; padding-inline: 8px; white-space: normal; }
+.health-history-clear { border-top: 1px solid var(--line); padding-top: 14px; }
+.health-subhead { margin: 0 0 8px; font-size: 13px; font-weight: 630; }
+.clear-actions, .clear-confirm-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.clear-actions .btn, .health-history-clear .btn { font-size: 12px; padding-inline: 8px; white-space: normal; }
 .health-clear .clear-both, .health-history-clear .clear-history-all {
   grid-column: 1 / -1; color: var(--red); border-color: color-mix(in srgb, currentColor 35%, var(--line));
+}
+.health-history-clear .clear-history-all { width: 100%; }
+/* The old trigger's hit area stays occupied by non-interactive text. */
+#health .health-confirm-note { min-height: 34px; margin-bottom: 8px; color: var(--red); font-size: 13px; }
+.health-history-clear .btn.clear-history-confirm-run,
+.health-history-clear .btn.clear-history-confirm-run:enabled:hover {
+  background: var(--red); color: var(--on-accent); border-color: transparent;
 }
 .clear-result:not(:empty) {
   margin-top: 10px; padding: 10px; background: var(--soft);
@@ -161,8 +178,13 @@
   max-height: 180px; overflow: auto; overscroll-behavior: contain;
   padding-left: 16px; margin: 4px 0; user-select: text;
 }
-.health-filters { display: flex; align-items: center; gap: 9px; }
+.health-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.health-search {
+  flex: 1 1 130px; min-width: 96px; background: var(--panel); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 12px;
+}
 .health-filters select {
+  max-width: 156px;
   background: var(--panel);
   color: var(--fg);
   border: 1px solid var(--line);
@@ -185,22 +207,21 @@
   text-align: left;
   font-size: 12px;
 }
-.health-scroll col:first-child { width: 88px; }
-.health-scroll col:nth-child(3) { width: 104px; }
-.health-scroll col:nth-child(4) { width: 56px; }
-.health-scroll col:last-child { width: 62px; }
-@container history (width > 700px) {
-  .health-scroll col:first-child { width: 104px; }
-  .health-scroll col:nth-child(3) { width: 148px; }
-  .health-scroll col:nth-child(4) { width: 72px; }
-  .health-scroll col:last-child { width: 80px; }
+.health-scroll col:first-child { width: 86px; }
+.health-scroll col:nth-child(3) { width: 140px; }
+.health-scroll col:nth-child(4) { width: 68px; }
+.health-scroll col:last-child { width: 64px; }
+@container history (width > 760px) {
+  .health-scroll col:first-child { width: 100px; }
+  .health-scroll col:nth-child(3) { width: 196px; }
+  .health-scroll col:nth-child(4) { width: 74px; }
+  .health-scroll col:last-child { width: 76px; }
 }
 .health-scroll th, .health-scroll td { padding: 9px 4px; }
-/* Leave enough room for “Duration” in the 56px track. */
-@container history (width <= 700px) {
-  .health-scroll th:nth-child(4):lang(en) { font-size: 11px; padding-left: 0; }
+@media (max-height: 460px) {
+  .health-scroll :is(th,td) { padding-block: 6px; }
 }
-.health-scroll :is(th,td):nth-last-child(-n + 2) { text-align: right; }
+.health-scroll :is(th,td):nth-last-child(-n + 2) { text-align: right; white-space: nowrap; }
 .health-scroll th {
   text-align: left;
   position: sticky;
@@ -215,7 +236,12 @@
 .health-scroll time, .health-scroll small { color: var(--muted); }
 .health-scroll small { display: block; margin-top: 3px; font-size: 11px; user-select: text; }
 .health-log-detail { font-weight: 400; }
-.health-code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.health-log-part { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.health-log-part + .health-log-part::before { content: " · "; }
+.health-scroll .health-code {
+  white-space: normal; overflow-wrap: anywhere; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 .health-result {
   display: inline-block;
   font-size: 11px;
@@ -232,7 +258,8 @@
 }
 @container history (max-width: 480px) {
   .health-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .health-filters h3 { grid-column: 1 / -1; }
+  .health-filters h3, .health-search { grid-column: 1 / -1; }
+  .health-filters select { max-width: none; width: 100%; }
 }
 @container history (max-width: 510px) {
   .health-scroll :is(table,tbody) { display: block; }
@@ -254,7 +281,6 @@
   .health-scroll td:nth-child(3) { grid-area: result; }
   .health-scroll td:nth-child(4) { grid-area: cost; }
   .health-scroll td:nth-child(5) { grid-area: bytes; }
-  .health-code { white-space: normal; }
 }
 @container history (max-width: 320px) {
   .health-scroll tr { padding: 8px 2px; gap: 4px 6px; }
