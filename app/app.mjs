@@ -78,7 +78,7 @@ function mount(initialAux, postNotice = null) {
   let aux = initialAux, hostClient = "agy", fileViewSupported = true;
   let cacheClearable, historyClearable, warmResults, cropGeneration;
   const scope = new AbortController();
-  let vaultEpoch, initialSettings, aliases = false, metadata = false, canDelete = false;
+  let vaultEpoch, initialSettings, aliases = false, foldersCap = false, metadata = false, canDelete = false;
   let observedDeleteGen, appliedDeleteGen, firstListEmpty, everPopulated = false;
   function reload(notice = null) {
     if (disposed) return;
@@ -305,6 +305,8 @@ function mount(initialAux, postNotice = null) {
       aliases = enabled;
       gallery?.setAliases(enabled);
     }
+    foldersCap = bound && meta?.["agy-iris/governance"]?.folders === 1;
+    gallery?.setFolders(foldersCap);
     const editable = bound && meta?.["agy-iris/governance"]?.metadata === 1;
     const deletable = bound && meta?.["agy-iris/governance"]?.delete === 1 && !!paneKey();
     if (canDelete !== deletable) {
@@ -689,7 +691,8 @@ function mount(initialAux, postNotice = null) {
       if (!disposed && pageRevision === revision && page === "viewer") view.scrollIntoView({ block: "start" });
     }
     let hasItems;
-    gallery = createGallery({ aux, hostClient, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
+    gallery = createGallery({ aux, hostClient, call, loadImage, open, notify, aliases, folders: foldersCap,
+      metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
       onHasItems(has, { filtered, root, stopped, error }) {
         hasItems = has;
         everPopulated ||= has;

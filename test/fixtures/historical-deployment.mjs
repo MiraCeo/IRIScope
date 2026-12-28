@@ -137,10 +137,11 @@ export async function historicalInstaller(t, tmp, vault, rev, extraFiles = [], {
     fs.writeFileSync(path.join(source, hiddenLock), JSON.stringify(installed, null, 2) + "\n");
   }
   const old = await import(pathToFileURL(path.join(source, "scripts", "deployment.mjs")));
-  // Only historical installers know these names. Keep even direct test runs
-  // out of the user's profile without changing the old module graph or process.env.
+  // The prefix changed in 0.7.0. Bind both generations to the same fixture,
+  // even on direct runs outside scripts/run-tests.mjs.
+  const config = path.join(tmp, "old-prefs", "config.json");
   const install = (target, archive = vault) => old.deployRuntime(source, target, archive, {
-    AGY_IRIS_VAULT: archive, AGY_IRIS_CONFIG: path.join(tmp, "old-prefs", "config.json"),
+    AGY_IRIS_VAULT: archive, AGY_IRIS_CONFIG: config, IRIS_VAULT: archive, IRIS_CONFIG: config,
   });
   return { source, hiddenLock, old, install };
 }

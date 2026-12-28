@@ -45,7 +45,7 @@ export {
 
 export const SERVER_INFO = {
   name: "agy-iris",
-  version: "0.7.0",
+  version: "0.7.1",
 };
 
 export { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS };

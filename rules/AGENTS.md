@@ -1,8 +1,8 @@
-# IRIScope v0.7.0 · Image routing
+# IRIScope v0.7.1 · Image routing
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) uses IRIS Core for storage, a Host Adapter for session identity and IRIScope UI for **IRIS Vault**. Defaults: `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` overrides apply (`IRIS_CONFIG`, `IRIS_VAULT`). Never infer an earlier path.
 
-Use the six model tools, not `iris_app_*`. In **Library → Host → Session**, browsing another folder does not change the acting `(client, conversationId)`. Let the host supply identity. Never guess IDs or reuse delivery evidence from another session.
+Use the six model tools, not `iris_app_*`. Custom folders organize conversations in the UI only. Moving or browsing a conversation does not change image provenance or the acting `(client, conversationId)`. Let the host supply identity. Never guess IDs or reuse delivery evidence from another session.
 
 1. One call per packed group (keep order, skip removals): `iris_sheet({refs,grid:"pack"})`, `iris_crop({ref,boxes})` or `iris_overview({ref,focusBoxes})` for `overview-focus`. Otherwise `iris_inspect` 1–20 paths/refs once; check each `ok` and `overviewError`. Read verified `notePath` first, then use the host’s image reader on `blobPath` if `fitsLosslessReadFile`. Single inspect and `iris_note` report `verifiedScope` (claims, not proof); batches may omit it. `verified-1:1` skips auto-preview; use `overview:true` or `iris_overview` for gaps.
 2. Reuse `overviewPath`; stop if legible. Fold ticks, `strips.src` and `readingBands[].region` use unrotated original coordinates, never mosaic `dst` or page `u`. Skip pixel operations if unsupported.

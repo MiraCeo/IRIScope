@@ -146,6 +146,7 @@ option { color:var(--fg); background:var(--panel); }
 #trail, #scan, #unresolved { font-size:13px; color:var(--muted); }
 #unresolved { margin-bottom:8px; text-align:left; }
 #trail > * { margin-top:8px; }
+#new-folder { flex:none; }
 #search-scope { margin-left:auto; flex:none; }
 #stop, #search-scope button { min-height:24px; font-size:12px; padding:2px 7px; }
 #nav { flex:1; gap:2px; min-width:0; white-space:nowrap; color:var(--fg); }
@@ -202,6 +203,8 @@ body.fixed[data-page=gallery] #gallery-scroll { flex:1; min-height:0; overflow:a
 .alias-status { color:var(--red); font-size:13px; }
 .alias-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
 .alias-clear { margin-right:auto; }
+.folder-targets { display:grid; gap:5px; max-height:50vh; overflow:auto; }
+.folder-targets .btn { justify-content:start; text-align:left; white-space:normal; }
 .btn.alias-rename { flex:none; min-height:28px; min-width:28px; padding:4px; color:var(--muted); }
 #crumbs .alias-rename, [data-layout=list] .alias-rename { border-color:transparent; background:transparent; }
 [data-layout=grid] .alias-rename { position:absolute; top:19px; right:9px; }
@@ -265,6 +268,10 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
   #crumbs button { padding-inline:4px; }
   #filters { position:static; padding:0; border:0; box-shadow:none; overflow:visible; max-height:none; }
 }
+@container gallery (width < 520px) {
+  #new-folder { padding:6px; }
+  #new-folder span { display:none; }
+}
 @container gallery (width < 440px) {
   .tools { grid-template-columns:minmax(0,1fr) auto auto auto; }
   .tools:has(#layout[hidden]) { grid-template-columns:minmax(0,1fr) auto auto; }
@@ -280,7 +287,7 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
   #filters { grid-template-columns:minmax(0,1fr); }
   #facets { width:min(360px, calc(100cqi - 16px)); max-height:min(70vh, 420px, var(--room)); }
   #nav > button { width:clamp(21px,7.5cqi,28px); }
-  #nav:has(+ #search-scope:not([hidden])) {
+  #nav:has(~ #search-scope:not([hidden])) {
     gap:0;
     & > button { width:21px; }
     #crumbs { gap:0; font-size:10px; }
@@ -304,7 +311,7 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
 @container gallery (width < 420px) {
   /* Two compact lines keep the host and session legible beside the root
      icon without taking another row from the photo grid. */
-  #crumbs:has(> button:nth-child(3)) {
+  #crumbs:has(> button:nth-child(3):not(.alias-rename)) {
     position:relative; flex:1; flex-direction:column; align-items:stretch;
     gap:0; font-size:0; line-height:0;
     & > button:first-child { position:absolute; top:0; left:0; }
@@ -314,6 +321,14 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
     & > button:nth-child(2) { color:var(--muted); }
     &:has(.alias-rename) { padding-right:24px; }
     & > .alias-rename { position:absolute; top:0; right:0; width:24px; }
+    /* A fourth path component shares row one between its two parents.
+       The optional pencil is out of flow and never counts as a leaf. */
+    &:has(> button:nth-child(4)[aria-current]) {
+      flex-flow:row wrap; align-items:center;
+      & > button:is(:nth-of-type(2),:nth-of-type(3)) { flex:1 1 0; color:var(--muted); }
+      & > button:nth-of-type(3)::before { content:"› "; }
+      & > [aria-current] { flex:0 0 100%; }
+    }
   }
 }
 @media(width < 640px) {

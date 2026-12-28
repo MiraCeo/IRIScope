@@ -1,4 +1,5 @@
 .tile { position: relative; min-width: 0; }
+.folder-drop-active { outline:2px solid var(--accent); outline-offset:-2px; background:var(--tint); }
 .tile-open { text-align: left; height: 100%; border-radius: inherit; touch-action:manipulation; }
 .tile-open:focus-visible { outline-offset: -2px; }
 .tile[data-selected]::after {

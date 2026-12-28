@@ -37,5 +37,5 @@ export function makeConsumptionWatermark(items = [], overrides = {}) {
 }
 
 export function makeGovernanceCapabilities(overrides = {}) {
-  return { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1, ...overrides };
+  return { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1, folders: 1, ...overrides };
 }

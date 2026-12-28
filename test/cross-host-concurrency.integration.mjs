@@ -103,7 +103,7 @@ test("one physical image, two hosts: equal conversation IDs retain separate alia
   }
   const hosts = await agy.app("list", root);
   assert.deepEqual(hosts.items.map(row => row.name).sort(), ["Antigravity", "Codex"]);
-  assert.deepEqual(hosts.groupCounts, { clients: 2, conversations: 0, unlinked: 0 });
+  assert.deepEqual(hosts.groupCounts, { custom: 0, clients: 2, conversations: 0, unlinked: 0 });
   assert.equal((await codex.app("list", { scope: "all" })).total, 1);
   const first = await agy.folder(), second = await codex.folder();
   assert.notEqual(first.nodeId, second.nodeId);
@@ -276,7 +276,7 @@ async function processHost(client, { home, file }) {
   } };
 }
 
-test("independent stdio writers serialize aliases and notes, invalidate peer snapshots and reject stale deletes", async t => {
+test("independent stdio writers serialize aliases, folders and notes, invalidate peer snapshots and reject stale deletes", async t => {
   const state = await fixture(t);
   const { inspect, source, sha256, vault, a, b, codex: observer } = state;
   const [agy, codex] = await Promise.all(["agy", "codex"].map(id => processHost(id, state)));
@@ -300,6 +300,32 @@ test("independent stdio writers serialize aliases and notes, invalidate peer sna
     assert.equal(getAlias(aliases, conversationId, "codex"), "Host 1");
     await observer.app("list", { ...root, snapshotId: before.snapshotId }, "SNAPSHOT_EXPIRED");
     assert.equal((await observer.folder()).alias, "Host 1");
+
+    // Each process must use its own token, even for the very same destination.
+    const created = await agy.manage("createFolder", { parentNodeId: "root", name: "Shared", expectedFolderRevision: 0 });
+    const { folders: [other] } = await codex.manage("listFolders");
+    assert.notEqual(created.nodeId, other.nodeId);
+    const current = await observer.app("list");
+    const move = (i, expectedFolderRevision) => [agy, codex][i].call("app_manage", {
+      action: "moveConversations", nodeIds: [nodes[i].nodeId], targetNodeId: [created, other][i].nodeId,
+      expectedFolderRevision, vaultEpoch: 1,
+    }).then(frame => frame.result.structuredContent);
+    const moves = await Promise.all([move(0, 1), move(1, 1)]);
+    const conflict = moves.findIndex(w => w.error?.code === "FOLDER_CONFLICT");
+    assert.equal(moves.filter(w => w.ok).length, 1);
+    assert.notEqual(conflict, -1);
+    assert.equal(moves[conflict].error.folderRevision, 2);
+    assert.equal((await move(conflict, 2)).data.movedConversations, 1);
+    await observer.app("list", { snapshotId: current.snapshotId }, "SNAPSHOT_EXPIRED");
+    const filed = await observer.app("list", root);
+    assert.deepEqual(filed.groupCounts, { custom: 1, clients: 2, conversations: 0, unlinked: 0 });
+    assert.deepEqual(filed.items.map(row => row.count), [1, 0, 0]);
+    assert.equal(filed.items[0].conversationCount, 2);
+    const inside = await observer.app("list", { ...root, nodeId: filed.items[0].nodeId });
+    assert.deepEqual(inside.items.map(row => [row.client, row.alias]).sort(), [["agy", "Host 0"], ["codex", "Host 1"]]);
+    assert.equal((await codex.manage("deleteFolder", { nodeId: other.nodeId, expectedFolderRevision: 3 })).releasedConversations, 2);
+    assert.equal((await agy.folder()).nodeId, nodes[0].nodeId);
+    assert.equal((await codex.folder()).nodeId, nodes[1].nodeId);
     assert.equal(vault.loadNoteDoc(ref).observations.length, 2);
     assert.equal(vault.verify().ok, true);
     const base = { paneId: randomUUID(), sha256 };

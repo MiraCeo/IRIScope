@@ -1,4 +1,4 @@
-# IRIScope v0.7.0 规格说明
+# IRIScope v0.7.1 规格说明
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 将原件归档、视觉读取和宿主交互分开。IRIS 是 Immutable Raw Image Store 的简称。资料库与菜单名为 **IRIS Vault**；安装、配置、命令示例见[使用手册](docs/guide.zh-CN.md)。
 
@@ -12,7 +12,7 @@
 | IRIS Core | 原件、笔记、派生图、目录、历史及治理只依赖中立原语，不导入 Host Adapter。`src/vault-schema.mjs` 提供 `normalizeClient`、`validClientId`、`sessionKey`。 |
 | IRIScope UI | `app/` 构建为 `assets/app.html`，通过 MCP Apps 协议 `2026-01-26` 与宿主交互，不直接读写资料库。 |
 
-`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。三处版本均为 `0.7.0`。纯 JavaScript，Node.js 20+，生产依赖严格为 `jpeg-js@0.4.4` 和 `pngjs@^7.0.0`。不增加工具；相对 v0.6.5，全部 21 个 `inputSchema` 的序列化字节保持不变。
+`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。三处版本均为 `0.7.1`。纯 JavaScript，Node.js 20+，生产依赖严格为 `jpeg-js@0.4.4` 和 `pngjs@^7.0.0`。工具仍为 6 个模型工具和 15 个 App 工具。相对 v0.7.0，仅 `iris_app_manage` 的 `inputSchema` 追加五个动作及其参数，既有分支与其余 20 个工具的输入定义不变。
 
 ### 1.1 宿主协商
 
@@ -60,6 +60,7 @@
 <VAULT_DIR>/
   index.json                      # 全局轻量总索引（schemaVersion: 1，原子落盘）
   conversation-aliases.json       # 可选，本库对话别名与编辑版本
+  conversation-folders.json       # 可选，App 自定义文件夹、对话归属与编辑版本
   conversation-history.json       # 可选，按宿主与会话保存的已发图片、选区指针与清空代数
   .iris-generations.json          # 可选，删除与派生缓存代数
   blobs/<aa>/<sha256>.<ext>       # 不可变无损原件（纯 sha256 命名，只读永不修改）
@@ -190,6 +191,22 @@ conversation-history.json
 - 别名最多 8192 项，标签去掉首尾空白后非空，最多 80 个码点、320 字节。空标签请求恢复自动命名。历史使用完整小写 SHA 和 `region`（整图为 `null`，否则为 `{x,y,w,h}`），同图同区域仅保留最新指针，不存消息、标题、路径或图像内容。
 - 历史最多 256 个会话，每会话最多 64 项。按时间降序，时间相同的会话依次按客户端与会话 ID 升序，条目按图像及区域键升序。清空标记最多 512 项。淘汰任何清空标记时把它的代数合入 `clearAllEpoch`，防止延迟写入恢复已清内容。
 - 锁内读改写，发布前复核文件身份。别名、历史和清空标记统一在 `client === "agy"` 时省略 `client`，其他宿主必须写入。纯 Antigravity 文件可双向兼容相应旧版；严格旧版可能拒绝多宿主文件。别名文件的 `dev:ino:size:mtimeNs:ctimeNs` 变化会触发其他进程重读并使旧浏览快照失效。
+
+#### 自定义文件夹
+
+库根的 `conversation-folders.json` 独立于别名、历史和索引。缺失时为空，修订号 0；读取不创建。它不改变 Vault v1 或配置 v1。
+
+```text
+{schemaVersion:1,revision,
+ folders:[{id,name,parentClient,createdAt}],
+ assignments:[{client,conversationId,folderId}]}
+```
+
+- 各层仅接受上述字段。原始 JSON 字段数须为 `4 + 4 × folders.length + 3 × assignments.length`，拒绝重复键。上限为 4 MiB、256 个文件夹、8192 条归属记录。`revision` 是非负安全整数。
+- 文件夹 ID 唯一，由 `fld_` 和 12 个随机字节的 16 位 base64url 编码组成；`createdAt` 为规范 UTC ISO 时间。`parentClient` 为 `null`（根目录）或规范宿主 ID，不能指向另一个文件夹。名称去首尾空白后非空、至多 80 个 Unicode 码点和 320 个 UTF-8 字节；拒绝控制字符、双向控制符、换行分隔符、孤立代理项、路径前缀和纯通配符。同一上级目录按 `fold(name)` 判重，可只改大小写。
+- 每个 `sessionKey` 最多一条归属记录。此处 `client` **必填**，包括 `agy`；`conversationId` 为非空白字符串。`folderId` 必须存在，且宿主内文件夹只能引用同一宿主的对话。
+- 仅读取单链接普通文件；校验物理路径、打开前后设备号和 inode，按大小限量读取并复核指纹。内容无效时 `verify` 给出 `FOLDERS_INVALID` 警告，目录回退至宿主视图，禁止覆盖；不可读或不安全时校验失败（`FOLDERS_UNREADABLE` 或 `UNSAFE_VAULT_ENTRY`）。
+- 写入时持库锁，比较修订号，拒绝安全整数溢出，校验完整候选及序列化字节数后复核原文件身份，再持久化原子替换。超限报 `FOLDERS_LIMIT`，不写入。若 `FOLDERS_WRITE_FAILED` 附 `folderCommitted:true,folderRevision,dirSyncFailed:true,retryable:false`，文件已替换而目录同步失败，不重放操作。
 
 ### 2.4 提交与恢复
 
@@ -388,28 +405,38 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 | `health` | 默认 summary 汇总索引、缓存占用与 cachePolicy、活动上传、锁、pending 和日志丢弃数；verify 显式互斥审计，不触发恢复或清理。摘要对可选目录的异常给出警告。 |
 | `logs` | 首次传 limit（默认 100、最多 200），后续传 cursor=上页 nextCursor；null 表示结束。旧 offset 参数仅供兼容，不与 cursor 混用。 |
 | `prewarm` | `paneId,revision,items` 替换面板请求；空数组撤销。可选 `waitForResult`，仅返回状态，不返回图像或路径。 |
-| `manage` | 按下列六个封闭分支操作，不接受跨分支字段或会话覆盖。 |
+| `manage` | 按下列十一个封闭分支操作，不接受跨分支字段或会话覆盖。 |
 
 | action | 其他参数 | 行为 |
 | --- | --- | --- |
 | `setAlias` | `nodeId,expectedAliasRevision,label` | 使用本库签发的会话节点，锁内复查成员和版本；空标签恢复自动命名，无变化不升版。返回 `nodeId,label,aliasRevision,changed`。冲突为 `ALIAS_CONFLICT`，无效节点为 `INVALID_ALIAS_NODE`。 |
 | `patchMetadata` | `sha256,expectedRev,patch` | 按修订号替换指定字段，不计作再次看图。冲突为 `NOTE_CONFLICT`；无变化回 `changed:false,noteRev`。写入沿用 reindex 事务，保留 `noteCommitted,indexUpdated` 等提交事实。 |
-| `clearCache` | `target` 为 `crops`、`thumbs` 或 `both` | 先递增所选类别代数再清理；不触发索引恢复，不动原件和笔记。每类返回 `cleared,bytesCleared,skippedProtected,skippedActive,skippedUnsafe,failed`。部分完成保留各类统计并标记 `partial:true,code:"CACHE_CLEAR_PARTIAL"`。缩略图锁释放失败时，成功或部分完成的回执与失败诊断均保留 `lockReleased:false,lockRecovery:"offline-lock-recovery",retryable:false`；即使已清理部分条目也须先离线恢复锁。 |
-| `clearHistory` | `scope` 为 `"current"` 或 `"all"` | 仅清空宿主当前对话或本库全部对话的已发历史；不删除图片、笔记、别名或宿主聊天记录，不清空待发送队列、消费水印或切片凭据。 |
 | `previewDelete` | `paneId,sha256` | 严格只读，无日志、意图或修复；核验原件与权威 note，生成完整预览及一次性令牌。 |
 | `confirmDelete` | `paneId,sha256,expectedRev,confirmToken,forceProtectedCrops?` | 仅有效令牌和匹配的原件、笔记允许进入删除事务。可选布尔字段 `forceProtectedCrops` 仅为兼容旧请求而接受，服务端忽略其值，新 App 不发送。 |
+| `clearCache` | `target` 为 `crops`、`thumbs` 或 `both` | 先递增所选类别代数再清理；不触发索引恢复，不动原件和笔记。每类返回 `cleared,bytesCleared,skippedProtected,skippedActive,skippedUnsafe,failed`。部分完成保留各类统计并标记 `partial:true,code:"CACHE_CLEAR_PARTIAL"`。缩略图锁释放失败时，成功或部分完成的回执与失败诊断均保留 `lockReleased:false,lockRecovery:"offline-lock-recovery",retryable:false`；即使已清理部分条目也须先离线恢复锁。 |
+| `clearHistory` | `scope` 为 `"current"` 或 `"all"` | 仅清空宿主当前对话或本库全部对话的已发历史；不删除图片、笔记、别名或宿主聊天记录，不清空待发送队列、消费水印或切片凭据。 |
+| `listFolders` | 无 | 只读，返回 `folderRevision,folders:[{nodeId,name,parentClient}]`，不含内部 ID。根目录文件夹在前，再按宿主、名称排序；库不存在时返回修订 0 与空数组。 |
+| `createFolder` | `parentNodeId,expectedFolderRevision,name` | 上级为 `"root"` 或宿主节点。返回 `nodeId,name`。重名报 `FOLDER_NAME_EXISTS`。 |
+| `renameFolder` | `nodeId,expectedFolderRevision,name` | 只改自定义文件夹名称，不改变节点 ID；返回 `nodeId,name`。 |
+| `deleteFolder` | `nodeId,expectedFolderRevision` | 移除文件夹及其全部归属记录，返回 `nodeId,releasedConversations`。对话回到原宿主目录，原件、笔记、别名、历史均不变。 |
+| `moveConversations` | `nodeIds,targetNodeId,expectedFolderRevision` | 1 至 64 个互异的对话节点；目标为自定义文件夹、同一宿主节点或 `"inbox"`（各回原宿主）。按复合会话键去重，整批校验，跨宿主越界报 `FOLDER_SCOPE_MISMATCH`，返回实际变动数 `movedConversations`。 |
 
-按 `_meta["agy-iris/governance"]` 中的 `aliases,metadata,delete,cacheClear,historyClear` 各项是否为数字 1 独立启用。清空当前会话缺失身份报 `CONVERSATION_REQUIRED`。历史损坏仅允许显式全库清空重置普通文件，不覆盖不可读或不安全条目。
+按 `_meta["agy-iris/governance"]` 中的 `aliases,metadata,delete,cacheClear,historyClear,folders` 各项是否为数字 1 独立启用。清空当前会话缺失身份报 `CONVERSATION_REQUIRED`。历史损坏仅允许显式全库清空重置普通文件，不覆盖不可读或不安全条目。
+
+文件夹五项动作在协议中依次追加于 `clearHistory` 之后，全部可用时才公布 `folders:1`。缺少这些处理器不影响只读目录。节点使用本库签发的 24 位不透明令牌，节点无效或类型不符报 `INVALID_FOLDER_NODE`。四项写入成功均返回 `ok:true,action,folderRevision,changed`，另附表中字段。无变化不升版。并发修改报 `FOLDER_CONFLICT` 并返回当前 `folderRevision`，错误不回显名称。移动对话时以选中时的修订号为准；目标列表版本不同也必须提示刷新，不自动采纳新版本。
 
 **上传绑定。** `session.json` 保存 `beginClient` 和 `beginConversationId`，早期文件缺失客户端时按 `agy`。仅前后宿主相同，且非空会话相同时，才可 `attachAllowed:true`。上传状态与确认交付分开；已删除或重导入且缺少原凭证报 `UPLOAD_RECEIPT_STALE`。配置代数变化使待提交的上传失效，不能在切回旧库后复用。
 
 ### 4.3 宿主目录与查看器
 
-文件夹路径固定为 **资料库 → 宿主端 → 会话**（Library → Host → Session）。服务端节点仅有 `root`、`client`、`conversation`、`unlinked`，分组计数使用 `clients,conversations,unlinked`。`project` 仍可筛选、全文检索、在总览分组和详情中显示。
+目录节点为 `root`、`custom`、`client`、`conversation`、`unlinked`。根目录先列跨宿主自定义文件夹，再列宿主。宿主内先列该端自定义文件夹，再列未归档对话、未关联目录。自定义文件夹只列对话。`groupCounts` 分组及显示顺序为 `custom,clients,conversations,unlinked`。仅文件夹树使用对话归属；总览、全部图片、宿主筛选、来源详情与模型工具以原始来源为准。`project` 仍可筛选、全文检索、在总览分组和详情中显示。
 
 - 客户端集合取索引、来源和观察的并集，缺省 `agy`。按复合会话键收集关联、计数和最新时间。某客户端无会话关联时计入该端未关联目录，即使其他客户端已经关联。短 ID 按不同会话 ID 计算。
-- 未搜索时根只列宿主，即使仅一个；宿主内列会话和未关联目录。根搜索同时匹配宿主 ID、显示名、跨宿主会话和未关联目录，后两者标注宿主。宿主内按索引 `item.clients` 快速筛图，不为确定成员遍历全部笔记。会话内观察检索同时匹配宿主和 ID。
-- 辅栏 `CURRENT` 即使没有 ID 也保留宿主节点；空的当前宿主不报 `nodeMissing`。快照条件含宿主及会话 ID，内存预算包含集合内容与节点的客户端字段。`nodeId` 由服务端签发；设置别名在库锁内重验成员。文件夹仅会话可改名。
+- 对话移入根目录文件夹即离开其宿主目录，移入宿主内文件夹仍计入该端汇总及检索。每个目录按 SHA 去重；同图若有其他仍属于该宿主目录的对话或未关联来源，仍计入该端。未解析的笔记沿用索引宿主。未移出对话的宿主可直接按索引筛图。会话内观察检索同时匹配宿主和 ID。
+- 根搜索可匹配各层自定义文件夹、宿主 ID、显示名、跨宿主会话和未关联目录。没有图片筛选条件时，空文件夹仍可按名称命中。未搜索且无筛选时，即使对话已全部移走，拥有图片或宿主内文件夹的宿主仍显示；全新空库不生成虚构宿主。
+- 自定义文件夹返回 `parentClient,name,count,conversationCount,covers` 等字段；会话返回 `inCustomFolder`，归档后还含 `parentFolderNodeId`。辅栏 `CURRENT` 根据归属显示实际路径（最长为「资料库 → 宿主 → 文件夹 → 当前对话」），没有 ID 时保留宿主节点。空文件夹、已移空的宿主不报 `nodeMissing`；删除文件夹后返回上级面包屑。
+- 文件夹页、当前对话页及宿主、自定义文件夹、会话的图片页均附 `folderRevision`；损坏时返回 `folderRevision:null,foldersInvalid:true`。这些页面在交付时复核文件身份，跨页变动报 `SNAPSHOT_EXPIRED`。仅变动归属时复用笔记关联，不重新扫描笔记。内存预算包括归属表和节点身份；批量签发令牌时保护当前页及快照中的节点。
+- 全页和辅栏均支持选择或拖动整批对话，不截断或拆分混选。可用时在无搜索、无筛选的根或宿主目录创建文件夹；确认删除默认聚焦「取消」。自定义文件夹与对话不占用剪贴板快捷键。设置页不请求健康或日志工具。
 - 详情的每条来源、观察使用自身客户端解析别名与节点；未关联来源链接到对应宿主的未关联目录。`verificationConversationIds` 与 `verificationAliases`、删除预览 `conversationIds` 与 `conversationAliases` 都按复合键逐项对齐，即使出现相同字符串 ID。仅与当前宿主及 ID 均匹配时才跳回 `CURRENT`。
 - 启动顺序：`ui/initialize` → `ui/notifications/initialized` → `iris_app_open` → `iris_app_settings(get)` → 辅栏按需 `iris_app_consumption` → `iris_app_list`。宿主上下文的有效 `surface` 优先，其次取首次 open 的界面提示，再回退到 `updateModelContext` 能力。只在确认后创建辅栏或健康面板，随后挂载一次查看器和图库。
 - 宽或高为零时跳过尺寸决策、画布绘制和指针变换。打开图片、显式适应窗口或重置会请求重新适应；否则恢复有效尺寸时沿用手动倍率与图像空间锚点，重新限制平移范围。框选和观察始终以未旋转原图坐标表示。
@@ -426,11 +453,13 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 操作日志只投影 `operation-log.mjs` 允许的事件、计时、结果、受限错误码及适用的诊断字段（如字节数、8 位短引用、来源、缓存命中及策略）。单事件最多 1024 B，两代文件每代上限 1 MiB。不写路径、标题、会话 ID、用户文本、原始异常、剪贴板或图像内容。清空历史与别名事件不记录图片引用。
 
+`folder.create`、`folder.rename`、`folder.delete`、`folder.move` 不记录任何业务字段，包括文件夹名、宿主和会话 ID。`listFolders` 与 `changed:false` 的文件夹操作不记日志。
+
 ## 5. 部署与迁移
 
-目标不可与源码、配置目录、已保存或实际生效的资料库重叠。用 `.agy-iris-deploy-<hash>.lock` 独占部署；同卷 `.agy-iris-staging-` 暂存仅复制运行白名单（含 `host-adapter`、`model-profiles`）、插件与 MCP 配置、规则、logo、单文件页面及两个生产包。测试 CLI、实际 JPEG/PNG 编解码和三次独立握手：普通 `2025-03-26`、Antigravity `2025-11-25`、Codex `2026-07-28`。复核资源字节、工具可见性、宿主及文件查看能力。
+目标不可与源码、配置目录、已保存或实际生效的资料库重叠。用 `.agy-iris-deploy-<hash>.lock` 独占部署；同卷 `.agy-iris-staging-` 暂存仅复制运行白名单（含 `host-adapter`、`model-profiles`、`conversation-folders`）、插件与 MCP 配置、规则、logo、单文件页面及两个生产包。测试 CLI、实际 JPEG/PNG 编解码和三次独立握手：普通 `2025-03-26`、Antigravity `2025-11-25`、Codex `2026-07-28`。复核资源字节、工具可见性、宿主、文件查看和文件夹治理能力。
 
-`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.0",files}`，相对路径映射至 SHA-256，不含自身。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
+`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.1",files}`，相对路径映射至 SHA-256，不含自身。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
 
 ### 5.1 双重命名事务
 
@@ -468,7 +497,7 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 ## 6. 发布验收
 
 - `npm run build:app` 构建单文件，`node scripts/build-app.mjs --check` 逐字节核对。发布上限 320 KiB（327,680 B），CI 要求小于 480 KiB，构建硬上限 512 KiB。MCP Apps SDK、Zod、其他第三方代码均为 0 B，内联变换增量 4 B。翻译键值无竖线或波浪号，两份词典无重复键，`{0}`、`{1}` 占位符对应一致。
-- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 35 个清单版本（v0.1.3 至 v0.6.5）、24 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 109 例。v0.6.5 基线为 `23541c47b1a032e6ca6717187daa913d31d2d321`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
+- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 36 个清单版本（v0.1.3 至 v0.7.0）、25 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 113 例。最近三个版本为 v0.6.4、v0.6.5 和 v0.7.0，后者基线为 `39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
 - 不启用 IRIS 自有守护进程、HTTP 服务、监听端口、剪贴板监听、CDP、宿主 DOM 补丁、私有存储读取、云同步、浏览器持久化、远程资源或 ffmpeg。无模型或 CLI 删除入口，不重放删除、切库或部署事务。
 
 [更新记录](CHANGELOG.md) · [English guide](docs/guide.md)

@@ -1,5 +1,4 @@
 export const healthTranslations = {
-  "刷新": "Refresh",
   "资料库维护": "Vault maintenance",
   "缓存维护": "Cache maintenance",
   "已发历史": "Sent history",

@@ -269,7 +269,7 @@ test("production staging copies only explicitly listed packages, modules and the
   assert.ok(!Object.keys(files).some(rel => /\.bin|esbuild|ext-apps|zod|unlisted/.test(rel)));
   for (const mod of ["app-router", "app-catalog", "app-upload", "app-images", "image-worker", "prewarm",
     "operation-log", "index-query", "timestamp", "pill-source", "consumption", "config", "governance", "conversation-aliases",
-    "crop-evidence", "cache-maintenance", ...upgradeModules]) {
+    "conversation-folders", "crop-evidence", "cache-maintenance", ...upgradeModules]) {
     assert.ok(files["src/" + mod + ".mjs"]);
   }
   assert.equal(fs.existsSync(vault), false);
@@ -302,7 +302,7 @@ test("staging rejects broken ordinary, Antigravity and Codex replies before publ
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/prewarm-result']", /iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/governance']", /iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/delete-gen']", /iris_app_open/],
-    ...["aliases", "metadata", "delete", "cacheClear", "historyClear"].map(key =>
+    ...["aliases", "metadata", "delete", "cacheClear", "historyClear", "folders"].map(key =>
       ["if (r.id === 5 && r.result) r.result._meta['agy-iris/governance']." + key + " = 0", /iris_app_open/]),
     ["if (r.id === 5 && r.result) r.result.structuredContent.data.vaultDir = 'leak'", /iris_app_open/],
   ]) {
@@ -329,7 +329,7 @@ test("deployment protects auxiliary vault entries even when nested or empty", t 
     assert.throws(() => deployRuntime(root, target, vault), /vault or lock/);
     fs.rmdirSync(dir);
   }
-  for (const marker of [".iris-generations.json", "conversation-aliases.json", "conversation-history.json"]) {
+  for (const marker of [".iris-generations.json", "conversation-aliases.json", "conversation-history.json", "conversation-folders.json"]) {
     const file = path.join(target, "src", marker);
     fs.writeFileSync(file, "{}");
     assert.throws(() => deployRuntime(root, target, vault), /vault or lock/);

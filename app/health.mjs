@@ -8,6 +8,8 @@ const operations = {
   verify: msg("全库校验"), recover: msg("提交恢复"), "rebuild-index": msg("重建索引"), "alias.set": msg("重命名对话"),
   "metadata.patch": msg("编辑元数据"), "record.delete": msg("删除记录"), "cache.clear": msg("清理缓存"),
   "history.clear": msg("清理已发历史"),
+  "folder.create": msg("新建文件夹"), "folder.rename": msg("重命名文件夹"),
+  "folder.delete": msg("删除文件夹"), "folder.move": msg("移动对话"),
 };
 const sources = { mcp: "MCP", cli: "CLI", app: "App", prewarm: key("预热") };
 const strategies = { single: key("单图"), fold: key("折叠"), pages: key("分页"), crop: key("裁切") };

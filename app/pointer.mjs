@@ -1,4 +1,5 @@
 import { el } from "./ui.mjs";
+import { msg } from "./i18n.mjs";
 
 const { abs, max, min } = Math;
 const bounds = node => node.getBoundingClientRect();
@@ -73,9 +74,11 @@ export function createPointer({ gallery, capture, suppressPreview, signal }) {
     const queue = capture?.queueSnapshot(), root = queue?.captureRoot;
     const grid = queue?.isDialogOpen() && queue.getDialogGrid();
     const parent = grid || queue?.rail;
+    const imageDrag = Boolean(root && source?.sha256 && gallery.canDragToQueue(source));
+    const convDrag = Boolean(source && !source.sha256 && gallery.canDragConversation?.(source));
     if (card) {
       if (!queue?.canReorder() || !parent.contains(card)) return;
-    } else if (gallery.isBlocked() || (source ? !root || !source.sha256 || !gallery.canDragToQueue(source)
+    } else if (gallery.isBlocked() || (source ? !imageDrag && !convDrag
       : !gallery.isBlankMarqueeTarget(target))) return;
 
     const marquee = !source && !card;
@@ -89,12 +92,20 @@ export function createPointer({ gallery, capture, suppressPreview, signal }) {
     current = finish;
 
     function start() {
+      if (convDrag) {
+        items = saved.has(source.id) ? gallery.getCards().filter(c => saved.has(c.id)) : [source];
+        if (items.length > 64 || !items.every(c => c.item?.kind === "conversation")) {
+          canceled = pointerId;
+          gallery.notify?.(msg("每次只能移动 1 至 64 个对话，请勿混选其他项目。"));
+          return finish();
+        }
+      }
       try { target.setPointerCapture(pointerId); } catch { return finish(); }
       release = suppressPreview();
       active = true;
       gallery.onGestureStart();
       if (marquee) gallery.onMarqueeStart();
-      if (source) {
+      if (imageDrag) {
         items = [source];
         if (saved.has(source.id)) {
           const batch = new Map();
@@ -146,11 +157,17 @@ export function createPointer({ gallery, capture, suppressPreview, signal }) {
         line.hidden = !over;
         return;
       }
-      if (auto && (marquee || !fixed)) {
+      if (auto && (marquee || convDrag || !fixed)) {
         const rect = fixed ? bounds(pane) : { top: 0, bottom: window.innerHeight };
         scroll(pane, "scrollTop", y, rect.top, rect.bottom);
       }
-      if (source) {
+      if (convDrag) {
+        over?.classList.remove("folder-drop-active");
+        over = gallery.resolveFolderDropTarget(x, y, items);
+        over?.classList.add("folder-drop-active");
+        return;
+      }
+      if (imageDrag) {
         over = !root.hidden && root.contains(doc.elementFromPoint(x, y));
         root.classList.toggle("capture-drop-active", over);
         return;
@@ -185,7 +202,8 @@ export function createPointer({ gallery, capture, suppressPreview, signal }) {
       box.remove();
       line?.remove();
       card?.classList.remove("is-dragging");
-      if (source) root.classList.remove("capture-drop-active");
+      if (imageDrag) root.classList.remove("capture-drop-active");
+      if (convDrag) over?.classList.remove("folder-drop-active");
       active = false;
       gallery.onGestureEnd();
       release();
@@ -196,7 +214,8 @@ export function createPointer({ gallery, capture, suppressPreview, signal }) {
       }
       guard(up);
       if (!marquee && !over) return;
-      if (source && gallery.canDragToQueue(source)) {
+      if (convDrag) return gallery.onDropToFolder(items, over.dataset.dropTarget);
+      if (imageDrag && gallery.canDragToQueue(source)) {
         if (gallery.onDropToQueue) gallery.onDropToQueue(items);
         else capture.setFull(items, true);
       }

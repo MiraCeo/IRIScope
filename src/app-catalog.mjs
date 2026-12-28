@@ -5,7 +5,8 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { aliasIdentity, getAlias, readAliases } from "./conversation-aliases.mjs";
-import { readGenerations } from "./governance.mjs";
+import { folderIdentity, getFolderAssignment, readFolders } from "./conversation-folders.mjs";
+import { governanceError, readGenerations } from "./governance.mjs";
 import { nativePreviewEligible, needsImageProbe, pixelOpsSupported } from "./headers.mjs";
 import { classifyMetadata, fold, matchObservations, queryTokens, skippableNoteError, timestamp } from "./index-query.mjs";
 import { resolvePillName } from "./pill-source.mjs";
@@ -78,7 +79,7 @@ function estimate(value, seen = new Set(), depth = 0) {
 function estimateLibraryBytes(state) {
   const oldIndex = state.catalog && state.index !== state.catalog.index ? state.catalog.indexBytes : 0;
   return 256 + (state.indexBytes ?? 0) + oldIndex + (state.catalog?.linkBytes ?? 0) +
-    (state.aliasBytes ?? 0) + state.dirty.size * 176 + state.nodeBytes;
+    (state.aliasBytes ?? 0) + (state.folderBytes ?? 0) + state.dirty.size * 176 + state.nodeBytes;
 }
 
 function estimateSnapshotBytes(page) {
@@ -160,7 +161,8 @@ function revision(vault, state) {
   const pending = files.map(file => path.basename(file, ".json")).sort();
   const version = indexVersion(vault);
   const aliases = aliasIdentity(vault.root);
-  return { pending, version, aliases, stamp: [version, aliases, ...pending].join("/") };
+  const folders = folderIdentity(vault.root);
+  return { pending, version, aliases, folders, stamp: [version, aliases, folders, ...pending].join("/") };
 }
 
 // Keep one parsed Map per physical vault, not per snapshot. An alias change
@@ -175,6 +177,24 @@ export function appAliases(vault, identity = aliasIdentity(vault.root)) {
     enforceLibraryBudget(vault.physicalKey);
   }
   return state.aliases;
+}
+
+// Index host exceptions once per companion revision, not once per image.
+// The association map remains a projection of the original notes only.
+export function appFolders(vault, identity = folderIdentity(vault.root)) {
+  const state = library(vault);
+  if (state.folders?.identity !== identity) {
+    const folders = readFolders(vault.root);
+    if (folders.identity !== identity) fail("CATALOG_CHANGED");
+    folders.rootMoved = new Set();
+    for (const { client, folderId } of folders.assignments.values()) {
+      if (folders.folders.get(folderId).parentClient === null) folders.rootMoved.add(client);
+    }
+    state.folders = folders;
+    state.folderBytes = estimate(folders);
+    enforceLibraryBudget(vault.physicalKey);
+  }
+  return state.folders;
 }
 
 const maxBytes = 4 * 1024 * 1024, maxNotes = 128;
@@ -300,7 +320,7 @@ async function build(vault, state, rev, force, signal) {
   signal.throwIfAborted();
   checkRevision();
   const catalog = { index, links, counts, shortIds: shortenIds(ids), unresolvedCount,
-    stamp: rev.stamp, aliasIdentity: rev.aliases, catalogRev };
+    stamp: rev.stamp, aliasIdentity: rev.aliases, folderIdentity: rev.folders, catalogRev };
   // An older incremental build must not supersede a forced recheck.
   if (state.flight?.controller.signal !== signal) return catalog;
   catalog.indexBytes = indexBytes;
@@ -371,7 +391,8 @@ function touchNode(state, id) {
 
 // Charge both Map entries, including membership proof space even if the
 // opaque token was issued before its first membership check.
-const nodeBytes = node => 448 + 2 * (node.identity.length + (node.client?.length ?? 0) + (node.conversationId?.length ?? 0));
+const nodeBytes = node => 448 + 2 * (node.identity.length + (node.client?.length ?? 0) + (node.conversationId?.length ?? 0) +
+  (node.folderId?.length ?? 0) + (node.parentClient?.length ?? 0));
 
 // Never prune inside folders(): even rows beyond the wire page may be
 // requested again. Protect in-flight navigations across asynchronous reads.
@@ -382,13 +403,17 @@ function pruneNodes(state, activeNodeId, output, issued) {
   function protect(data) {
     for (const crumb of data?.breadcrumbs ?? []) keep.add(crumb.nodeId);
   }
+  function protectEntry(entry) {
+    if (entry.nodeId) keep.add(entry.nodeId);
+    if (entry.parentFolderNodeId) keep.add(entry.parentFolderNodeId);
+  }
   function protectPage(page) {
     keep.add(page.nodeId);
     protect(page.data);
-    if (page.folder) for (const row of page.rows) keep.add(row.entry.nodeId);
+    if (page.folder) for (const row of page.rows) protectEntry(row.entry);
   }
   protect(output);
-  for (const item of output?.items ?? []) if (item.nodeId) keep.add(item.nodeId);
+  for (const item of output?.items ?? []) protectEntry(item);
   for (const { page } of state.active) protectPage(page);
   for (const page of snapshots.values()) if (page.state === state) protectPage(page);
   for (const [id, node] of state.nodes) {
@@ -402,18 +427,41 @@ function pruneNodes(state, activeNodeId, output, issued) {
 
 // Tokens carry membership only. Display titles and facets never change the
 // address shared by search results, breadcrumbs and provenance shortcuts.
-function issue(state, { kind, client, conversationId }, memberSha) {
-  const identity = JSON.stringify([kind, client, conversationId]);
+function nodeIdentity({ kind, client, conversationId, folderId }) {
+  return JSON.stringify(kind === "custom" ? [kind, folderId] : [kind, client, conversationId]);
+}
+
+function issue(state, descriptor, memberSha) {
+  const { kind, client, conversationId, folderId, parentClient } = descriptor;
+  const identity = nodeIdentity(descriptor);
   let nodeId = state.ids.get(identity);
   if (!nodeId) {
     nodeId = key();
     state.ids.set(identity, nodeId);
-    const node = { kind, client, conversationId, nodeId, identity };
+    const node = { kind, client, conversationId, folderId, parentClient, nodeId, identity };
     state.nodes.set(nodeId, node);
     state.nodeBytes += nodeBytes(node);
-  } else touchNode(state, nodeId);
+  } else {
+    const node = touchNode(state, nodeId);
+    if (kind === "custom" && node.parentClient !== parentClient) {
+      state.nodeBytes -= nodeBytes(node);
+      node.parentClient = parentClient;
+      state.nodeBytes += nodeBytes(node);
+    }
+  }
   if (kind === "conversation" && memberSha) state.nodes.get(nodeId).memberSha = memberSha;
   return nodeId;
+}
+
+const customDescriptor = folder => ({ kind: "custom", folderId: folder.id, parentClient: folder.parentClient });
+
+export function issueCustomFolderNodes(vault, folders) {
+  const state = library(vault);
+  const ids = Array.from(folders, folder => issue(state, customDescriptor(folder)));
+  expireSnapshots(limits.monotonicNow());
+  pruneNodes(state, undefined, undefined, new Set(ids));
+  enforceLibraryBudget(vault.physicalKey);
+  return ids;
 }
 
 // A detail can be the first request. Issue addresses without a catalog scan;
@@ -439,12 +487,12 @@ export function detailNodeIssuer(vault) {
 }
 
 // Recheck an actual member under the write lock. A stale token alone (or
-// the host's current conversation) cannot create an orphan alias.
-export function resolveConversationNode(vault, nodeId) {
+// the host's current conversation) cannot create an orphan alias or filing.
+export function resolveConversationNode(vault, nodeId, errorCode = "INVALID_ALIAS_NODE") {
   const node = touchNode(libraries.get(vault.physicalKey), nodeId);
-  if (node?.kind !== "conversation" || !node.memberSha) fail("INVALID_ALIAS_NODE");
+  if (node?.kind !== "conversation" || !node.memberSha) throw governanceError(errorCode);
   const item = appIndex(vault).items[node.memberSha];
-  if (!item || vault.pendingFiles().some(file => path.basename(file, ".json") === node.memberSha)) fail("INVALID_ALIAS_NODE");
+  if (!item || vault.pendingFiles().some(file => path.basename(file, ".json") === node.memberSha)) throw governanceError(errorCode);
   try {
     const note = vault.loadNoteDoc(node.memberSha, { forApp: true });
     if (matchesAppHeader(note, item) && inNode(node, item, associations(note, item))) {
@@ -453,7 +501,28 @@ export function resolveConversationNode(vault, nodeId) {
   } catch (err) {
     if (!skippableNoteError(err)) throw err;
   }
-  fail("INVALID_ALIAS_NODE");
+  throw governanceError(errorCode);
+}
+
+export function resolveFolderParentNode(vault, nodeId) {
+  if (nodeId === "root") return null;
+  const node = touchNode(libraries.get(vault.physicalKey), nodeId);
+  if (node?.kind !== "client") throw governanceError("INVALID_FOLDER_NODE");
+  return node.client;
+}
+
+export function resolveCustomFolderNode(vault, nodeId) {
+  const node = touchNode(libraries.get(vault.physicalKey), nodeId);
+  if (node?.kind !== "custom") throw governanceError("INVALID_FOLDER_NODE");
+  return node.folderId;
+}
+
+export function resolveMoveTargetNode(vault, nodeId) {
+  if (nodeId === "inbox") return { kind: "inbox" };
+  const node = touchNode(libraries.get(vault.physicalKey), nodeId);
+  if (node?.kind === "client") return { kind: "client", client: node.client };
+  if (node?.kind === "custom") return { kind: "custom", folderId: node.folderId };
+  throw governanceError("INVALID_FOLDER_NODE");
 }
 
 function clientNode(state, client) {
@@ -461,9 +530,31 @@ function clientNode(state, client) {
   return { ...node, ...nodeName(node), nodeId: issue(state, node) };
 }
 
-function breadcrumbs(state, node, best, resolveTitle) {
+function customNode(state, folder) {
+  return { kind: "custom", parentClient: folder.parentClient, name: label(folder.name),
+    nodeId: issue(state, customDescriptor(folder)) };
+}
+
+function folderPath(state, client, folder) {
+  const path = [root];
+  if (client) path.push(clientNode(state, client));
+  if (folder) path.push(customNode(state, folder));
+  return path;
+}
+
+function conversationPath(state, foldersDoc, client, conversationId) {
+  const folder = conversationId && assignedFolder(foldersDoc, client, conversationId);
+  return folderPath(state, folder ? folder.parentClient : client, folder);
+}
+
+function breadcrumbs(state, node, foldersDoc, best, resolveTitle) {
   if (node === root) return [root];
-  const path = [root, clientNode(state, node.client)];
+  // A deleted folder keeps its original parent hint on the opaque token.
+  if (node.kind === "custom") {
+    const live = foldersDoc.folders.get(node.folderId);
+    return folderPath(state, live ? live.parentClient : node.parentClient, live);
+  }
+  const path = conversationPath(state, foldersDoc, node.client, node.conversationId);
   if (node.kind !== "client") path.push({
     kind: node.kind, client: node.client, ...nodeName(node, best, resolveTitle), nodeId: node.nodeId,
   });
@@ -476,7 +567,7 @@ const title = item => item.userTitle.trim() || item.aiTitle.trim() || item.origi
 // title. A huge, unrelated metadata field must not replace it with the SHA.
 const compactTitle = text => truncateUtf8Safe(text, 640, "…");
 const orderKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const groupRank = { clients: 0, conversations: 1, unlinked: 2 };
+const groupRank = { custom: 0, clients: 1, conversations: 2, unlinked: 3 };
 const sizeBuckets = [["small", "Small"], ["medium", "Medium"], ["large", "Large"]];
 const sizeRank = bytes => bytes >= 2_000_000 ? 2 : bytes >= 500_000 ? 1 : 0;
 function sortRows(rows, { sortBy, order, folder, tokens, groupBy }) {
@@ -504,7 +595,8 @@ function sortRows(rows, { sortBy, order, folder, tokens, groupBy }) {
     if (groupBy !== "date" && relevance) return relevance;
     if ((a.value === null) !== (b.value === null)) return a.value === null ? 1 : -1;
     const diff = sortBy === "name" ? collator.compare(a.value, b.value) : orderKey(a.value, b.value);
-    return sign * diff || relevance || orderKey(a.sha256, b.sha256) || orderKey(a.identity, b.identity);
+    return sign * diff || relevance || (folder ? collator.compare(a.name ?? "", b.name ?? "") : 0) ||
+      orderKey(a.sha256 ?? "", b.sha256 ?? "") || orderKey(a.identity ?? "", b.identity ?? "");
   });
 }
 
@@ -559,7 +651,8 @@ function searchNames(descriptor, client) {
   return out;
 }
 
-function nodeName({ kind, client, conversationId }, best, resolveTitle) {
+function nodeName({ kind, client, conversationId, name }, best, resolveTitle) {
+  if (kind === "custom") return { name: label(name) };
   if (kind === "client") return { nameKey: "client", name: label(clientDisplayLabel(client)) };
   if (kind === "unlinked") return { nameKey: "unlinked", name: "Unlinked local images" };
   const alias = resolveTitle?.(conversationId, client);
@@ -576,55 +669,125 @@ function facets(item, args) {
     (!args.noteStatus || item.noteStatus === args.noteStatus);
 }
 
-function inNode(node, item, links) {
+function assignedFolder(doc, client, conversationId) {
+  return doc.folders.get(getFolderAssignment(doc, conversationId, client)) ?? null;
+}
+
+const hasRootMovedForClient = (doc, client) => doc.rootMoved.has(client);
+
+function hasHostCustomFolders(doc, client) {
+  for (const folder of doc.folders.values()) if (folder.parentClient === client) return true;
+  return false;
+}
+
+function hostPresent(catalog, doc, client, hostClient) {
+  return client === hostClient || hasHostCustomFolders(doc, client) ||
+    Object.values(catalog.index.items).some(item => indexedClients(item).includes(client));
+}
+
+// One corresponding test for a host rollup and a search inside that host.
+// Incomplete notes cannot prove that their images were moved out.
+function inClientTree(client, item, links, foldersDoc) {
+  if (!links) return indexedClients(item).includes(client);
+  if (links.unlinkedClients.has(client)) return true;
+  for (const conversation of links.conversations.values()) {
+    if (conversation.client !== client) continue;
+    const folder = assignedFolder(foldersDoc, client, conversation.conversationId);
+    if (!folder || folder.parentClient === client) return true;
+  }
+  return false;
+}
+
+function inNode(node, item, links, foldersDoc) {
   if (node.kind === "root") return true;
-  if (node.kind === "client") return indexedClients(item).includes(node.client);
+  if (node.kind === "client") return hasRootMovedForClient(foldersDoc, node.client)
+    ? inClientTree(node.client, item, links, foldersDoc) : indexedClients(item).includes(node.client);
+  if (node.kind === "custom") {
+    if (links) for (const { client, conversationId } of links.conversations.values()) {
+      if (getFolderAssignment(foldersDoc, conversationId, client) === node.folderId) return true;
+    }
+    return false;
+  }
   if (node.kind === "conversation") return links?.conversations.has(sessionKey(node.client, node.conversationId));
   return links?.unlinkedClients.has(node.client);
 }
 
-function folders(state, catalog, node, args, { hostClient, hostConversationId, tokens }, resolveTitle) {
-  const buckets = new Map();
+function folders(state, catalog, node, args, { hostClient, hostConversationId, tokens }, resolveTitle, foldersDoc) {
+  if (node.kind === "custom" && !foldersDoc.folders.has(node.folderId)) return { rows: [], present: false };
+  const present = node.kind !== "client" || hostPresent(catalog, foldersDoc, node.client, hostClient);
+  const buckets = new Map(), custom = new Map();
+  const hasImageFacets = Boolean(args.project || args.tag || args.noteStatus || args.client);
   const clientFacet = args.client && fold(args.client.trim());
-  let present = node === root || node.client === hostClient;
-  const add = (kind, client, conversationId, item, activity, visible) => {
-    if (node.client && node.client !== client) return;
-    if (args.client && clientFacet !== fold(client)) return;
-    const identity = JSON.stringify([kind, client, conversationId]);
+  const accepts = client => (!node.client || node.client === client) && (!args.client || clientFacet === fold(client));
+  const searching = tokens.length > 0;
+  function bucket(descriptor) {
+    const identity = nodeIdentity(descriptor);
     let row = buckets.get(identity);
     if (!row) {
-      row = { identity, kind, client, conversationId, members: [] };
+      row = { identity, ...descriptor, members: new Map() };
       buckets.set(identity, row);
     }
+    return row;
+  }
+  // Folders exist independently of their images. Host folders also keep
+  // otherwise empty host inboxes reachable from the root.
+  for (const folder of foldersDoc.folders.values()) {
+    const { parentClient } = folder;
+    if (node === root && parentClient) bucket({ kind: "client", client: parentClient });
+    if (node === root ? parentClient === null || searching : node.client === parentClient) {
+      custom.set(folder.id, bucket({ ...customDescriptor(folder), name: folder.name, conversations: new Set() }));
+    }
+  }
+  function add(row, item, activity, visible, session) {
+    // A SHA can belong to many conversations in one folder. Its latest
+    // membership supplies the activity, but it gets only one cover and vote.
+    if (visible && session) row.conversations.add(session);
     const member = candidate(item, activity);
     row.best = prefer(row.best, member);
     if (!visible) return;
+    const previous = row.members.get(item.sha256);
+    if (previous && previous.ms >= member.ms) return;
     if (!row.sha256 || row.sha256 > item.sha256) row.sha256 = item.sha256;
     row.lead = prefer(row.lead, member);
-    row.members.push(member);
-  };
+    row.members.set(item.sha256, member);
+  }
   for (const item of Object.values(catalog.index.items)) {
     const links = catalog.links.get(item.sha256);
-    const clients = links?.clients ?? new Set(indexedClients(item));
-    if (node.client && !clients.has(node.client)) continue;
-    present = true;
     const visible = facets(item, args);
     if (node === root) {
-      for (const client of clients) add("client", client, null, item, item.lastSeenAt, visible);
-      if (!tokens.length) continue;
+      for (const client of links?.clients ?? indexedClients(item)) {
+        if (!accepts(client)) continue;
+        const row = bucket({ kind: "client", client });
+        if (inClientTree(client, item, links, foldersDoc)) add(row, item, item.lastSeenAt, visible);
+      }
+      if (!searching && !custom.size) continue;
     }
     if (!links) continue;
-    for (const client of links.unlinkedClients) add("unlinked", client, null, item, item.lastSeenAt, visible);
-    for (const { client, conversationId, activity } of links.conversations.values()) {
-      add("conversation", client, conversationId, item, activity, visible);
+    if (node.kind === "client" || (node === root && searching)) {
+      for (const client of links.unlinkedClients) {
+        if (accepts(client)) add(bucket({ kind: "unlinked", client }), item, item.lastSeenAt, visible);
+      }
+    }
+    for (const [session, { client, conversationId, activity }] of links.conversations) {
+      if (!accepts(client)) continue;
+      const assigned = assignedFolder(foldersDoc, client, conversationId);
+      if (node.kind === "custom") {
+        if (assigned?.id !== node.folderId) continue;
+      } else {
+        if (node.kind === "client" && assigned?.parentClient === null) continue;
+        const folder = custom.get(assigned?.id);
+        if (folder) add(folder, item, activity, visible, session);
+        if (!searching && (node === root || assigned)) continue;
+      }
+      add(bucket({ kind: "conversation", client, conversationId, assigned }), item, activity, visible);
     }
   }
   const rows = [];
   for (const row of buckets.values()) {
-    const { kind, client, conversationId, members } = row;
-    if (!members.length) continue;
-    members.sort(recentFirst);
-    const activity = members[0].ms === -Infinity ? null : members[0].activity;
+    const { kind, client, conversationId, assigned } = row;
+    if (!row.members.size && (hasImageFacets || !(kind === "custom" || (kind === "client" && !searching)))) continue;
+    const members = [...row.members.values()].sort(recentFirst);
+    const activity = members.length && members[0].ms !== -Infinity ? members[0].activity : null;
     const descriptor = nodeName(row, row.best, resolveTitle);
     const { name } = descriptor;
     if (tokens.length) {
@@ -633,16 +796,19 @@ function folders(state, catalog, node, args, { hostClient, hostConversationId, t
       const fields = names.map(fold);
       if (!tokens.every(token => fields.some(field => field.includes(token)))) continue;
     }
-    const chosen = [row.lead.item];
+    const chosen = row.lead ? [row.lead.item] : [];
     for (const { item } of members) {
       if (chosen.length === 4) break;
       if (item !== row.lead.item) chosen.push(item);
     }
     const entry = {
-      kind, client, ...descriptor, group: kind === "unlinked" ? kind : kind + "s", activity, count: members.length,
-      nodeId: issue(state, row, row.lead.item.sha256), covers: chosen.map(cover),
+      kind, client, ...descriptor, group: kind === "unlinked" || kind === "custom" ? kind : kind + "s", activity, count: members.length,
+      nodeId: issue(state, row, row.lead?.item.sha256), covers: chosen.map(cover),
+      ...(kind === "custom" && { parentClient: row.parentClient, conversationCount: row.conversations.size }),
       ...(kind === "client" && { current: client === hostClient }),
       ...(conversationId && { conversationId, shortId: catalog.shortIds.get(conversationId),
+        inCustomFolder: Boolean(assigned),
+        ...(assigned && { parentFolderNodeId: issue(state, customDescriptor(assigned)) }),
         current: client === hostClient && conversationId === hostConversationId }),
     };
     rows.push({ name, count: entry.count, activity, identity: row.identity, sha256: row.sha256, entry });
@@ -650,7 +816,7 @@ function folders(state, catalog, node, args, { hostClient, hostConversationId, t
   return { rows, present };
 }
 
-function images(catalog, node, args, { conversationId, conversationClient, tokens, deep }) {
+function images(catalog, node, args, { conversationId, conversationClient, tokens, deep }, foldersDoc) {
   const rows = [];
   const clientFacet = args.client && fold(args.client.trim());
   const key = conversationId && sessionKey(conversationClient, conversationId);
@@ -661,7 +827,7 @@ function images(catalog, node, args, { conversationId, conversationClient, token
     // CURRENT and a conversation node both select exactly one session.
     // Do not rebuild a potentially large legacy session key per image.
     const conversation = key && links?.conversations.get(key);
-    if (key ? !conversation : !inNode(node, item, links)) continue;
+    if (key ? !conversation : !inNode(node, item, links, foldersDoc)) continue;
     intersection++;
     if (node.kind === "conversation") best = prefer(best, candidate(item, conversation.activity));
     if (!facets(item, args) || (args.client && !indexedClients(item).some(c => fold(c) === clientFacet))) continue;
@@ -772,21 +938,29 @@ function options(args, { client: hostClient, conversationId: hostConversationId 
 async function freeze(vault, args, page, signal) {
   const { state, scope, nodeId, folder, groupBy, sortBy, deep, hostClient, hostConversationId } = page;
   const node = nodeId === "root" ? root : touchNode(state, nodeId);
-  if (!node || (folder && !["root", "client"].includes(node.kind))) invalid("Unknown or incompatible node");
+  if (!node || (folder && !["root", "client", "custom"].includes(node.kind))) invalid("Unknown or incompatible node");
   const scoped = scope === "conversation";
   page.conversationClient = scoped ? hostClient : node.client;
   page.conversationId = scoped ? hostConversationId : node.conversationId;
   if (sortBy === "conversationActivity" && !scoped && !page.conversationId) invalid("Requires a conversation");
   const data = page.data = { conversationScoped: scoped && !!hostConversationId };
+  const folderSensitive = folder || scoped || ["client", "conversation", "custom"].includes(node.kind);
+  const foldersDoc = folderSensitive && appFolders(vault);
+  if (folderSensitive) {
+    page.folderIdentity = foldersDoc.identity;
+    data.folderRevision = foldersDoc.invalid ? null : foldersDoc.revision;
+    if (foldersDoc.invalid) data.foldersInvalid = true;
+  }
   if (scoped) {
-    data.breadcrumbs = [root, clientNode(state, hostClient)];
+    data.breadcrumbs = conversationPath(state, foldersDoc, hostClient, hostConversationId);
     if (!hostConversationId) return;
   }
 
   // Plain all/client image lists must not open thousands of unrelated notes
   // before the first deep-search slice. Only membership queries need links.
   let catalog;
-  if (folder || page.conversationId || node.kind === "unlinked" || (args.refresh && !groupBy && node === root)) {
+  if (folder || page.conversationId || node.kind === "unlinked" || node.kind === "custom" ||
+      (node.kind === "client" && hasRootMovedForClient(foldersDoc, node.client)) || (args.refresh && !groupBy && node === root)) {
     catalog = await catalogFor(vault, state, args.refresh, signal);
   } else {
     // An album refresh must not do an association scan and then read each
@@ -794,12 +968,19 @@ async function freeze(vault, args, page, signal) {
     if (args.refresh) invalidate(state);
     const rev = revision(vault, state);
     catalog = rev.version !== "missing" && state.catalog?.stamp === rev.stamp ? state.catalog :
-      { index: raw(vault, state, rev.version, false), stamp: rev.stamp, aliasIdentity: rev.aliases, catalogRev: state.catalogRev };
+      { index: raw(vault, state, rev.version, false), stamp: rev.stamp, aliasIdentity: rev.aliases,
+        folderIdentity: rev.folders, catalogRev: state.catalogRev };
   }
   signal?.throwIfAborted();
   page.stamp = catalog.stamp;
   page.catalogRev = catalog.catalogRev;
   page.aliasIdentity = catalog.aliasIdentity;
+  if (folderSensitive) {
+    // A retried async scan may have observed a different companion than
+    // the one that selected the membership strategy and CURRENT path.
+    if (catalog.folderIdentity !== foldersDoc.identity) fail("SNAPSHOT_EXPIRED");
+    page.folderIdentity = catalog.folderIdentity;
+  }
   let resolveTitle;
   if (folder || node.kind === "conversation") {
     const aliases = appAliases(vault, catalog.aliasIdentity);
@@ -810,17 +991,20 @@ async function freeze(vault, args, page, signal) {
   // An issued node outlives an edit. Only unfiltered membership may
   // invalidate a breadcrumb; an empty facet/search result is not proof.
   if (folder) {
-    data.breadcrumbs = breadcrumbs(state, node);
-    const { rows, present } = folders(state, catalog, node, args, page, resolveTitle);
+    data.breadcrumbs = breadcrumbs(state, node, foldersDoc);
+    const { rows, present } = folders(state, catalog, node, args, page, resolveTitle, foldersDoc);
     page.rows = rows;
     if (!present) data.nodeMissing = true;
   } else {
-    const { rows, intersection, best } = images(catalog, node, args, page);
+    const { rows, intersection, best } = images(catalog, node, args, page, foldersDoc);
     page.rows = rows;
-    if (node !== root && !intersection && !(node.kind === "client" && node.client === hostClient)) data.nodeMissing = true;
+    if (node.kind === "custom") {
+      if (!foldersDoc.folders.has(node.folderId)) data.nodeMissing = true;
+    } else if (node !== root && !intersection &&
+        !(node.kind === "client" && hostPresent(catalog, foldersDoc, node.client, hostClient))) data.nodeMissing = true;
     // Refresh the membership proof even when filters hide the current lead.
     if (best) node.memberSha = best.item.sha256;
-    if (!scoped) data.breadcrumbs = breadcrumbs(state, node, best, resolveTitle);
+    if (!scoped) data.breadcrumbs = breadcrumbs(state, node, foldersDoc, best, resolveTitle);
   }
   // Both root and host pages render group headers. Mixed search renders
   // a single sorted folder stream, never one stream per group.
@@ -829,7 +1013,7 @@ async function freeze(vault, args, page, signal) {
     if (deep) page.decisions = new Map();
   } else sortRows(page.rows, page);
   if (folder) {
-    data.groupCounts = { clients: 0, conversations: 0, unlinked: 0 };
+    data.groupCounts = { custom: 0, clients: 0, conversations: 0, unlinked: 0 };
     for (const { entry } of page.rows) data.groupCounts[entry.group]++;
   }
   if (!deep) page.scanned = page.matched = page.rows.length;
@@ -990,8 +1174,9 @@ async function deliver(vault, page, offset, limit, signal, paginate) {
   vault.assertNoDeletePending();
   if (readGenerations(vault.root).deleteGen !== page.state.deleteGen) fail("SNAPSHOT_EXPIRED");
   // Ordinary pages intentionally freeze index membership, but must never
-  // replay an obsolete alias or its CAS revision after an external rename.
+  // replay an obsolete title, folder assignment or its CAS revision.
   if (page.aliasIdentity !== undefined && page.aliasIdentity !== aliasIdentity(vault.root)) fail("SNAPSHOT_EXPIRED");
+  if (page.folderIdentity !== undefined && page.folderIdentity !== folderIdentity(vault.root)) fail("SNAPSHOT_EXPIRED");
   const data = { ...page.data, snapshotId, offset, total: page.matched, nextOffset: null,
     scanned: page.scanned, totalCandidates: page.rows.length, scanComplete: page.scanned === page.rows.length,
     skipped: page.skipped };

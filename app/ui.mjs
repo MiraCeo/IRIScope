@@ -12,6 +12,7 @@ const paths = {
   "chevron-down": "m5 9 7 7 7-7",
   minus: "M5 12h14",
   plus: "M5 12h14M12 5v14",
+  "folder-plus": "M3 4h7l2 3h9v13H3ZM9 13.5h6m-3-3v6",
   maximize: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
   hand: "M8 12V4a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7c-4 0-6-2-10-9a1.8 1.8 0 0 1 3-2l2 2Z",
   scan: "M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M7 7h10v10H7z",

@@ -8,7 +8,7 @@ const identify = card => card.id;
 
 // Keep occurrences in rendered order until a command crosses the record boundary.
 export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) {
-  const { aux, selection, notify, edits, deletion } = options;
+  const { aux, selection, notify, edits, deletion, folderManager } = options;
   const getCards = () => [...cards.values()];
   const getCardByElement = target => cards.get(target.closest(".tile"));
   const canDragToQueue = card => !!(aux && card?.sha256 && selection(card.sha256).canAttach);
@@ -19,7 +19,11 @@ export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) 
   scrollRoot.prepend(bar, summary);
   let selected = new Set(), activeId, anchorId, revision = 0, menu, tap, gesture, signature, countLabel, renameTimer, pendingRename;
   const chosen = () => getCards().filter(card => selected.has(card.id));
-  const canRename = card => !!(card && (card.sha256 ? options.metadata : card.aliasRevision != null));
+  const writable = () => options.folders && !options.foldersInvalid();
+  const canDragConversation = card => !!(writable() && Number.isSafeInteger(options.folderRevision()) &&
+    card?.item?.kind === "conversation");
+  const canRename = card => !!(card && (card.sha256 ? options.metadata : card.item?.kind === "custom"
+    ? writable() && card.folderRevision != null : card.aliasRevision != null));
   function cancelRename() {
     if (renameTimer !== undefined) {
       clearTimeout(renameTimer);
@@ -29,6 +33,7 @@ export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) 
   }
   function runRename(card, ticket) {
     cancelRename();
+    if (card.item?.kind === "custom") return folderManager.rename(card.item, card.folderRevision);
     return card.sha256
       ? edits.rename(card, () => ticket === revision && selected.size === 1 && selected.has(card.id) && cards.get(card.tile) === card)
       : aliasEditor.edit(card.item, card.aliasRevision);
@@ -146,6 +151,13 @@ export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) 
     if (single && canRename(single)) {
       const ticket = revision;
       actions.push([key("重命名"), () => runRename(single, ticket), "F2"]);
+      if (single.item?.kind === "custom") {
+        actions.push([key("删除文件夹"), () => folderManager.remove(single.item, single.folderRevision), "Delete"]);
+      }
+    }
+    if (list.length && list.length <= 64 && list.every(canDragConversation)) {
+      const expected = options.folderRevision();
+      actions.push([key("移动到…"), () => folderManager.move(list.map(c => c.item), list[0].opener, expected)]);
     }
     if (first) {
       if (options.metadata) actions.push([key("添加标签"), () => edits.addTags(items, opener)]);
@@ -199,6 +211,7 @@ export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) 
     dismissPreview();
     if (card && !selected.has(card.id)) commit([card.id], card.id);
     const actions = card ? commands(chosen()) : [
+      ...(options.canCreateFolder?.() ? [[key("新建文件夹"), options.createFolder]] : []),
       [key("全选"), all], ...(selected.size ? [[key("取消选择"), clear]] : []), [key("刷新当前视图"), refresh],
     ];
     if (!actions.length) actions.push([key("取消选择"), clear]);
@@ -326,7 +339,23 @@ export function createDesktop(options, cards, scrollRoot, aliasEditor, refresh) 
   }
   const pointer = {
     scrollRoot, getCards, getSelectedIds: () => new Set(selected), getCardByElement,
-    canDragToQueue, isBlankMarqueeTarget, notify,
+    canDragToQueue, canDragConversation, isBlankMarqueeTarget, notify,
+    resolveFolderDropTarget(x, y, draggedCards) {
+      const el = document.elementFromPoint(x, y);
+      const node = el?.closest(".tile") ?? (el?.closest("#crumbs") && el.closest("button"));
+      if (!node?.dataset.dropTarget || node.getAttribute("aria-current") === "page") return;
+      const { dropTarget, dropKind, parentClient, dropClient } = node.dataset;
+      const sameHost = client => draggedCards.every(c => c.item.client === client);
+      if (dropKind === "custom") {
+        if (parentClient && !sameHost(parentClient) || draggedCards.every(c => c.item.parentFolderNodeId === dropTarget)) return;
+      } else if (dropKind !== "client" || !sameHost(dropClient) || !draggedCards.some(c => c.item.inCustomFolder)) return;
+      return node;
+    },
+    onDropToFolder(batch, target) {
+      if (batch.every(c => cards.has(c.tile) && canDragConversation(c))) {
+        return folderManager.moveDirect(batch.map(c => c.item), target, options.folderRevision());
+      }
+    },
     isBlocked: () => !!(options.paused() || edits?.isEditing() || document.querySelector("dialog[open]")),
     onGestureStart() { cancelRename(); close(); gesture = true; },
     onGestureEnd() { gesture = false; },

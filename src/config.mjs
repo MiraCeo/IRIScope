@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { uploadStats } from "./app-upload.mjs";
 import { ALIASES_FILE, aliasIdentity } from "./conversation-aliases.mjs";
+import { FOLDERS_FILE, folderIdentity, readFolders } from "./conversation-folders.mjs";
 import { HISTORY_FILE, historyIdentity } from "./conversation-history.mjs";
 import { GENERATIONS_FILE } from "./governance.mjs";
 import { diagnoseLogs } from "./operation-log.mjs";
@@ -28,7 +29,7 @@ export const preferenceKeys = Object.freeze([
 ]);
 const keys = new Set(["schemaVersion", "revision", "vaultDir", ...preferenceKeys]);
 const MANAGED_DIRS = ["blobs", "notes", "crops", "thumbs", ".uploads", "logs", ".pending", ".vault.lock"];
-const MANAGED_ENTRIES = new Set(["index.json", GENERATIONS_FILE, ALIASES_FILE, HISTORY_FILE, ...MANAGED_DIRS]);
+const MANAGED_ENTRIES = new Set(["index.json", GENERATIONS_FILE, ALIASES_FILE, HISTORY_FILE, FOLDERS_FILE, ...MANAGED_DIRS]);
 const lstat = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const error = (code, message, cause) => Object.assign(new Error(message, { cause }), { code });
@@ -363,6 +364,7 @@ function inspect(root) {
   // must remain available for diagnosis and model reads without companions.
   if (names.has(ALIASES_FILE)) aliasIdentity(root);
   if (names.has(HISTORY_FILE)) historyIdentity(root);
+  if (names.has(FOLDERS_FILE)) folderIdentity(root);
   const vault = new IrisVault(root);
   if (names.has("index.json")) {
     checkVaultStructure(root);
@@ -401,6 +403,8 @@ function inspect(root) {
       (stats.activeUploads + stats.expiredUploads + stats.completedUploads) > 0;
     if (hasPositiveEvidence) return "existing";
   }
+  // A user can organize an empty directory before the very first ingest.
+  if (names.has(FOLDERS_FILE) && readFolders(root).exists) return "existing";
   throw new Error("Not an IRIS vault");
 }
 

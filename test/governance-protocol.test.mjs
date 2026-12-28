@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
-import { APP_TOOLS } from "../src/app-router.mjs";
+import { APP_TOOLS, serializeAppResult } from "../src/app-router.mjs";
 import { beginUpload, cleanupUploads } from "../src/app-upload.mjs";
 import { previewVault } from "../src/config.mjs";
+import { FOLDERS_FILE } from "../src/conversation-folders.mjs";
 import {
   DeleteTokenStore, GENERATIONS_FILE, GOVERNANCE_CAPABILITIES, bumpGenerationLocked, computeNoteRevision,
   governanceError, governanceReceiptFields, readGenerations, validateGovernanceArgs,
@@ -25,8 +26,13 @@ const preview = { action: "previewDelete", vaultEpoch: 1, paneId, sha256 };
 const confirm = { ...preview, action: "confirmDelete", expectedRev, confirmToken: "07ca".repeat(16) };
 const cache = { action: "clearCache", vaultEpoch: 1, target: "both" };
 const history = { action: "clearHistory", vaultEpoch: 1, scope: "current" };
-const actions = [alias, metadata, preview, confirm, cache, history];
-const zero = { aliases: 0, metadata: 0, delete: 0, cacheClear: 0, historyClear: 0 };
+const listFolders = { action: "listFolders", vaultEpoch: 1 };
+const createFolder = { action: "createFolder", vaultEpoch: 1, parentNodeId: "root", expectedFolderRevision: 0, name: "Work" };
+const deleteFolder = { action: "deleteFolder", vaultEpoch: 1, nodeId: alias.nodeId, expectedFolderRevision: 0 };
+const renameFolder = { ...deleteFolder, action: "renameFolder", name: "Work" };
+const move = { action: "moveConversations", vaultEpoch: 1, nodeIds: [alias.nodeId], targetNodeId: "inbox", expectedFolderRevision: 0 };
+const actions = [alias, metadata, preview, confirm, cache, history, listFolders, createFolder, renameFolder, deleteFolder, move];
+const zero = { aliases: 0, metadata: 0, delete: 0, cacheClear: 0, historyClear: 0, folders: 0 };
 const binding = { physicalVaultKey: "vault-a", vaultEpoch: 1, paneId, sha256, noteRev: expectedRev, blobIdentity: "1:2:3:4:5" };
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const read = file => fs.readFileSync(file, "utf8");
@@ -131,6 +137,9 @@ test("manage is visible only to negotiated Apps, never part of the six model too
   assert.deepEqual(spec.annotations, { readOnlyHint: false, destructiveHint: true });
   assert.deepEqual(spec.inputSchema.required, ["action", "vaultEpoch"]);
   assert.deepEqual(spec.inputSchema.properties.action.enum, actions.map(a => a.action));
+  assert.deepEqual(Object.keys(spec.inputSchema.properties).slice(-5),
+    ["parentNodeId", "expectedFolderRevision", "name", "nodeIds", "targetNodeId"]);
+  assert.deepEqual(spec.inputSchema.oneOf.map(branch => branch.properties.action.enum[0]), actions.map(a => a.action));
   assert.deepEqual(spec.inputSchema.properties.scope.enum, ["current", "all"]);
   assert.equal(spec.inputSchema.properties.forceProtectedCrops.default, false);
   assert.ok(spec.inputSchema.oneOf.every(branch => !branch.additionalProperties && branch.required.includes("vaultEpoch")));
@@ -140,12 +149,82 @@ test("manage is visible only to negotiated Apps, never part of the six model too
   assert.deepEqual(result._meta["agy-iris/governance"], makeGovernanceCapabilities());
   for (const args of actions) {
     const missing = { setAlias: "INVALID_ALIAS_NODE", patchMetadata: "IMAGE_NOT_FOUND", clearCache: "VAULT_NOT_FOUND",
-      previewDelete: "IMAGE_NOT_FOUND", confirmDelete: "DELETE_TOKEN_INVALID", clearHistory: "CONVERSATION_REQUIRED" };
-    checkError(await manage(args), missing[args.action]);
+      previewDelete: "IMAGE_NOT_FOUND", confirmDelete: "DELETE_TOKEN_INVALID", clearHistory: "CONVERSATION_REQUIRED",
+      createFolder: "VAULT_NOT_FOUND", renameFolder: "INVALID_FOLDER_NODE", deleteFolder: "INVALID_FOLDER_NODE",
+      moveConversations: "INVALID_FOLDER_NODE" };
+    if (args === listFolders) assert.deepEqual((await manage(args)).result.structuredContent.data,
+      { ok: true, action: "listFolders", folderRevision: 0, folders: [] });
+    else checkError(await manage(args), missing[args.action]);
     checkError(await manage({ ...args, vaultEpoch: 2 }), "VAULT_CHANGED");
   }
   checkError(await manage({ ...history, scope: "all" }), "VAULT_NOT_FOUND");
   assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test("folder governance is atomic as a capability; a first folder is valid before ingest", async t => {
+  const { session, vault, configOptions } = fixture(t);
+  fs.mkdirSync(vault.root);
+  const handler = t.mock.fn();
+  const partial = session(Object.fromEntries(actions.slice(6, -1).map(({ action }) => [action, handler])));
+  assert.equal((await partial.app("open", {})).result._meta["agy-iris/governance"].folders, 0);
+  for (const args of actions.slice(6)) checkError(await partial.manage(args), "UNSUPPORTED_ACTION");
+  assert.equal(handler.mock.callCount(), 0);
+  const { manage } = session();
+  const journal = path.join(vault.root, GENERATIONS_FILE);
+  fs.writeFileSync(journal, "{}");
+  checkError(await manage(createFolder), "GENERATIONS_INVALID");
+  assert.equal(fs.existsSync(path.join(vault.root, FOLDERS_FILE)), false);
+  fs.unlinkSync(journal);
+  assert.equal((await manage(createFolder)).result.structuredContent.data.folderRevision, 1);
+  const log = path.join(vault.logsDir, "iris.jsonl");
+  assert.equal(JSON.parse(read(log)).event, "folder.create");
+  fs.unlinkSync(log);
+  assert.equal(previewVault(vault.root, configOptions).kind, "existing");
+  assert.equal(fs.existsSync(vault.indexPath), false);
+  const page = (await partial.app("list", { scope: "all", view: "folders" })).result.structuredContent.data;
+  assert.deepEqual(page.items.map(i => [i.kind, i.name, i.count]), [["custom", "Work", 0]]);
+});
+
+test("listFolders fits all 256 maximal Unicode labels into one bounded response and keeps stable addresses", async t => {
+  const { vault, session } = fixture(t);
+  fs.mkdirSync(vault.root);
+  const folders = Array.from({ length: 256 }, (_, i) => ({
+    id: "fld_" + String(i).padStart(16, "0"), createdAt: new Date(0).toISOString(),
+    name: "🌿".repeat(79) + String.fromCodePoint(0x1f300 + i),
+    parentClient: i === 255 ? null : String(i % 7).repeat(64),
+  }));
+  fs.writeFileSync(path.join(vault.root, FOLDERS_FILE), JSON.stringify({ schemaVersion: 1, revision: 3, folders, assignments: [] }));
+  const { manage } = session();
+  const frame = await manage(listFolders);
+  assert.ok(size(frame) < 115 * 1024);
+  const data = frame.result.structuredContent.data;
+  assert.equal(data.folderRevision, 3);
+  assert.equal(data.folders.length, 256);
+  assert.equal(new Set(data.folders.map(f => f.nodeId)).size, 256);
+  assert.equal(data.folders[0].parentClient, null);
+  assert.equal(data.folders[1].parentClient, "0".repeat(64));
+  assert.ok(!JSON.stringify(frame).includes("fld_0000000000000"));
+  assert.deepEqual((await manage(listFolders)).result.structuredContent.data, data);
+});
+
+test("folder DTOs expose only bounded display labels and opaque addresses; failures retain commit and CAS facts", () => {
+  const nodeId = alias.nodeId, name = "工作", base = { ok: true, changed: true, folderRevision: 6 };
+  const extra = { parentClient: "agy", folderId: "private", conversationId: "private" };
+  for (const [action, fields] of [["createFolder", { nodeId, name }], ["renameFolder", { nodeId, name }],
+    ["deleteFolder", { nodeId, releasedConversations: 5 }], ["moveConversations", { movedConversations: 2 }]]) {
+    const receipt = { ...base, action, ...fields };
+    const input = { ...receipt, ...extra, name: " 工作 ", nodeId };
+    assert.deepEqual(governanceReceiptFields(input, action), receipt);
+    assert.equal(governanceReceiptFields({ ...input, ok: false }, action).name, undefined);
+    assert.equal(governanceReceiptFields({ ...input, nodeId: "bad" }, action).name, undefined);
+  }
+  const failure = { code: "FOLDERS_WRITE_FAILED", folderRevision: 6, folderCommitted: true, dirSyncFailed: true, retryable: false };
+  assert.deepEqual(governanceReceiptFields({ ...failure, ...extra, name }), failure);
+  const data = { ok: true, action: "listFolders", folderRevision: 6, folders: [{ nodeId, name, parentClient: "agy" }] };
+  const list = id => serializeAppResult("iris_app_manage", { ...data, ...extra, folders: [{ ...extra, nodeId, name }] },
+    id, undefined, data.action);
+  assert.deepEqual(list(1).structuredContent.data, data);
+  assert.equal(list("x".repeat(256 * 1024)).structuredContent.error.code, "RESULT_TOO_LARGE");
 });
 
 test("capabilities track actual handler functions, both delete phases, and the live HTML write guard", async t => {
@@ -153,6 +232,9 @@ test("capabilities track actual handler functions, both delete phases, and the l
   const handler = t.mock.fn(() => ({ committed: true }));
   const partial = Object.assign(Object.create({ clearCache: handler }), { previewDelete: handler, setAlias: handler, patchMetadata: true });
   assert.deepEqual(GOVERNANCE_CAPABILITIES(partial), { ...zero, aliases: 1 });
+  for (const omitted of actions.slice(6)) {
+    assert.equal(GOVERNANCE_CAPABILITIES(Object.fromEntries(actions.filter(a => a !== omitted).map(a => [a.action, handler]))).folders, 0);
+  }
   const { app, manage } = session(Object.fromEntries(actions.map(a => [a.action, handler])));
   const caps = async () => (await app("open", {})).result._meta["agy-iris/governance"];
   assert.deepEqual(await caps(), makeGovernanceCapabilities());
@@ -200,6 +282,10 @@ test("each action is closed, epoch-bound and rejects all cross-action fields bef
     [confirm, { forceProtectedCrops: [0, 1, null, "true", "false", [], {}] }],
     [cache, { target: ["all", "*", "crops/*", "../thumbs", ["both"], null] }],
     [history, { scope: ["both", "CURRENT", "current ", "*", ["all"], 1, null] }],
+    [createFolder, { parentNodeId: ["inbox", "bad"], name: ["", " ", " ./bad", 5], expectedFolderRevision: [-1, 2 ** 53] }],
+    [renameFolder, { name: ["", " *", "/path", "a".repeat(81)] }],
+    [move, { nodeIds: [[], [alias.nodeId, alias.nodeId], ["root"], Array.from({ length: 65 }, (_, i) => String(i).padStart(24, "0"))],
+      targetNodeId: ["root", "", null] }],
   ]) {
     for (const [key, values] of Object.entries(fields)) for (const value of values) await invalid({ ...args, [key]: value });
   }

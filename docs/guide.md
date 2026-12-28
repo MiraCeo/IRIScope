@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# IRIScope v0.7.0 — User guide, CLI and recovery
+# IRIScope v0.7.1 — User guide, CLI and recovery
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) keeps the original, its sources and your observations together. The host can request a preview or exact region by reference instead of attaching another copy.
 
@@ -15,6 +15,8 @@ From a full checkout, use Node.js 20+ and run `npm ci` and `npm run build:app`.
 IRIS Core handles images and storage. The Host Adapter resolves the acting client from initialization, not from tool arguments. Six model tools are always available. MCP Apps on `2025-11-25` or `2026-07-28` adds 15 App-only tools and serves IRIScope UI from `ui://iris/app.html`.
 
 ## Settings and vault path resolution
+
+**Upgrading from v0.7.0:** keep the same vault and configuration. Neither needs conversion. Opening or verifying the vault does not create a folder file.
 
 **Upgrading from v0.6.5 or earlier:** note the absolute path of the vault you want to keep. The new defaults apply on every OS. Previous paths and environment names are not consulted. A newly empty gallery does not mean your images were deleted.
 
@@ -59,10 +61,21 @@ The optional `conversation-aliases.json` and `conversation-history.json` stay at
 
 ## Using IRIS Vault
 
-1. **Browse Library → Host → Session.** The full page starts at the library. One host still gets a folder. The side pane starts at **Library → current host → Current conversation**. Go up once to reach the host even before a conversation is linked; Home returns to the current conversation.
-2. **Find an image.** Root search includes hosts, conversations and Unlinked folders with host labels. Within a host, search its images and conversations. A single image can be linked on Antigravity and unlinked on Codex. Projects are filters, searchable metadata and an Overview grouping, not folders. Space-separated terms must all match.
+1. **Browse Folders.** The full page starts at the library root. Conversations start in their host inbox. The side pane opens the current conversation; go up one level to its custom folder or host. Home returns to the current conversation.
+2. **Find an image.** Root search includes custom folders, hosts, conversations and Unlinked folders. Within a host, search its remaining images and conversations, including those in its subfolders. A single image can be linked on Antigravity and unlinked on Codex. Projects are filters, searchable metadata and an Overview grouping, not folders. Space-separated terms must all match.
 3. **Read Details.** Open a source or observation to visit that host’s conversation without switching your active chat. Use the wheel or double-click to zoom, drag to pan, and Shift-drag for a region. Click an observation badge to inspect its note. Back restores the gallery. Model view previews the route and prompt; it does not send the image.
 4. **Attach from the side pane.** Drop, paste or pick images up to 100 MiB each. Add a whole image with **＋** or choose **Queue area**. Reorder up to eight entries. The composer uses host context updates where supported. Changes to navigation alone never change the recipient.
+
+### Organizing conversations
+
+1. **Create.** In **Folders**, clear search and filters. At the root or inside a host inbox, click **New folder** (an icon on narrow screens) or right-click empty space. Use a name of up to 80 characters, unique within that parent ignoring case. Custom folders cannot contain other folders.
+2. **Move.** Select 1–64 conversation cards, without including images or folders. Right-click or use **Move to…** in the selection bar. Each conversation has at most one custom folder. For example, moving an Antigravity conversation to **Vault → Work** removes it from that host’s tree. Moving it to **Vault → Antigravity → Work** keeps it in that host’s search and image count. For a selection spanning several hosts, choose a root folder or **Return to original host inbox**.
+3. **Drag.** In either view, drag conversations onto an eligible folder. Drop a filed conversation on its original host card or host breadcrumb to return it to that inbox. Ctrl/Cmd+C, V and X do not copy, paste or cut folders or conversations.
+4. **Rename or delete.** Click the pencil on the card or breadcrumb, slow-click the title, press F2 or use the card menu. For **Delete folder**, check the name and parent before confirming; **Cancel** has focus. This returns all conversations to their original host inboxes and removes only the folder, never images, notes, aliases or Sent history.
+
+Custom folders appear first. Empty folders and emptied host inboxes remain available without filters. Each folder counts distinct images, so one image linked to several conversations counts just once in that folder. **Overview**, **All images**, client filters, Details and the model tools still use the original sources.
+
+The vault shares its folder layout in `conversation-folders.json` (up to 256 folders and 8,192 assignments, 4 MiB total). Include it in backups. If someone else changes the layout, **Refresh** and review the result before saving again or reselecting conversations. An older server may provide browsing without folder controls.
 
 ### Selecting and opening cards
 
@@ -76,9 +89,9 @@ In both views, **click once to select** an image or folder. Selection is immedia
 | Navigate Folders | Alt+← / Alt+→ go back / forward; Alt+↑ goes up. On macOS use `Cmd+[` / `Cmd+]` and `Cmd+↑`. |
 | Select the page or clear it | Ctrl/Cmd+A selects all cards on the current page. Click empty space to clear. Right-click empty space for these commands and **Refresh current view**. |
 | Space | Full page: toggle selection of the active card. Connected side pane: add missing whole images to the queue, or remove them if all are already queued. |
-| Rename or review deletion | F2 renames one image or conversation folder. Delete or `Cmd+Backspace` opens a deletion review for selected images. Neither action changes the external source file. |
+| Rename or review deletion | F2 renames one image, conversation or custom folder. Delete or `Cmd+Backspace` opens a confirmation for one custom folder or for selected image records. |
 
-Among folders, only conversations can be renamed. Clearing a local alias restores the automatic name without changing the ID. Host and Unlinked folders cannot be renamed. In Details, edit the user title, summary, tags or projects. Model updates preserve a nonempty user-written summary.
+Clearing a conversation alias restores the automatic name without changing the ID. Host and Unlinked folders cannot be renamed. In Details, edit the user title, summary, tags or projects. Model updates preserve a nonempty user-written summary.
 
 ### Reuse sent items
 
@@ -187,7 +200,7 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 
 ## Build and testing
 
-`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 35 manifest releases, 24 vault writers and two pre-manifest cases (109 total).
+`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 36 manifest releases, 25 vault writers and two pre-manifest cases (113 total).
 
 ### Offline browser tests
 
@@ -206,6 +219,7 @@ node test/browser/edge-ux-check.mjs
 - **Settings conflict or invalid config:** reopen Settings after a concurrent edit. Back up malformed or newer-schema config files before repairing them. Reconnect disconnected storage or pick the intended vault in Settings.
 - **Uncertain upload status:** click **Check archive status** on the upload row to re-verify the same upload ID without re-uploading or duplicating counts. On `VAULT_BUSY`, wait for other writers to finish. `UPLOAD_RECEIPT_STALE` means the old receipt no longer proves that record exists. It cannot reattach a later import.
 - **Verification:** `node src/cli.mjs verify` is read-only. Inspect the JSON on stdout even on exit 1: a missing vault (`VAULT_NOT_FOUND`) or unsafe managed entry (`UNSAFE_VAULT_ENTRY`) produces `ok:false` and `errors`. Configuration and root-path safety failures go to stderr instead.
+- **Custom folders:** `FOLDERS_INVALID` in verification warnings means the layout is malformed. The gallery falls back to the host tree without overwriting the file. Stop writers and back up the file before restoring a known good copy. Rebuilding the image index does not restore folder assignments. `FOLDERS_UNREADABLE` or `UNSAFE_VAULT_ENTRY` fails verification. If a write reports `folderCommitted:true` and `dirSyncFailed:true`, the replacement took place; check the result and storage rather than repeating the operation.
 - **Sent history:** A missing file is normal. `HISTORY_INVALID` in `warnings` means the file contents are invalid. Verification and ordinary reads do not replace them. Back up the file first; only **Clear all sent history** can reset a malformed regular file, discarding every conversation’s history. `HISTORY_UNREADABLE` or `UNSAFE_VAULT_ENTRY` fails verification instead. Resolve access or file safety issues offline before trying again.
 - **History clear failed:** On `CONVERSATION_REQUIRED`, reconnect to the intended conversation. For `HISTORY_WRITE_FAILED` with `committed:true` and `dirSyncFailed:true`, the file was replaced but directory sync failed. Keep the receipt and verify the result instead of repeating the clear.
 - **Recovery before retry:** Check `lockReleased:false` first. Stop all processes using the vault and resolve stranded locks offline before `rebuild-index`. Preserve the receipt. Do not retry automatically if `pendingRecovery:true` or `retryable:false`. For `CACHE_BUSY`, `OUTPUT_EXPIRED` or `RENDER_FAILED`, retry rendering only when retryable and `retryBy:"sha256"`: use the returned SHA after any `retryAfterMs`, never the original path.
@@ -215,7 +229,7 @@ node test/browser/edge-ux-check.mjs
 
 ### Interrupted deployment
 
-Managed installations (including upgrades from v0.1.3–v0.6.5) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
+Managed installations (including upgrades from v0.1.3–v0.7.0) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

@@ -212,7 +212,7 @@ export function albumGroup({ groupKey, groupLabel, sortMs }, groupBy, now = Date
   return { key, label: key === day(today) ? t("昨天") : date.toLocaleDateString(languageTag(), { dateStyle: "long" }) };
 }
 
-function clientDisplayLabel(client, fallback = client) {
+export function clientDisplayLabel(client, fallback = client) {
   return client === "agy" ? "Antigravity" : client === "codex" ? "Codex" : client === "cli" ? "CLI" : fallback;
 }
 
@@ -293,6 +293,12 @@ function bindOpen(tile, main, select, open) {
 export function folderCard(item, { enter, select, showHost }) {
   const tile = el("article", "tile folder"), main = el("button", "tile-open");
   tile.dataset.id = item.nodeId;
+  if (item.kind === "custom" || item.kind === "client") {
+    tile.dataset.dropTarget = item.nodeId;
+    tile.dataset.dropKind = item.kind;
+    if (item.kind === "custom") tile.dataset.parentClient = item.parentClient ?? "";
+    else tile.dataset.dropClient = item.client;
+  }
   const open = () => enter(item);
   bindOpen(tile, main, select, open);
   const frame = el("span", "tile-frame"), mosaic = el("span", "tile-mosaic");
@@ -318,7 +324,8 @@ export function folderCard(item, { enter, select, showHost }) {
   const info = el("span", "tile-meta");
   const label = el("bdi", "tile-title", () => folderName(item));
   bind(label, "title", () => folderName(item));
-  const stats = el("span", "tile-info", msg("{0} 张 · {1}", item.count, () => stamp(item.activity)));
+  const stats = el("span", "tile-info", item.kind === "custom" && !item.count
+    ? msg("空文件夹") : msg("{0} 张 · {1}", item.count, () => stamp(item.activity)));
   bind(stats, "title", msg("最近活跃 · {0}", () => stamp(item.activity, true)));
   info.append(label, stats);
   if (item.conversationId) {

@@ -5,7 +5,7 @@ import test from "node:test";
 import { extractHistoricalFiles, parseBatchBlobs, parseLsTreeZ } from "./fixtures/historical-deployment.mjs";
 import { temp } from "./fixtures/upgrade-stratification.mjs";
 import { allDeploymentUpgradeCases, allUpgradeCases, CORE_DEPLOYMENT_ANCHORS, CORE_UPGRADE_ANCHORS,
-  deploymentUpgradeCases, historicalMatrix, resolveUpgradeMatrixMode, selectCoreCases, upgradeCases } from "./upgrade-vault.mjs";
+  deploymentUpgradeCases, historicalMatrix, release070Rev, resolveUpgradeMatrixMode, selectCoreCases, upgradeCases } from "./upgrade-vault.mjs";
 
 const a = "a".repeat(40), b = "b".repeat(40);
 const entry = (name, oid = a, mode = "100644", type = "blob") => mode + " " + type + " " + oid + "\t" + name + "\0";
@@ -162,15 +162,16 @@ test("only an unset matrix defaults to core; invalid settings fail closed", () =
   }
 });
 
-test("independent release oracle covers exactly 35 manifest releases, 24 writers and all 109 axis/version pairs", () => {
+test("independent release oracle covers exactly 36 manifest releases, 25 writers and all 113 axis/version pairs", () => {
   const patches = (minor, first, last) => Array.from({ length: last - first + 1 }, (_, i) => "0." + minor + "." + (first + i));
-  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 9), ...patches(6, 0, 5)];
-  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8), ...patches(5, 0, 9), ...patches(6, 0, 5)];
-  const recent = ["0.6.3", "0.6.4", "0.6.5"];
+  const writers = ["0.3.2", ...patches(4, 2, 8), ...patches(5, 0, 9), ...patches(6, 0, 5), "0.7.0"];
+  const installers = ["0.1.3", ...patches(2, 0, 5), ...patches(3, 0, 2), ...patches(4, 0, 8),
+    ...patches(5, 0, 9), ...patches(6, 0, 5), "0.7.0"];
+  const recent = ["0.6.4", "0.6.5", "0.7.0"];
   const coreWriters = ["0.3.2", "0.4.2", ...recent];
   const coreInstallers = ["0.1.3", "0.2.0", "0.3.2", "0.4.0", ...recent];
-  assert.equal(installers.length, 35);
-  assert.equal(writers.length, 24);
+  assert.equal(installers.length, 36);
+  assert.equal(writers.length, 25);
   const expected = [
     ...["0.1.2", ...installers].map(version => ["deployment", version]),
     ...["governance", "recovery", "rollback"].flatMap(axis => writers.map(version => [axis, version])),
@@ -178,7 +179,7 @@ test("independent release oracle covers exactly 35 manifest releases, 24 writers
   ];
   const actual = Object.entries(historicalMatrix).flatMap(([axis, cases]) =>
     cases.map(({ version }) => [axis, version]));
-  assert.equal(actual.length, 109);
+  assert.equal(actual.length, 113);
   assert.deepEqual(actual.sort(), expected.sort());
   assert.deepEqual(versions(allUpgradeCases), writers);
   assert.deepEqual(versions(allDeploymentUpgradeCases), installers);
@@ -188,7 +189,9 @@ test("independent release oracle covers exactly 35 manifest releases, 24 writers
   assert.deepEqual(versions(upgradeCases), full ? writers : coreWriters);
   assert.deepEqual(versions(deploymentUpgradeCases), full ? installers : coreInstallers);
   const revs = new Map(allDeploymentUpgradeCases.map(({ version, rev }) => [version, rev]));
-  assert.equal(new Set(revs.values()).size, 35);
+  assert.equal(new Set(revs.values()).size, 36);
+  assert.equal(release070Rev, "39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2");
+  assert.equal(revs.get("0.7.0"), release070Rev);
   assert.equal(revs.get("0.6.5"), "23541c47b1a032e6ca6717187daa913d31d2d321");
   assert.equal(revs.get("0.6.4"), "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71");
   assert.equal(revs.get("0.6.3"), "048cc1332b389937c069b14e5900996d25ad5e09");

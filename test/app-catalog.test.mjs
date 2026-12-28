@@ -7,7 +7,12 @@ import { PNG } from "pngjs";
 import { fixture, seen } from "./index-fixture.mjs";
 import { IrisVault } from "../src/vault.mjs";
 import { getAppImage } from "../src/app-images.mjs";
-import { appIndex, configureCatalogForTest, detailNodeIssuer, resolveConversationNode } from "../src/app-catalog.mjs";
+import {
+  appIndex, configureCatalogForTest, detailNodeIssuer, issueCustomFolderNodes, resolveConversationNode, resolveCustomFolderNode,
+} from "../src/app-catalog.mjs";
+import {
+  createCustomFolderLocked, deleteCustomFolderLocked, moveConversationsLocked, renameCustomFolderLocked,
+} from "../src/conversation-folders.mjs";
 import { all, album, folders, byName, deep, obs, shas, setup } from "./fixtures/app-catalog-fixtures.mjs";
 
 async function childrenOf(list, client = "agy") {
@@ -141,7 +146,7 @@ test("root lists only hosts, while mixed root search sorts matching hosts and co
       const first = await list(args);
       const second = await list({ ...args, snapshotId: first.snapshotId, offset: first.nextOffset });
       for (const page of [first, second]) {
-        assert.deepEqual(page.groupCounts, { clients: 3, conversations: 0, unlinked: 0 });
+        assert.deepEqual(page.groupCounts, { custom: 0, clients: 3, conversations: 0, unlinked: 0 });
       }
       const entries = [...first.items, ...second.items];
       assert.ok(entries.every(row => row.kind === "client" && row.group === "clients"));
@@ -153,7 +158,7 @@ test("root lists only hosts, while mixed root search sorts matching hosts and co
     }
   }
   const mixed = await list({ ...folders, ...byName, query: "命中" });
-  assert.deepEqual(mixed.groupCounts, { clients: 2, conversations: 2, unlinked: 0 });
+  assert.deepEqual(mixed.groupCounts, { custom: 0, clients: 2, conversations: 2, unlinked: 0 });
   assert.deepEqual(mixed.items.map(i => i.name), ["命中1", "命中2", "命中3", "命中10"]);
 });
 
@@ -188,10 +193,10 @@ test("host groupCounts count filtered folders, not members or page rows, and kee
   const first = await list(args);
   const next = offset => list({ ...args, snapshotId: first.snapshotId, offset });
   const pages = [first, await next(1), await next(2)];
-  for (const page of pages) assert.deepEqual(page.groupCounts, { clients: 0, conversations: 2, unlinked: 1 });
+  for (const page of pages) assert.deepEqual(page.groupCounts, { custom: 0, clients: 0, conversations: 2, unlinked: 1 });
   assert.deepEqual(pages.map(({ items: [item] }) => [item.group, item.count]),
     [["conversations", 1], ["conversations", 3], ["unlinked", 2]]);
-  assert.deepEqual((await list({ ...args, tag: "absent" })).groupCounts, { clients: 0, conversations: 0, unlinked: 0 });
+  assert.deepEqual((await list({ ...args, tag: "absent" })).groupCounts, { custom: 0, clients: 0, conversations: 0, unlinked: 0 });
   assert.equal((await list({ ...all, nodeId })).groupCounts, undefined);
 });
 
@@ -248,6 +253,121 @@ test("current scope always issues the host crumb, including before linking on a 
   const parent = await list({ ...folders, nodeId: start.breadcrumbs[1].nodeId });
   assert.equal(parent.nodeMissing, undefined);
   assert.equal(parent.total, 0);
+});
+
+test("folder rollups deduplicate shared images, isolate host facets and reuse note links across moves", async t => {
+  const { list, vault, note, keys } = setup(t, [
+    { clients: ["agy", "codex"] }, { clients: ["codex"] }, { clients: ["codex"] }, {}, {},
+  ]);
+  const latest = "2026-12-27T12:00:00.000Z";
+  const codex = { client: "codex", conversationId: "A" };
+  note(0, ["A", { conversationId: "B", recordedAt: latest }, codex, "hosted"]);
+  note(1, [codex]);
+  // No note for image 2: it must still count toward the Codex inbox.
+  note(3);
+  note(4, ["free"]);
+  await list(folders);
+  const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc");
+  vault.withLock(() => {
+    const shared = createCustomFolderLocked(vault.root, { name: "Shared", expectedFolderRevision: 0 });
+    const local = createCustomFolderLocked(vault.root, { name: "Local", parentClient: "agy", expectedFolderRevision: 1 });
+    moveConversationsLocked(vault.root, { targetFolderId: shared.folderId, expectedFolderRevision: 2,
+      conversations: [codex, { client: "agy", conversationId: "A" }, { client: "agy", conversationId: "B" }] });
+    moveConversationsLocked(vault.root, { targetFolderId: local.folderId, expectedFolderRevision: 3,
+      conversations: [{ client: "agy", conversationId: "hosted" }] });
+  });
+  const top = await list({ ...folders, ...byName });
+  assert.deepEqual(top.groupCounts, { custom: 1, clients: 2, conversations: 0, unlinked: 0 });
+  assert.deepEqual(top.items.map(i => [i.name, i.count]), [["Shared", 2], ["Antigravity", 3], ["Codex", 1]]);
+  const [shared, agyHost, codexHost] = top.items;
+  assert.equal(shared.conversationCount, 3);
+  assert.equal(shared.activity, latest);
+  assert.deepEqual(shas({ items: shared.covers }), keys.slice(0, 2));
+  for (const [host, expected] of [[agyHost, [keys[0], keys[3], keys[4]]], [codexHost, [keys[2]]]]) {
+    assert.deepEqual(shas(await list({ ...all, nodeId: host.nodeId })), expected);
+  }
+  for (const [client, count, conversations] of [["agy", 1, 2], ["codex", 2, 1]]) {
+    const [row] = (await list({ ...folders, client })).items;
+    assert.deepEqual([row.nodeId, row.count, row.conversationCount], [shared.nodeId, count, conversations]);
+    assert.equal((await list({ ...folders, nodeId: shared.nodeId, client })).total, conversations);
+  }
+  const inside = await list({ ...folders, nodeId: agyHost.nodeId });
+  assert.deepEqual(inside.items.map(i => i.group), ["custom", "conversations", "unlinked"]);
+  assert.equal(inside.items[1].inCustomFolder, false);
+  assert.equal((await list({ ...folders, query: "Local" })).items[0].nodeId, inside.items[0].nodeId);
+  const assigned = (await list({ ...folders, nodeId: shared.nodeId })).items;
+  assert.equal(assigned.length, 3);
+  assert.ok(assigned.every(i => i.inCustomFolder && i.parentFolderNodeId === shared.nodeId));
+  assert.equal(reads.mock.callCount(), 0);
+});
+
+test("empty folders keep their parent host reachable; deleted folders return its path for both views", async t => {
+  const { vault, list, rpc } = setup(t, []);
+  const start = await list({});
+  assert.equal((await list(folders)).total, 0);
+  const { folderId } = vault.withLock(() => createCustomFolderLocked(vault.root, {
+    name: "Empty", parentClient: "codex", expectedFolderRevision: 0,
+  }));
+  assert.equal((await rpc({ snapshotId: start.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  const [host] = (await list(folders)).items;
+  assert.equal(host.client, "codex");
+  assert.equal(host.count, 0);
+  assert.equal((await list({ ...all, nodeId: host.nodeId })).nodeMissing, undefined);
+  const [empty] = (await list({ ...folders, nodeId: host.nodeId })).items;
+  assert.deepEqual([empty.name, empty.count, empty.conversationCount, empty.covers, empty.activity], ["Empty", 0, 0, [], null]);
+  assert.deepEqual((await list({ ...folders, query: "empty" })).items, [empty]);
+  for (const facet of [{ tag: "other" }, { client: "codex" }, { project: "P" }, { noteStatus: "none" }]) {
+    assert.equal((await list({ ...folders, query: "empty", ...facet })).total, 0);
+  }
+  for (const view of [folders, all]) assert.equal((await list({ ...view, nodeId: empty.nodeId })).nodeMissing, undefined);
+  vault.withLock(() => deleteCustomFolderLocked(vault.root, { folderId, expectedFolderRevision: 1 }));
+  for (const view of [folders, all]) {
+    const page = await list({ ...view, nodeId: empty.nodeId });
+    assert.equal(page.nodeMissing, true);
+    assert.deepEqual(page.breadcrumbs.map(i => i.nodeId), ["root", host.nodeId]);
+    assert.equal((await list({ ...view, nodeId: host.nodeId })).nodeMissing, true);
+  }
+});
+
+test("a folder rename fences every dependent snapshot, not the unscoped image wall", async t => {
+  const { vault, list, rpc, note } = setup(t, [{}, {}]);
+  note(0, ["A"]);
+  note(1, ["A"]);
+  const { folderId } = vault.withLock(() => createCustomFolderLocked(vault.root, {
+    name: "Original", expectedFolderRevision: 0,
+  }));
+  const [custom, host] = (await list(folders)).items;
+  const [conversation] = (await list({ ...folders, nodeId: host.nodeId })).items;
+  const plain = await list(all);
+  const replays = [];
+  for (const args of [{}, folders, { ...all, nodeId: conversation.nodeId },
+    ...[host, custom].flatMap(({ nodeId }) => [{ ...folders, nodeId }, { ...all, nodeId }])]) {
+    const page = await list(args, "A");
+    assert.equal(page.folderRevision, 1);
+    replays.push({ ...args, snapshotId: page.snapshotId });
+  }
+  vault.withLock(() => renameCustomFolderLocked(vault.root, { folderId, name: "Renamed", expectedFolderRevision: 1 }));
+  for (const args of replays) {
+    assert.equal((await rpc(args, "A")).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
+  }
+  assert.deepEqual((await list({ ...all, snapshotId: plain.snapshotId })).items, plain.items);
+  const [renamed] = (await list(folders)).items;
+  assert.equal(renamed.name, "Renamed");
+  assert.equal(renamed.nodeId, custom.nodeId);
+});
+
+test("issuing a full folder batch under pressure retains every token and active conversation proofs", async t => {
+  t.after(configureCatalogForTest({ maxLibraryNodes: 1 }));
+  const { vault, list, note } = setup(t, [{}]);
+  note(0, ["A", "B"]);
+  const inside = await childrenOf(list);
+  const page = await list({ ...inside, limit: 1 });
+  const batch = Array.from({ length: 256 }, (_, i) => ({ id: "fld_" + String(i).padStart(16, "0"), parentClient: null }));
+  const ids = issueCustomFolderNodes(vault, batch.values());
+  assert.deepEqual(ids.map(id => resolveCustomFolderNode(vault, id)), batch.map(folder => folder.id));
+  assert.equal(resolveConversationNode(vault, page.items[0].nodeId).conversationId, page.items[0].conversationId);
+  const next = await list({ ...inside, snapshotId: page.snapshotId, offset: 1 });
+  assert.equal(resolveConversationNode(vault, next.items[0].nodeId).conversationId, next.items[0].conversationId);
 });
 
 test("cold search inside an issued host uses only the normalized index projection until deep hits are needed", async t => {
@@ -827,13 +947,13 @@ test("24/48 page defaults and the actual 256 KiB frame cap apply before returnin
   assert.deepEqual((await list({ ...inside, snapshotId: first.snapshotId })).items, first.items);
 });
 
-test("folder sort uses all candidates, not just the current page; equal counts break on SHA", async t => {
+test("folder sort uses all candidates, not just the current page; equal counts break on collated name before SHA", async t => {
   const { list, note } = setup(t, [
     { clients: ["宿主10"], lastSeenAt: "2026-12-20" }, { clients: ["宿主2"], lastSeenAt: "2026-12-21" },
     { clients: ["宿主2"], lastSeenAt: "2026-12-22" }, { clients: ["宿主1"], lastSeenAt: "invalid" },
   ]);
   for (let i = 0; i < 4; i++) note(i);
-  for (const [sortBy, asc, desc] of [["count", "102", "210"], ["name", "021", "120"], ["activity", "120", "210"]]) {
+  for (const [sortBy, asc, desc] of [["count", "012", "201"], ["name", "021", "120"], ["activity", "120", "210"]]) {
     for (const [order, expected] of [["asc", asc], ["desc", desc]]) {
       const args = { ...folders, sortBy, order, limit: 1 };
       const page = await list(args);

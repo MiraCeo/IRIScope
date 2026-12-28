@@ -2,6 +2,15 @@
 
 Notable changes to [IRIScope](https://github.com/MiraCeo/IRIScope).
 
+## [0.7.1] - 2026-12-28
+
+### Added
+
+- Organize conversations in one level of custom folders. Root folders accept conversations from any host; folders inside a host accept only that host’s conversations. Select up to 64 conversations and choose **Move to…**, or drag them in the full gallery or side pane.
+- Rename folders in place or delete one to return its conversations to their host inboxes. No image, note, alias or Sent history is deleted. Overview, original sources and model searches are unchanged.
+- Five App-only actions on `iris_app_manage` and an optional `conversation-folders.json` companion. Changes are checked against the selected revision; concurrent edits require review. Activity logs omit folder names, hosts and conversation IDs.
+- Upgrade coverage through v0.7.0: 36 manifest releases, 25 vault writers and 113 cases including pre-manifest migration and rollback.
+
 ## [0.7.0] - 2026-12-28
 
 ### Changed
@@ -466,6 +475,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.7.1]: https://github.com/MiraCeo/IRIScope/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MiraCeo/IRIScope/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/MiraCeo/IRIScope/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/MiraCeo/IRIScope/compare/v0.6.3...v0.6.4

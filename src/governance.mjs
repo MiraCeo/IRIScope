@@ -5,7 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeAliasLabel } from "./conversation-aliases.mjs";
+import { normalizeFolderName } from "./conversation-folders.mjs";
 import { fold } from "./index-query.mjs";
+import { validClientId } from "./vault-schema.mjs";
 import {
   atomicWriteFile, InvalidParamsError, managedPath, physicalKey, requireVaultLock, sha256Buffer, validateAppParameter,
 } from "./shared.mjs";
@@ -43,6 +45,16 @@ const actions = {
     forceProtectedCrops: { type: "boolean", default: false } },
   clearCache: { target: { type: "string", enum: targets } },
   clearHistory: { scope: { type: "string", enum: historyScopes } },
+  listFolders: {},
+  createFolder: { parentNodeId: { type: "string", pattern: "^(?:root|[A-Za-z0-9_-]{24})$" },
+    expectedFolderRevision: count, name: { type: "string", pattern: labelPattern } },
+  renameFolder: { nodeId: { type: "string", pattern: nodeId.source }, expectedFolderRevision: count,
+    name: { type: "string", pattern: labelPattern } },
+  deleteFolder: { nodeId: { type: "string", pattern: nodeId.source }, expectedFolderRevision: count },
+  moveConversations: {
+    nodeIds: { type: "array", minItems: 1, maxItems: 64, items: { type: "string", pattern: nodeId.source } },
+    targetNodeId: { type: "string", pattern: "^(?:inbox|[A-Za-z0-9_-]{24})$" }, expectedFolderRevision: count,
+  },
 };
 
 // Publish the same closed branches we validate. Top-level properties also let
@@ -100,14 +112,26 @@ export function validateGovernanceArgs(args) {
     validateAppParameter(label, actions.setAlias.label, "iris_app_manage.label");
     return { ...args, label };
   }
+  if (args.action === "createFolder" || args.action === "renameFolder") {
+    const name = normalizeFolderName(args.name);
+    validateAppParameter(name, actions.createFolder.name, "iris_app_manage.name");
+    return { ...args, name };
+  }
+  if (args.action === "moveConversations" && new Set(args.nodeIds).size !== args.nodeIds.length) {
+    throw new InvalidParamsError("Duplicate conversation node");
+  }
   // Do not mutate the request, or inherit an opt-in from a prototype.
   return args.action === "confirmDelete" ? { forceProtectedCrops: false, ...args } : { ...args };
 }
 
+const folderActions = ["listFolders", "createFolder", "renameFolder", "deleteFolder", "moveConversations"];
+const installed = (handlers, action) => !!handlers && Object.hasOwn(handlers, action) && typeof handlers[action] === "function";
+const foldersEnabled = handlers => folderActions.every(action => installed(handlers, action));
+
 export function governanceHandler(handlers, action) {
-  if (branches.has(action) && handlers && Object.hasOwn(handlers, action) && typeof handlers[action] === "function") {
-    return handlers[action];
-  }
+  if (!branches.has(action) || !installed(handlers, action)) return;
+  if (folderActions.includes(action) && !foldersEnabled(handlers)) return;
+  return handlers[action];
 }
 
 export function GOVERNANCE_CAPABILITIES(handlers) {
@@ -116,6 +140,7 @@ export function GOVERNANCE_CAPABILITIES(handlers) {
     aliases: Number(has("setAlias")), metadata: Number(has("patchMetadata")),
     delete: Number(has("previewDelete") && has("confirmDelete")), cacheClear: Number(has("clearCache")),
     historyClear: Number(has("clearHistory")),
+    folders: Number(foldersEnabled(handlers)),
   };
 }
 
@@ -125,15 +150,29 @@ export const GOVERNANCE_ERROR_CODES = Object.freeze([
   "VAULT_LOCK_REQUIRED", "LOCK_RECOVERY_REQUIRED", "PENDING_RECOVERY", "UNSAFE_VAULT_ENTRY",
   "GENERATIONS_INVALID", "GENERATION_WRITE_FAILED", "IMAGE_NOT_FOUND", "NOTE_COMMIT_FAILED",
   "ALIAS_CONFLICT", "INVALID_ALIAS_NODE", "ALIASES_INVALID", "ALIASES_LIMIT", "ALIASES_WRITE_FAILED", "ALIASES_UNREADABLE",
+  "FOLDER_CONFLICT", "INVALID_FOLDER_NODE", "FOLDER_NAME_EXISTS", "FOLDER_SCOPE_MISMATCH",
+  "FOLDERS_INVALID", "FOLDERS_LIMIT", "FOLDERS_WRITE_FAILED", "FOLDERS_UNREADABLE",
   "CONVERSATION_REQUIRED", "HISTORY_INVALID", "HISTORY_WRITE_FAILED", "HISTORY_UNREADABLE",
   "METADATA_CONFLICT", "NOTE_CONFLICT", "DELETE_TOKEN_EXPIRED", "DELETE_TOKEN_INVALID", "DELETE_CONFLICT",
   "DELETE_PREVIEW_TOO_LARGE", "DELETE_PENDING", "DELETE_RECOVERY_REQUIRED",
   "DELETE_BUSY", "DELETE_FAILED", "CACHE_BUSY", "CACHE_CLEAR_FAILED", "CACHE_CLEAR_PARTIAL", "CACHE_UNSAFE",
 ]);
 
-// A fixed-size projection for both completed writes and errors after a commit.
-// Only a successful setAlias receipt can return its bounded, stored label.
-// Never include it on failures, in logs, or for any other action.
+// The only multi-row governance read. Project it separately from committed
+// writes so it remains subject to the page budget, including the caller's id.
+export function folderListFields(source) {
+  const { folderRevision, folders } = source;
+  if (source.ok !== true || source.action !== "listFolders" || !Number.isSafeInteger(folderRevision) ||
+      folderRevision < 0 || !Array.isArray(folders) || folders.length > 256) throw governanceError("FOLDERS_INVALID");
+  return { ok: true, action: "listFolders", folderRevision, folders: folders.map(row => {
+    if (typeof row.nodeId !== "string" || !nodeId.test(row.nodeId) ||
+        !(row.parentClient === null || validClientId(row.parentClient))) throw governanceError("FOLDERS_INVALID");
+    return { nodeId: row.nodeId, name: normalizeFolderName(row.name), parentClient: row.parentClient };
+  }) };
+}
+
+// Fixed-size projection for completed writes and errors after a commit.
+// Stored labels/names are returned only by their successful edit actions.
 export function governanceReceiptFields(source = {}, action) {
   const out = {};
   if (!source || typeof source !== "object") return out;
@@ -147,6 +186,14 @@ export function governanceReceiptFields(source = {}, action) {
   if (action === "clearHistory" && source.action === action && source.ok === true && historyScopes.includes(source.scope)) {
     Object.assign(out, { ok: true, action, scope: source.scope });
   }
+  if (source.ok === true && source.action === action) {
+    if (action === "moveConversations") Object.assign(out, { ok: true, action });
+    if (["createFolder", "renameFolder", "deleteFolder"].includes(action) &&
+        typeof source.nodeId === "string" && nodeId.test(source.nodeId)) {
+      Object.assign(out, { ok: true, action, nodeId: source.nodeId });
+      if (action !== "deleteFolder") out.name = normalizeFolderName(source.name);
+    }
+  }
   if (action === "clearCache" && source.action === action && source.ok === true && targets.includes(source.target)) {
     Object.assign(out, { ok: true, action });
     for (const name of ["crops", "thumbs"]) {
@@ -158,13 +205,14 @@ export function governanceReceiptFields(source = {}, action) {
       }
     }
   }
-  for (const key of ["committed", "aliasCommitted", "metadataCommitted", "noteCommitted", "archiveCommitted",
+  for (const key of ["committed", "aliasCommitted", "folderCommitted", "metadataCommitted", "noteCommitted", "archiveCommitted",
     "deleteCommitted", "deleted", "blobDeleted", "noteDeleted", "noteRemoved", "cacheClearCommitted", "cacheCleared", "indexUpdated", "pendingRecovery",
     "recoveryRequired", "lockReleased", "vaultLockReleased", "configLockReleased", "dirSyncFailed", "retryable",
     "partial", "changed", "summaryApplied"]) {
     if (typeof source[key] === "boolean") out[key] = source[key];
   }
-  for (const key of ["revision", "aliasRevision", "deleteGen", "cropGen", "thumbGen", "retryAfterMs",
+  for (const key of ["revision", "aliasRevision", "folderRevision", "releasedConversations", "movedConversations",
+    "deleteGen", "cropGen", "thumbGen", "retryAfterMs",
     "bytes", "deletedBytes", "freedBytes", "clearedBytes", "removedBytes", "removedFiles", "clearedFiles", "skippedFiles",
     "cleared", "clearedEntries", "clearedConversations", "removed", "skipped", "protectedCrops"]) {
     if (out.action === "confirmDelete" && key === "bytes") continue; // log only

@@ -1,5 +1,5 @@
 import { bind, errorLabel, key, languageTag, msg, setText } from "./i18n.mjs";
-import { folderName } from "./gallery.mjs";
+import { clientDisplayLabel, folderName } from "./gallery.mjs";
 import { dismissPreview } from "./hover-preview.mjs";
 import { button, composing, el, formatBytes } from "./ui.mjs";
 
@@ -95,21 +95,39 @@ export function editDialog(dialog, title, fields, close, ...controls) {
   return { status, cancel, save };
 }
 
+const revisionValid = n => Number.isSafeInteger(n) && n >= 0;
+function pencil(target, title, edit) {
+  const rename = button("pencil", title, edit);
+  rename.className += " alias-rename";
+  rename.setAttribute("aria-haspopup", "dialog");
+  target.append(rename);
+}
+
+function nameKeys(dialog, input, submit) {
+  let held;
+  input.onkeyup = e => { if (e.key === "Enter") held = false; };
+  input.onblur = () => { held = false; };
+  input.onkeydown = e => {
+    if (e.key !== "Enter" || composing(e) || e.repeat || held) return;
+    held = true;
+    return submit();
+  };
+  // Native button activation also repeats while Enter is held.
+  dialog.onkeydown = e => { if (e.key === "Enter" && e.repeat) e.preventDefault(); };
+  input.select();
+}
+
 // Keep each draft tied to the issued node and the revision of the page that
 // displayed it, not the host's current conversation or a later page.
 export function createAliasEditor(call, notify, refresh) {
   let active;
-  const revisionValid = n => Number.isSafeInteger(n) && n >= 0;
   const conversation = item => item.nodeId && (item.kind === "issued" ? item.type : item.kind) === "conversation";
   function close() {
     active?.abort();
   }
   function add(target, item, revision) {
     if (!revisionValid(revision) || item.kind && !conversation(item)) return;
-    const rename = button("pencil", msg("重命名对话"), () => edit(item, revision));
-    rename.className += " alias-rename";
-    rename.setAttribute("aria-haspopup", "dialog");
-    target.append(rename);
+    pencil(target, msg("重命名对话"), () => edit(item, revision));
   }
 
   function edit(item, expectedAliasRevision) {
@@ -138,17 +156,7 @@ export function createAliasEditor(call, notify, refresh) {
     clear.onclick = () => { input.value = ""; input.focus(); };
     latest.onclick = () => run(true);
     save.onclick = () => run(false);
-    let held;
-    input.onkeyup = e => { if (e.key === "Enter") held = false; };
-    input.onblur = () => { held = false; };
-    input.onkeydown = e => {
-      if (e.key !== "Enter" || composing(e) || e.repeat || held) return;
-      held = true;
-      return run(false);
-    };
-    // Native button activation also repeats while Enter is held.
-    dialog.onkeydown = e => { if (e.key === "Enter" && e.repeat) e.preventDefault(); };
-    input.select();
+    nameKeys(dialog, input, save.onclick);
 
     let baseline = (item.alias ?? "").trim();
     async function run(read) {
@@ -193,6 +201,192 @@ export function createAliasEditor(call, notify, refresh) {
     }
   }
   return { add, edit, close };
+}
+
+function folderNotice(receipt, code) {
+  if (receipt?.lockReleased === false || code === "LOCK_RECOVERY_REQUIRED" || code === "LOCK_RELEASE_FAILED") return msg(lockFailure);
+  if (receipt?.dirSyncFailed) return msg("文件夹更改已保存，但目录同步失败，请检查磁盘状态。");
+  if (receipt?.folderCommitted) return msg("文件夹更改已保存，请刷新查看最新结果。");
+}
+
+// The selection and revision are one snapshot. Only a named draft can
+// explicitly adopt a newer revision; moves and deletes require reselection.
+export function createFolderManager(call, notify, refresh) {
+  let active;
+  const close = () => active?.abort();
+  function begin(revision, title, fields, opener, onLock) {
+    if (active || !revisionValid(revision)) return;
+    dismissPreview();
+    const { signal } = active = new AbortController();
+    const dialog = title ? el("dialog") : null;
+    const input = fields.find(field => field.tagName === "INPUT");
+    const latest = el("button", "btn alias-refresh", msg("刷新"));
+    latest.hidden = true;
+    const ui = dialog && editDialog(dialog, title, fields, close, latest);
+    signal.onabort = () => {
+      active = null;
+      dialog?.close();
+      dialog?.remove();
+    };
+    if (ui) {
+      ui.cancel.onclick = () => {
+        if (ui.cancel.disabled || signal.aborted) return;
+        close();
+        opener?.focus({ preventScroll: true });
+      };
+      latest.onclick = () => {
+        if (!signal.aborted && !latest.disabled) {
+          close();
+          return refresh();
+        }
+      };
+    }
+    let busy = false;
+    async function run(args, done) {
+      const read = args.action === "listFolders";
+      if (signal.aborted || busy || !read && !latest.hidden) return;
+      busy = true;
+      latest.disabled = true;
+      if (input) input.readOnly = true;
+      if (ui) {
+        ui.save.disabled = true;
+        ui.cancel.disabled = !read;
+      }
+      onLock?.(true);
+      let notice;
+      try {
+        const result = await call("manage", args, signal);
+        if (signal.aborted) return;
+        notice = folderNotice(result);
+        if (!notice) {
+          if (result.action !== args.action || !revisionValid(result.folderRevision)) throw new Error();
+          if (read) return done(result);
+          notice = done(result);
+        }
+      } catch (err) {
+        if (signal.aborted) return;
+        notice = folderNotice(err.details, err.code);
+        if (!notice) {
+          const problem = () => errorLabel(err.code);
+          if (ui) {
+            if (err.code === "FOLDER_CONFLICT") latest.hidden = false;
+            return setText(ui.status, problem);
+          }
+          notice = problem;
+        }
+      } finally {
+        busy = latest.disabled = false;
+        if (input) input.readOnly = false;
+        if (ui) {
+          ui.save.disabled = !latest.hidden;
+          ui.cancel.disabled = false;
+        }
+        onLock?.(!latest.hidden);
+      }
+      close();
+      notify?.(notice);
+      return refresh();
+    }
+    return { ...ui, dialog, latest, run };
+  }
+
+  function edit(item, expectedFolderRevision, create) {
+    const title = create ? item.client ? msg("在“{0}”中新建文件夹", clientDisplayLabel(item.client))
+      : msg("新建文件夹") : msg("重命名文件夹");
+    const input = el("input", "alias-input");
+    const current = el("bdi", "alias-current", create ? "" : item.name);
+    input.autocomplete = "off";
+    input.value = create ? "" : item.name;
+    bind(input, "aria-label", msg("文件夹名称"));
+    const ui = begin(expectedFolderRevision, title, [current, input, el("small", "", msg("仅用于此资料库，最多 80 个字符。"))]);
+    if (!ui) return;
+    const { latest, status, save, run } = ui;
+    latest.onclick = () => run({ action: "listFolders" }, list => {
+      if (!create) {
+        const folder = list.folders.find(f => f.nodeId === item.nodeId);
+        if (!folder) return setText(status, msg("该文件夹已不可用。"));
+        setText(current, folder.name);
+      }
+      expectedFolderRevision = list.folderRevision;
+      latest.hidden = true;
+      setText(status, msg("已加载最新值。请核对草稿，重新保存将覆盖对应字段。"));
+      setText(save, msg("重新保存"));
+      input.focus();
+    });
+    save.onclick = () => {
+      if (save.disabled) return;
+      const name = input.value.trim();
+      const problem = invalidField(input.value, 80, msg("请使用不超过 80 个字符的单行名称，不含控制字符。"));
+      if (problem || !name) return setText(status, problem || msg("请使用不超过 80 个字符的单行名称，不含控制字符。"));
+      const action = create ? { action: "createFolder", parentNodeId: item.nodeId ?? "root" }
+        : { action: "renameFolder", nodeId: item.nodeId };
+      return run({ ...action, name, expectedFolderRevision }, () => msg(create ? key("已新建文件夹") : key("已重命名文件夹")));
+    };
+    nameKeys(ui.dialog, input, save.onclick);
+  }
+  const rename = (item, revision) => edit(item, revision, false);
+  function remove({ nodeId, parentClient, name }, expectedFolderRevision) {
+    const question = parentClient ? msg("删除“{0}”内的文件夹“{1}”？", clientDisplayLabel(parentClient), name)
+      : msg("删除自定义文件夹“{0}”？", name);
+    const ui = begin(expectedFolderRevision, msg("删除文件夹"), [
+      el("bdi", "", question), el("small", "", msg("删除后仅移除此文件夹，其中的对话将回到各自宿主目录，不会删除任何图片。")),
+    ]);
+    if (!ui) return;
+    const { save, cancel, run } = ui;
+    save.classList.remove("primary");
+    save.classList.add("delete-confirm");
+    setText(save, msg("删除文件夹"));
+    save.onclick = () => run({ action: "deleteFolder", nodeId, expectedFolderRevision }, ({ releasedConversations: count }) =>
+      count ? msg("已删除文件夹，{0} 个对话已归还原宿主目录", count) : msg("已删除文件夹"));
+    cancel.focus();
+  }
+
+  function move(items, opener, expectedFolderRevision, direct) {
+    if (!items.length || items.length > 64 || !items.every(i => i.kind === "conversation")) return;
+    const targets = el("div", "folder-targets");
+    const targetButtons = [];
+    const ui = begin(expectedFolderRevision, !direct && msg("移动到文件夹"), [targets], opener, locked => {
+      for (const { btn, stayDisabled } of targetButtons) btn.disabled = locked || stayDisabled;
+    });
+    if (!ui) return;
+    const nodeIds = items.map(i => i.nodeId);
+    const submit = targetNodeId => ui.run({ action: "moveConversations", nodeIds, targetNodeId, expectedFolderRevision },
+      result => msg("已移动 {0} 个对话", result.movedConversations));
+    if (direct) return submit(direct);
+    ui.save.hidden = true;
+    return ui.run({ action: "listFolders" }, list => {
+      if (list.folderRevision !== expectedFolderRevision) throw Object.assign(new Error(), { code: "FOLDER_CONFLICT" });
+      const hosts = new Set(items.map(i => i.client));
+      const anyInCustom = items.some(i => i.inCustomFolder);
+      function target({ name, nodeId }) {
+        const btn = el("button", "btn", name);
+        const stayDisabled = items.every(i => i.parentFolderNodeId === nodeId);
+        btn.disabled = stayDisabled;
+        btn.onclick = () => !btn.disabled && submit(nodeId);
+        targetButtons.push({ btn, stayDisabled });
+        targets.append(btn);
+      }
+      function group(parent, heading) {
+        const folders = list.folders.filter(f => f.parentClient === parent);
+        if (folders.length) {
+          targets.append(el("small", "", heading));
+          folders.forEach(target);
+        }
+        return folders.length;
+      }
+      let count = group(null, msg("根目录文件夹（跨宿主）"));
+      const client = items[0].client;
+      if (hosts.size === 1) count += group(client, msg("{0} 内文件夹", clientDisplayLabel(client)));
+      else targets.append(el("small", "", msg("已选多个宿主，仅可移入根目录文件夹或移回各自宿主目录")));
+      if (anyInCustom) target({ name: msg("移回原宿主目录"), nodeId: "inbox" });
+      else if (!count) targets.append(el("small", "", msg("请先在资料库或宿主目录新建文件夹。")));
+    });
+  }
+  return {
+    add: (target, item, revision) => pencil(target, msg("重命名文件夹"), () => rename(item, revision)),
+    create: (item, revision) => edit(item, revision, true), rename, remove, move,
+    moveDirect: (items, target, revision) => move(items, null, revision, target), close,
+  };
 }
 
 // Snapshot witnesses, never cards or their signals. The first occurrence

@@ -16,6 +16,7 @@ const governanceEvents = new Map([
   ["record.delete", { ref: true, bytes: true }],
   ["cache.clear", { bytes: true }],
   ["history.clear", {}],
+  ["folder.create", {}], ["folder.rename", {}], ["folder.delete", {}], ["folder.move", {}],
 ]);
 const events = new Set(["inspect", "clip", "overview", "crop", "note", "sheet", "ingest.commit", "ingest.cancel",
   "reveal", "verify", "recover", "rebuild-index", ...governanceEvents.keys()]);
@@ -134,7 +135,8 @@ export function recordOperation(vault, event, {
   try {
     // Failed reads and verification of a nonexistent vault must not initialize it.
     if (!vault || vault._lockDepth || !checkNode(vault.root, "dir") ||
-        (!checkNode(vault.directory(vault.blobsDir), "dir") && !checkNode(vault.directory(vault.uploadsDir), "dir"))) return;
+        (!(ok && event.startsWith("folder.")) && !checkNode(vault.directory(vault.blobsDir), "dir") &&
+          !checkNode(vault.directory(vault.uploadsDir), "dir"))) return;
     const durationMs = started === undefined ? 0 : Math.max(0, Math.round((finished ?? performance.now()) - started));
     const line = JSON.stringify(project({
       id: randomUUID(), recordedAt: new Date().toISOString(), event, ok, code, durationMs, bytes, ref, source, cached, strategy,
@@ -190,7 +192,7 @@ export function inspectTotalBytes(rows) {
 
 export function recordResult(vault, event, started, result, error, opts = false) {
   if (!events.has(event) || error?.details?.lockReleased === false || result?.lockReleased === false) return;
-  if ((event === "metadata.patch" || event === "alias.set" || event === "history.clear") &&
+  if ((event === "metadata.patch" || event === "alias.set" || event === "history.clear" || event.startsWith("folder.")) &&
       !error && result?.changed === false) return; // Zero-write no-op.
   const { source, ref, cached, strategy, defer = false } = typeof opts === "boolean" ? { defer: opts } : opts;
   // Governance receipts are not inspect batches. Never traverse an unrelated

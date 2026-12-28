@@ -19,6 +19,7 @@ import { uploadStats } from "./app-upload.mjs";
 import { CROP_GRACE_MS, MANAGED_CROP_RE, THUMB_RE, clearCache, inspectDeleteCache, resolveCachePolicy } from "./cache-maintenance.mjs";
 import { resolveConfig } from "./config.mjs";
 import { readAliases } from "./conversation-aliases.mjs";
+import { readFolders } from "./conversation-folders.mjs";
 import { purgeShaFromHistoryLocked, readConversationHistory } from "./conversation-history.mjs";
 import {
   bumpGenerationLocked, computeNoteRevision, governanceError, governanceReceiptFields, normalizeMetadataPatch, readGenerations,
@@ -2327,6 +2328,13 @@ export class IrisVault {
         if (history.invalid) result.warnings.push(history.code);
       } catch (err) {
         const code = err.code === "UNSAFE_VAULT_ENTRY" ? err.code : "HISTORY_UNREADABLE";
+        return { ...result, ok: false, code, errors: [code] };
+      }
+      try {
+        const folders = readFolders(this.root);
+        if (folders.invalid) result.warnings.push(folders.code);
+      } catch (err) {
+        const code = err.code === "UNSAFE_VAULT_ENTRY" ? err.code : "FOLDERS_UNREADABLE";
         return { ...result, ok: false, code, errors: [code] };
       }
       try {

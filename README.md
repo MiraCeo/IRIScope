@@ -1,6 +1,6 @@
 English · [简体中文](README.zh-CN.md)
 
-# IRIScope v0.7.0
+# IRIScope v0.7.1
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) keeps the original image on your computer and gives a model the exact pixels it needs. Archive a screenshot once, find it again by title or observation, and read a small region at 1:1 without shrinking the entire screen to fit a chat attachment.
 
@@ -22,11 +22,13 @@ node src/cli.mjs inspect ./table.png --project report
 - **IRIScope for Codex:** this release provides the adapter, not a separate plugin installer. Register `node` with the absolute path to `src/mcp-entry.mjs` as a stdio MCP server. The gallery requires MCP Apps support; the six model tools work without it.
 - **CLI:** run `node src/cli.mjs --help`. The installed command, package, Antigravity plugin ID and MCP server name remain `agy-iris`.
 
-**Upgrading?** The defaults are now `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` variables are recognized. No old location is scanned or migrated. To reuse an existing Vault v1, choose its absolute path in **Settings → Vault** or set `IRIS_VAULT`. To reuse a v1 preferences file, set `IRIS_CONFIG`. See [upgrade and configuration](docs/guide.md#settings-and-vault-path-resolution) before sharing files with an earlier release.
+**Upgrading?** v0.7.1 uses the same Vault v1 and settings as v0.7.0. From v0.6.5 or earlier, note the new defaults: `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` variables are recognized. No old location is scanned or migrated. To reuse an existing Vault v1, choose its absolute path in **Settings → Vault** or set `IRIS_VAULT`. To reuse a v1 preferences file, set `IRIS_CONFIG`. See [upgrade and configuration](docs/guide.md#settings-and-vault-path-resolution) before sharing files with an earlier release.
 
 ## One image, two hosts
 
-Open **Folders → Library → Host → Session**. Every host has its own folder, even when only one is present. The side pane starts in the current conversation. Go up once to see the other conversations on that host. Projects remain searchable metadata and an Overview grouping.
+In **Folders**, conversations start in their host inbox. Want to keep related Antigravity and Codex conversations together? Choose **New folder** at the library root, then select the conversations and choose **Move to…**. Create a folder inside a host instead to keep it exclusive to that host.
+
+Each conversation can be in only one custom folder. **Deleting a folder returns its conversations to their host inboxes without deleting any images.** [Organizing conversations](docs/guide.md#organizing-conversations) changes only the folder tree, not image origins, Overview, search filters or model access.
 
 Antigravity and Codex can share one physical vault and config. The same screenshot occupies one blob, with both sources recorded. Aliases, Sent history, receipts and crop evidence use `(client, conversationId)`, so matching IDs on different hosts stay separate. **Deleting an image removes the vault record for everyone**, not the external file.
 

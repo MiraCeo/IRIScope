@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
+import { fixture as conversationFixture } from "../fixtures/conversation-aliases-fixtures.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.IRIS_PLAYWRIGHT || "playwright");
 const cwd = fileURLToPath(new URL("../../", import.meta.url));
@@ -128,12 +129,20 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
     const tool = params.name?.replace(/^iris_app_/, "");
     if (Object.hasOwn(calls, tool)) calls[tool]++;
     const a = params.arguments;
+    if (window.folderRPC && ["list", "manage"].includes(tool)) {
+      if (tool === "list") window.lastList = a;
+      else (window.folderRequests ??= []).push(a);
+      return window.folderRPC(tool, a).then(result => {
+        if (result.isError) reply(result);
+        else ok(result.structuredContent.data);
+      }, error => window.failures.push(error.message));
+    }
     switch (params.name) {
       case "iris_app_open": return ok({ conversationId: window.conversation, version: mismatch ? "older" : window.version,
         hostClient: client, ...(cold && { surface: "aux_pane" }),
         vaultEpoch: 1, settingsRevision: settings.revision, capabilities: { settings: true, fileView: !cold } },
         { "agy-iris/governance": { aliases: 1, cacheClear: 1, metadata: 1, ...(canDelete && { delete: 1 }),
-          ...(historyClear && { historyClear }) },
+          ...(historyClear && { historyClear }), ...(window.folderRPC && { folders: 1 }) },
           ...(matrix && { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1, "agy-iris/crop-gen": 1 }) });
       case "iris_app_prewarm":
         window.warm.push(a);
@@ -1895,13 +1904,30 @@ async function checkWorkspace(width, height) {
 async function checkRelease(tag, options, check) {
   const context = await offlineContext(options.width ?? (options.model || !options.aux ? 1280 : 360), options.height ?? 900);
   const page = await context.newPage(), errors = [];
+  const cleanup = [];
   page.on("pageerror", error => errors.push(error.message));
   try {
+    // Use real node tokens, listings, locks and CAS in a private temporary
+    // vault. Keep thumbnails, capabilities and all other host services local.
+    let peer;
+    if (options.customFolders) {
+      const { vault, ingest, session } = conversationFixture({ after: fn => cleanup.push(fn) });
+      ingest(1, { client: "agy", conversationId: "A", userTitle: "Topic AGY" });
+      ingest(2, { client: "codex", conversationId: "B", userTitle: "Topic Codex" });
+      const local = session(vault, "A");
+      peer = session(vault, "B");
+      await page.exposeFunction("folderRPC", async (tool, args) => {
+        assert.ok(["list", "manage"].includes(tool));
+        const frame = await local.app(tool, args);
+        assert.equal(frame.error, undefined);
+        return frame.result;
+      });
+    }
     await page.evaluate(host, { source: html, ...options });
     await page.frameLocator("iframe").locator(options.emptyVault || options.emptyThread ? "#empty" : ".tile").first().waitFor();
     const f = page.frames()[1];
     assert.equal(await page.evaluate(() => window.version), version);
-    await check(page, f, options);
+    await check(page, f, options, peer);
     assert.deepEqual(await page.evaluate(() => window.failures), []);
     assert.deepEqual(errors, []);
     report.release.push(tag);
@@ -1910,7 +1936,160 @@ async function checkRelease(tag, options, check) {
     console.error(tag, errors, await page.evaluate(() => [window.calls, window.failures]));
     await page.screenshot({ path: join(out, tag + "-failure.png") });
     throw error;
-  } finally { await closeOffline(context); }
+  } finally {
+    try { await closeOffline(context); }
+    finally { for (const dispose of cleanup.reverse()) await dispose(); }
+  }
+}
+
+async function checkCustomFolders(page, f, { aux }, peer) {
+  const add = f.locator("#new-folder"), home = f.locator("#crumbs > button:first-child");
+  const custom = name => f.locator('.tile[data-drop-kind="custom"]').filter({ hasText: name });
+  const thread = id => f.locator(".tile").filter({ has: f.locator('.folder-thread[title="' + id + '"]') });
+  const agy = thread("A"), codex = thread("B");
+  const dialog = f.locator(".alias-dialog[open]");
+  const moves = () => page.evaluate(() => window.folderRequests.filter(a => a.action === "moveConversations"));
+  async function save(name) {
+    await dialog.locator(".alias-input").fill(name);
+    await dialog.locator(".alias-save").click();
+    await dialog.waitFor({ state: "detached" });
+    await custom(name).waitFor();
+  }
+  async function narrow() {
+    await page.setViewportSize({ width: 300, height: 840 });
+    await noOverflow(f, ["#trail", "#nav", "#address", "#crumbs"]);
+    if (await add.isVisible()) {
+      assert.equal(await add.getAttribute("aria-label"), "新建文件夹");
+      assert.ok(await add.locator("span").isHidden());
+      await add.click({ trial: true });
+    }
+    await page.setViewportSize({ width: 1100, height: 900 });
+  }
+  async function openMove(card) {
+    await card.locator(".tile-open").click({ button: "right" });
+    await f.getByRole("menuitem", { name: "移动到…" }).click();
+    await dialog.waitFor();
+  }
+  async function dragTo(target) {
+    const src = await agy.locator(".tile-open").boundingBox(), dest = await target.boundingBox();
+    await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dest.x + dest.width / 2, dest.y + dest.height / 2, { steps: 14 });
+    await f.waitForSelector(".folder-drop-active");
+    assert.ok(await target.evaluate(el => el.classList.contains("folder-drop-active")));
+    await page.mouse.up();
+    await agy.waitFor({ state: "detached" });
+    assert.equal(await f.locator(".folder-drop-active").count(), 0);
+  }
+  await mockClipboard(f);
+  await f.evaluate(() => {
+    // Observe real shortcuts but suppress native clipboard I/O after the App.
+    window.addEventListener("keydown", e => {
+      if (e.ctrlKey && ["c", "v", "x"].includes(e.key.toLowerCase())) e.preventDefault();
+    });
+  });
+  async function shortcuts(tile) {
+    await selectCard(page, tile);
+    const before = await page.evaluate(() => [calls.manage, calls.list, calls.updateModelContext]);
+    for (const key of ["c", "v", "x"]) await page.keyboard.press("Control+" + key);
+    assert.deepEqual(await page.evaluate(() => [calls.manage, calls.list, calls.updateModelContext]), before);
+    assert.equal(await f.evaluate(() => window.copied), undefined);
+    assert.equal(await tile.getAttribute("data-selected"), "true");
+    assert.ok(await dialog.isHidden());
+  }
+  if (aux) await home.click();
+  await f.locator("#trail > nav + #new-folder").waitFor();
+  await narrow();
+  await add.click();
+  await save("跨端");
+  const rootFolder = custom("跨端");
+  assert.match(await rootFolder.innerText(), /空文件夹/);
+  await shortcuts(rootFolder);
+  await page.keyboard.press("F2");
+  await save("共享");
+  await openCard(custom("共享"));
+  await f.locator("#crumbs > .alias-rename").waitFor();
+  await page.setViewportSize({ width: 300, height: 840 });
+  await noOverflow(f, ["#trail", "#nav", "#address", "#crumbs"]);
+  assert.equal(await f.locator("#crumbs").evaluate(el => getComputedStyle(el).flexDirection), "row");
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await home.click();
+  await openCard(f.locator('.tile[data-drop-client="agy"]'));
+  await agy.waitFor();
+  await add.waitFor();
+  await narrow();
+  await add.click();
+  await save("项目A");
+  const project = custom("项目A");
+  await shortcuts(agy);
+  await dragTo(project);
+  await openCard(project);
+  await agy.waitFor();
+  assert.ok(await add.isHidden());
+  await openCard(agy);
+  await f.waitForSelector("#crumbs > button:nth-of-type(4)[aria-current]");
+  assert.deepEqual(await f.locator("#crumbs button:not(.alias-rename)").allTextContents(),
+    ["资料库", "Antigravity", "项目A", "Topic AGY"]);
+  await narrow();
+  await f.locator("#crumbs > button:nth-of-type(3)").click();
+  await agy.waitFor();
+  const parent = f.locator('#crumbs [data-drop-kind="client"]');
+  await dragTo(parent);
+  await f.getByText("此文件夹还没有对话").waitFor();
+  await parent.click();
+  await agy.waitFor();
+  assert.equal((await moves()).length, 2);
+
+  // A different pane changes the directory before listFolders returns.
+  await peer.call("manage", { action: "createFolder", parentNodeId: "root", name: "并发",
+    vaultEpoch: 1, expectedFolderRevision: (await moves()).at(-1).expectedFolderRevision + 1 });
+  await openMove(agy);
+  await dialog.locator(".alias-refresh").waitFor();
+  assert.match(await dialog.innerText(), /文件夹已更改/);
+  assert.equal(await dialog.locator(".folder-targets button").count(), 0);
+  await dialog.locator(".alias-refresh").click();
+  await agy.waitFor();
+  assert.equal((await moves()).length, 2, "refresh never resubmits a stale selection");
+  await openMove(agy);
+  await dialog.getByRole("button", { name: "项目A" }).click();
+  await agy.waitFor({ state: "detached" });
+  await openCard(project);
+  await openMove(agy);
+  assert.ok(await dialog.getByRole("button", { name: "项目A" }).isDisabled());
+  await dialog.getByRole("button", { name: "移回原宿主目录" }).click();
+  await agy.waitFor({ state: "detached" });
+  assert.equal((await moves()).at(-1).targetNodeId, "inbox");
+  await home.click();
+  await custom("共享").waitFor();
+  await f.fill("#query", "Topic");
+  await f.press("#query", "Enter");
+  await agy.waitFor();
+  assert.ok(await add.isHidden());
+  await agy.locator(".tile-open").click();
+  await codex.locator(".tile-open").click({ modifiers: ["Control"] });
+  await openMove(codex);
+  await dialog.getByText(/已选多个宿主/).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "项目A" }).count(), 0);
+  await dialog.getByRole("button", { name: "共享" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal((await moves()).at(-1).nodeIds.length, 2);
+  await f.fill("#query", "");
+  await f.press("#query", "Enter");
+  const shared = custom("共享");
+  await openCard(shared);
+  await agy.waitFor();
+  await codex.waitFor();
+  assert.deepEqual((await f.locator(".folder-host").allTextContents()).sort(), ["Antigravity", "Codex"]);
+  await home.click();
+  await shared.locator(".tile-open").click();
+  await page.keyboard.press("Delete");
+  await dialog.waitFor();
+  assert.ok(await dialog.locator(".alias-cancel:focus").isVisible());
+  assert.match(await dialog.innerText(), /共享[\s\S]*对话将回到各自宿主目录，不会删除任何图片/);
+  await dialog.locator(".alias-save").click();
+  await shared.waitFor({ state: "detached" });
+  await openCard(f.locator('.tile[data-drop-client="agy"]'));
+  await agy.waitFor();
 }
 
 async function checkHistory(page, f, { sent: [region] }) {
@@ -3291,6 +3470,8 @@ async function checkHealthLogs(page, f, { locale }) {
 }
 
 try {
+  for (const aux of [false, true]) await checkRelease("folders-" + (aux ? "aux" : "global"),
+    { aux, width: 1100, customFolders: true }, checkCustomFolders);
   for (const cold of ["data-first", "layout-first"]) await checkColdMount(cold);
   for (const aux of [false, true]) {
     await checkRelease("toolbar-" + (aux ? "aux" : "global"),

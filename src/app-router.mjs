@@ -8,7 +8,7 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   albumGroups, appAliases, appIndex, associations, detailNodeIssuer, folderSorts, imageSorts, invalidateCatalog, listCatalog, matchesAppHeader,
-  pillNameHint, resolveConversationNode,
+  issueCustomFolderNodes, pillNameHint, resolveConversationNode, resolveCustomFolderNode, resolveFolderParentNode, resolveMoveTargetNode,
 } from "./app-catalog.mjs";
 import { getAppImage, nativePreviewEligible, probeAppImage } from "./app-images.mjs";
 import { beginUpload, cancelUpload, commitUpload, deleteUploadBusy, uploadRecoveryFields, uploadStats, writeChunk } from "./app-upload.mjs";
@@ -20,12 +20,15 @@ import {
 } from "./config.mjs";
 import { ALIASES_FILE, getAlias, readAliases, setConversationAliasLocked } from "./conversation-aliases.mjs";
 import {
+  FOLDERS_FILE, createCustomFolderLocked, deleteCustomFolderLocked, moveConversationsLocked, readFolders, renameCustomFolderLocked,
+} from "./conversation-folders.mjs";
+import {
   HISTORY_FILE, MAX_HISTORY_PER_CONVERSATION, clearConversationHistoryLocked, effectiveClearEpoch,
   getHistoryConversation, historyItemKey, purgeShaFromHistoryLocked, readConversationHistory,
 } from "./conversation-history.mjs";
 import {
   DELETE_TOKEN_TTL_MS, DeleteTokenStore, GOVERNANCE_CAPABILITIES, MANAGE_INPUT_SCHEMA, METADATA_LIMITS,
-  governanceError, governanceHandler, governanceReceiptFields,
+  folderListFields, governanceError, governanceHandler, governanceReceiptFields,
   readGenerations, validateGovernanceArgs,
 } from "./governance.mjs";
 import { needsImageProbe, pixelOpsSupported } from "./headers.mjs";
@@ -176,6 +179,7 @@ export function serializeAppResult(name, data, id = null, meta, action) {
   if (name === "iris_app_manage" && governanceEvents.has(action)) {
     return success(governanceReceiptFields(data, action));
   }
+  if (name === "iris_app_manage" && action === "listFolders") data = folderListFields(data);
   if (name === "iris_app_ingest_begin") {
     const { uploadId, offset, chunkBytes, maxChunkBytes, minChunkBytes } = data;
     data = { uploadId, offset, chunkBytes, maxChunkBytes, minChunkBytes, ...uploadRecoveryFields(data) };
@@ -480,6 +484,7 @@ function auditFiles(vault) {
     visit(vault.indexPath, false);
     visit(path.join(vault.root, ALIASES_FILE), false);
     visit(path.join(vault.root, HISTORY_FILE), false);
+    visit(path.join(vault.root, FOLDERS_FILE), false);
   } catch { throw fault("VERIFY_BUSY"); } // No reliable snapshot.
   return digest.digest("hex");
 }
@@ -539,6 +544,8 @@ const operations = new Map([
 const governanceEvents = new Map([
   ["setAlias", "alias.set"], ["patchMetadata", "metadata.patch"],
   ["confirmDelete", "record.delete"], ["clearCache", "cache.clear"], ["clearHistory", "history.clear"],
+  ["createFolder", "folder.create"], ["renameFolder", "folder.rename"],
+  ["deleteFolder", "folder.delete"], ["moveConversations", "folder.move"],
 ]);
 
 // Config -> vault is the same lock order as prewarm publication. Recheck
@@ -623,6 +630,13 @@ function confirmDelete(vault, args, context) {
   return { ...receipt, ok: true, action, sha256, bytes };
 }
 
+const folderOrder = new Intl.Collator("zh-CN", { numeric: true });
+
+function editFolders(vault, context, action, write) {
+  if (!checkNode(vault.root, "dir")) throw governanceError(action === "createFolder" ? "VAULT_NOT_FOUND" : "INVALID_FOLDER_NODE");
+  return withSelection(vault, context, () => vault.withLock(() => ({ ok: true, action, ...write() }), { createRoot: false }));
+}
+
 const defaultGovernanceHandlers = {
   previewDelete, confirmDelete,
   clearHistory(vault, { scope }, context) {
@@ -656,6 +670,59 @@ const defaultGovernanceHandlers = {
       const receipt = setConversationAliasLocked(vault.root, { client, conversationId, expectedAliasRevision, label });
       return { ok: true, action, nodeId, ...receipt };
     }, { createRoot: false }));
+  },
+  listFolders(vault, { action }) {
+    if (!checkNode(vault.root, "dir")) return { ok: true, action, folderRevision: 0, folders: [] };
+    const doc = readFolders(vault.root);
+    if (!doc.ok) throw governanceError("FOLDERS_INVALID");
+    const sorted = [...doc.folders.values()].sort((a, b) =>
+      Number(a.parentClient !== null) - Number(b.parentClient !== null) ||
+      folderOrder.compare(a.parentClient ?? "", b.parentClient ?? "") || folderOrder.compare(a.name, b.name));
+    const ids = issueCustomFolderNodes(vault, sorted);
+    const folders = sorted.map(({ name, parentClient }, i) => ({ nodeId: ids[i], name, parentClient }));
+    return { ok: true, action, folderRevision: doc.revision, folders };
+  },
+  createFolder(vault, { action, parentNodeId, expectedFolderRevision, name }, context) {
+    return editFolders(vault, context, action, () => {
+      const parentClient = resolveFolderParentNode(vault, parentNodeId);
+      // Token issuance reads the deletion generation. Reject an unusable
+      // journal before publication; preserve commit facts if it changes later.
+      readGenerations(vault.root);
+      const receipt = createCustomFolderLocked(vault.root, { parentClient, name, expectedFolderRevision });
+      try {
+        const [nodeId] = issueCustomFolderNodes(vault, [{ id: receipt.folderId, parentClient }]);
+        return { nodeId, ...receipt };
+      } catch (err) {
+        throw governanceError(err.code, { folderCommitted: true, folderRevision: receipt.folderRevision, retryable: false });
+      }
+    });
+  },
+  renameFolder(vault, { action, nodeId, expectedFolderRevision, name }, context) {
+    return editFolders(vault, context, action, () => {
+      const folderId = resolveCustomFolderNode(vault, nodeId);
+      return { nodeId, ...renameCustomFolderLocked(vault.root, { folderId, name, expectedFolderRevision }) };
+    });
+  },
+  deleteFolder(vault, { action, nodeId, expectedFolderRevision }, context) {
+    return editFolders(vault, context, action, () => {
+      const folderId = resolveCustomFolderNode(vault, nodeId);
+      return { nodeId, ...deleteCustomFolderLocked(vault.root, { folderId, expectedFolderRevision }) };
+    });
+  },
+  moveConversations(vault, { action, nodeIds, targetNodeId, expectedFolderRevision }, context) {
+    return editFolders(vault, context, action, () => {
+      const unique = new Map();
+      for (const nodeId of nodeIds) {
+        const conv = resolveConversationNode(vault, nodeId, "INVALID_FOLDER_NODE");
+        unique.set(sessionKey(conv.client, conv.conversationId), conv);
+      }
+      const conversations = [...unique.values()], target = resolveMoveTargetNode(vault, targetNodeId);
+      if (target.kind === "client" && conversations.some(c => c.client !== target.client)) {
+        throw governanceError("FOLDER_SCOPE_MISMATCH");
+      }
+      return moveConversationsLocked(vault.root, { conversations, expectedFolderRevision,
+        targetFolderId: target.kind === "custom" ? target.folderId : null });
+    });
   },
 };
 
@@ -935,7 +1002,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, sess
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.0", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.1", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

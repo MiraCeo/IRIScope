@@ -1,6 +1,6 @@
 import { bind, errorLabel, key, msg, setText, t } from "./i18n.mjs";
 import { albumGroup, createThumbnails, folderCard, folderName, imageCard } from "./gallery.mjs";
-import { createAliasEditor } from "./governance.mjs";
+import { createAliasEditor, createFolderManager } from "./governance.mjs";
 import { createDesktop } from "./desktop.mjs";
 import { dismissPreview } from "./hover-preview.mjs";
 import { scrollState } from "./scroll-state.mjs";
@@ -10,10 +10,11 @@ const root = { kind: "root", name: key("资料库") };
 const CURRENT = { kind: "current", name: key("当前对话") };
 // The host label is known before the first list; its opaque node id is not.
 const hostPlaceholder = client => ({ kind: "placeholder", nameKey: "client", client, name: client });
-const issued = ({ nodeId, client, name, nameKey, nameMs, kind, alias }) =>
-  ({ kind: "issued", type: kind, nodeId, client, name, nameKey, nameMs, alias });
+const issued = ({ nodeId, client, name, nameKey, nameMs, kind, alias, parentClient, inCustomFolder, parentFolderNodeId }) =>
+  ({ kind: "issued", type: kind, nodeId, client, name, nameKey, nameMs, alias,
+    parentClient: parentClient ?? null, inCustomFolder, parentFolderNodeId });
 const nodeName = node => node.kind === "issued" || node.kind === "placeholder" ? folderName(node) : t(node.name);
-const groups = { clients: key("宿主端"), conversations: key("对话"), unlinked: key("未关联对话") };
+const groups = { custom: key("自定义文件夹"), clients: key("宿主端"), conversations: key("对话"), unlinked: key("未关联对话") };
 const filters = ["project", "client", "tag", "noteStatus"];
 const imageFields = {
   lastSeenAt: key("最近更新"), firstSeenAt: key("入库时间"), fileMtime: key("文件修改时间"),
@@ -49,13 +50,14 @@ export function createGallery(options) {
   const images = get("images"), empty = get("empty"), search = get("query"), deep = get("deep");
   const tools = get("tools"), searchBox = get("search-box"), searchOpen = get("search-open");
   const previous = get("previous"), more = get("more"), pager = get("pages");
-  const navRefresh = get("nav-refresh");
+  const navRefresh = get("nav-refresh"), newFolder = get("new-folder");
   const sort = get("sortBy"), order = get("order"), toggle = get("filter-toggle");
   const panel = get("facets"), scan = get("scan"), stop = get("stop"), meter = get("meter");
   const thumbs = createThumbnails(loadImage, { maxConcurrent: 3 });
   const cards = new Map();
   const editor = createAliasEditor(call, notify, refresh);
-  let { aliases } = options;
+  const folderManager = createFolderManager(call, notify, refresh);
+  let { aliases, folders: foldersEnabled } = options;
   const scroll = scrollState(get, cards, positionPanel, options.focusQuery ?? openSearch);
   const observer = new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
@@ -66,11 +68,23 @@ export function createGallery(options) {
   let { folders, overview } = tabs(aux);
   let state = folders.current, linked = false, revision = 0;
   let hidden = false, paused = false, busy = false, composing = false, timer, listing, resume;
-  const desktopOptions = { ...options, paused: () => paused };
+  const desktopOptions = { ...options, paused: () => paused, folderManager, canCreateFolder, createFolder,
+    foldersInvalid: () => state.foldersInvalid, folderRevision: () => state.folderRevision };
   const desktop = createDesktop(desktopOptions, cards, get("gallery-scroll"), editor, () => navRefresh.onclick());
   const { select } = desktop;
   const album = () => !!state.groupBy;
-  const directory = () => !album() && (state.browseNode.kind === "root" || state.browseNode.type === "client");
+  const directory = () => !album() && (state.browseNode.kind === "root" || ["client", "custom"].includes(state.browseNode.type));
+  const writable = () => foldersEnabled && Number.isSafeInteger(state.folderRevision) && !state.foldersInvalid;
+  function canCreateFolder() {
+    return Boolean(writable() && !album() && !state.world && !state.query && !Object.keys(state.filters).length &&
+      (state.browseNode.kind === "root" || state.browseNode.type === "client"));
+  }
+  function createFolder() {
+    if (canCreateFolder()) folderManager.create(state.browseNode, state.folderRevision);
+  }
+  newFolder.onclick = createFolder;
+  bind(newFolder, "title", msg("新建文件夹"));
+  bind(newFolder, "aria-label", msg("新建文件夹"));
   const view = () => directory() && !state.query ? "folders" : "images";
   const current = () => state.browseNode?.kind === "current";
   const inThread = () => !state.world && (current() || state.browseNode?.type === "conversation");
@@ -197,10 +211,11 @@ export function createGallery(options) {
     images.className = images.dataset.layout = album() ? "album" : state.layout;
     for (const key of ["grid", "list"]) pressed(key, state.layout === key);
     get("search-scope").hidden = !query || !local();
+    newFolder.hidden = !canCreateFolder();
     pressed("local", !world);
     pressed("world", world);
     setText(get("local"), msg(current() || browseNode?.type === "conversation"
-      ? key("此对话") : browseNode?.type === "client" ? key("此宿主") : key("此目录")));
+      ? key("此对话") : browseNode?.type === "client" ? key("此宿主") : browseNode?.type === "custom" ? key("此文件夹") : key("此目录")));
     bind(search, "placeholder", world || album() ? msg("搜索全部图片") : current() ? msg("搜索当前对话")
       : browseNode.kind === "root" ? msg("搜索文件夹、对话 ID 或图片") : msg("搜索“{0}”", () => nodeName(browseNode)));
     deep.disabled = !state.draft;
@@ -238,9 +253,15 @@ export function createGallery(options) {
       link.onclick = () => openPath(i);
       if (i) crumbs.append("›");
       if (i === state.path.length - 1) link.setAttribute("aria-current", "page");
+      else if (foldersEnabled && node.type === "client") {
+        link.dataset.dropTarget = node.nodeId;
+        link.dataset.dropKind = "client";
+        link.dataset.dropClient = node.client;
+      }
       crumbs.append(link);
     });
     if (aliases && !world && browseNode.type === "conversation") editor.add(crumbs, browseNode, state.aliasRevision);
+    if (!world && browseNode.type === "custom" && writable()) folderManager.add(crumbs, browseNode, state.folderRevision);
   }
 
   function show(target, jump = false) {
@@ -347,11 +368,16 @@ export function createGallery(options) {
         group = item.group;
         images.append(el("h3", "group", () => t(groups[item.group]) + " " + counts[item.group]));
       }
-      const card = item.nodeId ? folderCard(item, { enter, select, showHost: state.world || directory() && state.query })
+      const card = item.nodeId ? folderCard(item, { enter, select, showHost: state.world || directory() && !!state.query ||
+        state.browseNode?.type === "custom" && !state.browseNode.parentClient })
         : imageCard(item, { ...desktopOptions, select, sortBy: sorting("images").sortBy, thumbs, album: album(), groupKey: key });
       if (aliases && item.nodeId && item.kind === "conversation" && Number.isSafeInteger(aliasRevision) && aliasRevision >= 0) {
         card.aliasRevision = aliasRevision;
         editor.add(card.tile, item, aliasRevision);
+      }
+      if (item.kind === "custom" && writable()) {
+        card.folderRevision = state.folderRevision;
+        folderManager.add(card.tile, item, card.folderRevision);
       }
       cards.set(card.tile, card);
       images.append(card.tile);
@@ -437,11 +463,17 @@ export function createGallery(options) {
   }
   function results(data, matches) {
     const type = view(), cursor = state.pages[type];
+    const rev = data.folderRevision ?? matches?.folderRevision;
+    const inv = Boolean(data.foldersInvalid ?? matches?.foldersInvalid);
+    const changed = state.folderRevision !== rev || state.foldersInvalid !== inv;
+    state.folderRevision = Number.isSafeInteger(rev) ? rev : null;
+    state.foldersInvalid = inv;
     if (current() && !state.world) {
       linked = !!data.conversationScoped;
-      if (data.breadcrumbs?.length >= 2) state.path[1] = hostClientNode = issued(data.breadcrumbs[1]);
+      if (data.breadcrumbs?.[1]?.kind === "client") hostClientNode = issued(data.breadcrumbs[1]);
+      if (data.breadcrumbs) state.path = [root, ...data.breadcrumbs.slice(1).map(issued), CURRENT];
       controls();
-    } else if (canonicalPath(data)) controls();
+    } else if (canonicalPath(data) || current() || state.browseNode === root || changed) controls();
     const unknown = get("unresolved");
     const unresolved = Math.max(0, ...[data.unresolvedCount, matches?.unresolvedCount].filter(Number.isSafeInteger));
     unknown.hidden = album() || !unresolved;
@@ -473,6 +505,8 @@ export function createGallery(options) {
       message(key("没有匹配的图片"), key("尝试其他关键词，或清除当前筛选条件。"), reset, key("清除筛选"));
     } else if (current()) {
       message(key("当前对话还没有图片"), key("拖入图片或粘贴截图即可添加"));
+    } else if (state.browseNode?.type === "custom") {
+      message(key("此文件夹还没有对话"), key("右键任意对话选择「移动到…」，或将对话拖入文件夹。"));
     } else if (type === "folders" && unresolved) {
       message(key("没有可进入的目录"), key("总览包含无法解析笔记的原件。"), () => switchTab(true), key("总览"));
     } else message(key("这里还没有图片"), key("在对话辅栏投递图片，或使用 iris_inspect 归档本地原件。"));
@@ -549,6 +583,10 @@ export function createGallery(options) {
         [data, matches] = await Promise.all([read(type, force, signal), mixed ? read("folders", false, signal) : null]);
       }
       if (signal.aborted) return;
+      // A mixed query takes two snapshots. Never grant older folder rows
+      // the newer CAS revision of the independently returned image page.
+      if (matches && data.folderRevision !== undefined && matches.folderRevision !== undefined &&
+          data.folderRevision !== matches.folderRevision) throw Object.assign(new Error(), { code: "SNAPSHOT_EXPIRED" });
       // Only unfiltered membership can prove that a folder disappeared.
       // Walk the issued path, not a display name or a synthesized node id.
       if (data.nodeMissing && !state.world && state.browseNode?.kind === "issued") {
@@ -556,7 +594,8 @@ export function createGallery(options) {
         // Ordinary invalidations (notably deletion) already have a receipt
         // whose recovery instructions must survive the parent walk.
         if (jump) notify?.(t("该文件夹已不可用。"));
-        state.path = state.path.slice(0, -1);
+        state.path = state.browseNode.type === "custom" && data.breadcrumbs
+          ? [root, ...data.breadcrumbs.slice(1).map(issued)] : state.path.slice(0, -1);
         state.browseNode = state.path.at(-1);
         return refresh(false, local());
       }
@@ -823,6 +862,7 @@ export function createGallery(options) {
     },
     recordsDeleted() {
       editor.close();
+      folderManager.close();
       // Invalidate all occurrences (mosaics and project duplicates), not
       // just the tile used to open the viewer. load() walks missing nodes.
       return this.metadataChanged(true);
@@ -857,6 +897,12 @@ export function createGallery(options) {
       editor.close();
       return load({ position: saveScroll() });
     },
+    setFolders(enabled) {
+      if (foldersEnabled === enabled) return;
+      foldersEnabled = desktopOptions.folders = enabled;
+      folderManager.close();
+      return load({ position: saveScroll() });
+    },
     setDelete(enabled) {
       if (desktopOptions.canDelete === enabled) return;
       desktopOptions.canDelete = enabled;
@@ -871,6 +917,7 @@ export function createGallery(options) {
     hostChanged() {
       closeSearch();
       editor.close();
+      folderManager.close();
       ({ folders, overview } = tabs(aux));
       linked = false;
       return show(folders.current);
@@ -902,8 +949,10 @@ export function createGallery(options) {
       resize.disconnect();
       searchBox.removeEventListener("focusout", focusOut);
       searchOpen.onclick = get("search-close").onclick = null;
+      newFolder.onclick = null;
       closeSearch();
       editor.close();
+      folderManager.close();
       dismissPreview();
       scroll.destroy();
       cancelRead();

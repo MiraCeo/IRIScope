@@ -41,6 +41,7 @@ export const release062Rev = "d8cc3cfb61b3bf1d62e65bd399f6f51eb76b635f";
 export const release063Rev = "048cc1332b389937c069b14e5900996d25ad5e09";
 export const release064Rev = "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71";
 export const release065Rev = "23541c47b1a032e6ca6717187daa913d31d2d321";
+export const release070Rev = "39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -52,8 +53,10 @@ export const release063Modules = ["clipboard"];
 export const release063Files = [...release057Files, ...release063Modules.map(mod => "src/" + mod + ".mjs")];
 export const release070Modules = ["host-adapter", "model-profiles"];
 export const release070Files = [...release063Files, ...release070Modules.map(mod => "src/" + mod + ".mjs")];
+export const release071Modules = ["conversation-folders"];
+export const release071Files = [...release070Files, "src/conversation-folders.mjs"];
 export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping",
-  ...release057Modules, ...release063Modules, ...release070Modules];
+  ...release057Modules, ...release063Modules, ...release070Modules, ...release071Modules];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
 
 // Register each installer once. The other three axes share the last pre-governance
@@ -94,6 +97,7 @@ export const allDeploymentUpgradeCases = [
   ["0.6.3", release063Rev, release063Files],
   ["0.6.4", release064Rev, release063Files],
   ["0.6.5", release065Rev, release063Files],
+  ["0.7.0", release070Rev, release070Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -187,6 +191,31 @@ function assertAdditiveInputs(current, historical, previous) {
       assert.equal(sizes[2], "auto-4l");
       sizes.splice(2, 1);
     }
+    if (name === "iris_app_manage" && !releaseAtLeast(previous, "0.7.1")) {
+      const { nodeId, vaultEpoch, expectedAliasRevision: expectedFolderRevision, label } = properties;
+      const parentNodeId = { type: "string", pattern: "^(?:root|[A-Za-z0-9_-]{24})$" };
+      const targetNodeId = { type: "string", pattern: "^(?:inbox|[A-Za-z0-9_-]{24})$" };
+      const nodeIds = { type: "array", minItems: 1, maxItems: 64, items: nodeId };
+      const added = { parentNodeId, expectedFolderRevision, name: label, nodeIds, targetNodeId };
+      const fields = {
+        listFolders: {},
+        createFolder: { parentNodeId, expectedFolderRevision, name: label },
+        renameFolder: { nodeId, expectedFolderRevision, name: label },
+        deleteFolder: { nodeId, expectedFolderRevision },
+        moveConversations: { nodeIds, targetNodeId, expectedFolderRevision },
+      };
+      const actions = Object.keys(fields), keys = Object.keys(added);
+      assert.deepEqual(properties.action.enum.slice(-actions.length), actions);
+      assert.deepEqual(Object.keys(properties).slice(-keys.length), keys);
+      for (const key of keys) assert.deepEqual(properties[key], added[key]);
+      assert.deepEqual(inputSchema.oneOf.slice(-actions.length), actions.map(action => {
+        const props = { action: { type: "string", enum: [action] }, vaultEpoch, ...fields[action] };
+        return { type: "object", properties: props, required: Object.keys(props), additionalProperties: false };
+      }));
+      properties.action.enum.splice(-actions.length);
+      inputSchema.oneOf.splice(-actions.length);
+      for (const key of keys) delete properties[key];
+    }
   }
   assert.equal(JSON.stringify(compatible), JSON.stringify(inputs(historical)));
 }
@@ -222,6 +251,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     for (const mod of release070Modules) {
       assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.7.0"), mod);
     }
+    assert.equal(fs.existsSync(path.join(source, "src/conversation-folders.mjs")), releaseAtLeast(previous, "0.7.1"));
     assert.deepEqual(JSON.parse(read(path.join(source, "mcp_config.json"))).mcpServers.iris.tools.iris_sheet,
       hasSheet ? { eager: true } : undefined);
     if (releaseAtLeast(previous, "0.4.0")) {
@@ -263,11 +293,12 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   }
   const edit = archive(2100), untouched = archive(23, { manual: previous !== "0.3.2" }), remove = archive(23, { variant: true });
   const vault = new IrisVault(vaultDir);
-  for (const name of ["conversation-aliases.json", "conversation-history.json", ".iris-generations.json"]) {
+  for (const name of ["conversation-aliases.json", "conversation-history.json", "conversation-folders.json", ".iris-generations.json"]) {
     assert.equal(fs.existsSync(path.join(vaultDir, name)), false);
   }
-  // Use the actual historical codecs in both directions. Their closed v1
-  // schemas reject even an explicit client: "agy" on a rewritten row.
+  // Older codecs reject explicit client fields. From 0.7.0 the on-disk
+  // default remains implicit but both decoded Maps use scoped keys.
+  const legacyKey = releaseAtLeast(previous, "0.7.0") ? oldAliases.aliasKey("agy", conversationId) : conversationId;
   const originalLabel = "Imported collection";
   const prior = oldHistory ? [{ sha256: untouched.sha256, region: null }] : [];
   if (oldAliases) old.withLock(() => {
@@ -303,6 +334,8 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   const pointers = entries => entries.map(({ sha256, region }) => ({ sha256, region }));
   assert.deepEqual(pointers((await history()).history), prior);
   const root = await app("list", { scope: "all", view: "folders" });
+  assert.equal(root.folderRevision, 0);
+  assert.deepEqual(await manage("listFolders"), { ok: true, action: "listFolders", folderRevision: 0, folders: [] });
   assert.deepEqual(root.items.map(({ kind, client }) => [kind, client]), [["client", "agy"]]);
   const folders = await app("list", { scope: "all", view: "folders", nodeId: root.items[0].nodeId });
   const detail = await app("detail", { sha256: edit.sha256 });
@@ -325,7 +358,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   const label = "Reviewed collection";
   assert.equal((await manage("setAlias", { nodeId, label, expectedAliasRevision: folders.aliasRevision })).aliasRevision,
     oldAliases ? 2 : 1);
-  if (oldAliases) assert.equal(oldAliases.readAliases(vaultDir).entries.get(conversationId), label);
+  if (oldAliases) assert.equal(oldAliases.readAliases(vaultDir).entries.get(legacyKey), label);
   const patch = { userTitle: "Human title", summary: "Human summary", tags: ["review"], projects: ["fixtures"] };
   const write = await manage("patchMetadata", { sha256: edit.sha256, expectedRev: detail.noteRev, patch });
   assert.ok(write.noteCommitted && write.indexUpdated);
@@ -354,13 +387,13 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   if (oldHistory) {
     const disk = oldHistory.readConversationHistory(vaultDir);
     assert.equal(disk.ok, true);
-    assert.deepEqual(pointers(disk.conversations.get(conversationId).entries), expectedHistory);
+    assert.deepEqual(pointers(disk.conversations.get(legacyKey).entries), expectedHistory);
   }
   assert.deepEqual(await manage("clearHistory", { scope: "current" }), {
     ok: true, action: "clearHistory", scope: "current", changed: true, clearedConversations: 1,
     clearedEntries: expectedHistory.length, revision: oldHistory ? 3 : 2,
   });
-  if (oldHistory) assert.equal(oldHistory.readConversationHistory(vaultDir).clearedConversations.get(conversationId), 1);
+  if (oldHistory) assert.equal(oldHistory.readConversationHistory(vaultDir).clearedConversations.get(legacyKey), 1);
   assert.deepEqual((await history()).history, []);
   assert.equal(await observation(), "covered");
   const changed = vault.loadNoteDoc(edit.sha256);

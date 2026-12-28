@@ -1,6 +1,6 @@
 [English](README.md) · 简体中文
 
-# IRIScope v0.7.0
+# IRIScope v0.7.1
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 把原图保存在本机，让模型按需读取原始像素。截一张大表，入库一次，以后可以按标题或观察内容找回，再按原图坐标核对某一格，不必把整张图压缩成聊天附件。
 
@@ -22,11 +22,13 @@ node src/cli.mjs inspect ./table.png --project report
 - **IRIScope for Codex**：本版提供宿主适配层，不含独立的 Codex 插件安装器。将 `node` 和 `src/mcp-entry.mjs` 的绝对路径注册为 stdio MCP 服务。图库需要宿主支持 MCP Apps；不支持时仍可用六个模型工具。
 - **命令行**：运行 `node src/cli.mjs --help`。已安装的命令名、包名、Antigravity 插件 ID 和 MCP 服务名仍为 `agy-iris`。
 
-**从旧版升级**：配置文件和资料库分别默认位于 `~/.iris/config.json` 和 `~/.iris-vault`。只识别 `IRIS_*` 环境变量，不扫描旧位置，也不自动迁移。要继续使用原有 Vault v1，在「设置 → 资料库」中选择其绝对路径，或设置 `IRIS_VAULT`。可用 `IRIS_CONFIG` 指向已有的 v1 配置。与旧版共享文件前请先看[升级与配置](docs/guide.zh-CN.md#设置与资料库路径)。
+**从旧版升级**：v0.7.1 沿用 v0.7.0 的 Vault v1 与配置。从 v0.6.5 或更早版本升级时，配置文件和资料库的新默认位置分别为 `~/.iris/config.json` 和 `~/.iris-vault`。只识别 `IRIS_*` 环境变量，不扫描旧位置，也不自动迁移。要继续使用原有 Vault v1，在「设置 → 资料库」中选择其绝对路径，或设置 `IRIS_VAULT`。可用 `IRIS_CONFIG` 指向已有的 v1 配置。与旧版共享文件前请先看[升级与配置](docs/guide.zh-CN.md#设置与资料库路径)。
 
 ## 同一张图，两个宿主
 
-「文件夹」始终按 **资料库 → 宿主端 → 会话**（Library → Host → Session）展开，即使只有一个宿主也保留这一层。辅栏默认打开当前对话，点「↑」即可查看同宿主的其他会话。项目仍支持筛选、搜索和总览分组。
+在「文件夹」中，对话默认位于所属宿主的目录下。想把 Antigravity 和 Codex 中同一项目的对话放在一起？在资料库根目录点「新建文件夹」，再选中对话，点「移动到…」。若只收纳某个宿主的对话，就在该宿主目录内建文件夹。
+
+每个对话最多归入一个自定义文件夹。**删除文件夹只会把其中的对话送回各自的宿主目录，不会删除任何图片。** [整理对话](docs/guide.zh-CN.md#整理对话)只改变文件夹树，不改变图片来源、总览、筛选条件或模型可见的内容。
 
 Antigravity 与 Codex 可共用同一资料库和配置。同一截图只存一份，来源分别记录。别名、已发历史、读取回执与裁切证据按 `(client, conversationId)` 隔离，不会因两端会话 ID 相同而串用。**删除记录会影响共用该资料库的所有宿主和会话**，不删除库外源文件。
 
