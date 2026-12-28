@@ -170,7 +170,8 @@ if (process.platform === "win32") test("Windows helper executes PNG, Bitmap and 
           "if ($text -cne $env:IRIS_TEST_TEXT) { throw 'bad UTF-8' }",
         ].join("\n"));
       assert.doesNotMatch(script, /\[System\.Windows\.Forms\.Clipboard\]/i);
-      return spawnSync(exe, [...args.slice(0, -1), script], options);
+      // Cold PowerShell + Add-Type compilation under parallel CI CPU load can exceed 15 s.
+      return spawnSync(exe, [...args.slice(0, -1), script], { ...options, timeout: 60_000 });
     };
   }
   const stream = "$s = [System.IO.MemoryStream]::new(); $bitmap.Save($s, [System.Drawing.Imaging.ImageFormat]::Png); ";
