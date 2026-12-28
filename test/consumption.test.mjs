@@ -180,6 +180,34 @@ test("stdout callback and drain must both succeed; a late delivery keeps its pre
   assert.ok((await query([item()])).consumed[0] > rebound.seq);
 });
 
+test("transient history contention retries only acquisition, never the tool or an entered write", async t => {
+  const { ref, vault, item, query } = fixture(t);
+  const original = IrisVault.prototype.withLock;
+  const timeouts = [];
+  let entered = 0;
+  const busy = () => Object.assign(new Error("busy"), { code: "VAULT_BUSY" });
+  t.mock.method(IrisVault.prototype, "withLock", function (fn, options) {
+    if (options?.createRoot !== false || ![50, 0].includes(options.lockTimeoutMs))
+      return original.call(this, fn, options);
+    timeouts.push(options.lockTimeoutMs);
+    if (timeouts.length === 1) throw busy();
+    return original.call(this, () => {
+      entered++;
+      const result = fn();
+      if (entered === 2) throw busy(); // simulate a failure after a write
+      return result;
+    }, options);
+  });
+  const read = () => send(call("inspect", { paths: [ref], overview: false }, "A"));
+  assert.equal((await read())[0].result.isError, false);
+  assert.deepEqual(timeouts, [50, 0]);
+  assert.equal(readConversationHistory(vault.root).revision, 1);
+  assert((await query([item()])).consumed[0] > 0);
+  assert.equal((await read())[0].result.isError, false);
+  assert.deepEqual(timeouts, [50, 0, 50]);
+  assert.equal(readConversationHistory(vault.root).revision, 2);
+});
+
 test("history lock contention keeps stdout, queue credits and a local fallback until a fresh delivery persists", async t => {
   const { ref, vault, item } = fixture(t);
   const read = () => send(call("inspect", { paths: [ref], overview: false }, "A"));
@@ -190,14 +218,14 @@ test("history lock contention keeps stdout, queue credits and a local fallback u
   const original = IrisVault.prototype.withLock;
   let attempts = 0;
   const busy = t.mock.method(IrisVault.prototype, "withLock", function (fn, options) {
-    if (options?.lockTimeoutMs === 50 && options.createRoot === false) {
+    if (options?.createRoot === false && [50, 0].includes(options.lockTimeoutMs)) {
       attempts++;
       throw Object.assign(new Error("busy"), { code: "VAULT_BUSY" });
     }
     return original.call(this, fn, options);
   });
   assert.equal((await read())[0].result.isError, false);
-  assert.equal(attempts, 1);
+  assert.equal(attempts, 6, "one bounded attempt then five non-blocking retries");
   assert.equal(fs.existsSync(path.join(vault.root, HISTORY_FILE)), false);
   const [first] = local();
   assert.equal(first.persisted, false);

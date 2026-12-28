@@ -3,6 +3,7 @@ import { displayBoxToOrigRect, displaySize, imageMatrix, origRectToDisplayRect }
 import { createMetadataPanel } from "./governance.mjs";
 import { createDeleteControl } from "./delete.mjs";
 import { imageTitle } from "./gallery.mjs";
+import { imageDataURL, releaseImageURL } from "./image-url.mjs";
 import { formatPillLabel, formatQueueName, makePill } from "./pills.mjs";
 import { el, formatBytes, icon } from "./ui.mjs";
 
@@ -30,14 +31,17 @@ function button(label, glyph, action, compact = false) {
   return el;
 }
 
-// Each viewer (and each 1:1 window) owns its requests and Blob URLs.
+// Each viewer (and each 1:1 window) owns its requests and display URLs.
 // Late completions from an earlier image must not mutate the next viewer.
 async function picture(ctx, args, fetchSignal, ownerSignal = fetchSignal) {
   const { blob, ...meta } = await ctx.loadImage(args, fetchSignal);
   fetchSignal.throwIfAborted();
   if (blob === null && args.tier === "model") return { meta };
   if (meta.renderedSize?.width === 0 || meta.renderedSize?.height === 0) throw new Error();
-  let url = URL.createObjectURL(blob);
+  const dataURL = ctx.dataImages ? await imageDataURL(blob, fetchSignal) : undefined;
+  fetchSignal.throwIfAborted();
+  ownerSignal.throwIfAborted();
+  let url = dataURL ?? URL.createObjectURL(blob);
   const img = node("img", "image");
   img.alt = "";
   img.draggable = false;
@@ -45,7 +49,7 @@ async function picture(ctx, args, fetchSignal, ownerSignal = fetchSignal) {
     if (!url) return;
     ownerSignal.removeEventListener("abort", release);
     img.removeAttribute("src");
-    URL.revokeObjectURL(url);
+    releaseImageURL(url);
     url = null;
   }
   ownerSignal.addEventListener("abort", release);
@@ -1059,7 +1063,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   return controls;
 }
 
-export function createViewer({ root, aux, call, loadImage, attach, selection, queued, fileView, notify, copyPath, onBack, onOpenFolder,
+export function createViewer({ root, aux, call, loadImage, dataImages = false, attach, selection, queued, fileView, notify, copyPath, onBack, onOpenFolder,
   metadata = false, onMetadataSaved, canDelete = false, deletion }) {
   let current, controls, setSent, suspended = false;
   function suspend() {
@@ -1125,7 +1129,7 @@ export function createViewer({ root, aux, call, loadImage, attach, selection, qu
         if (!signal.aborted) notify(t(result?.mode === "folder" ? key("已打开所在文件夹") : key("已请求打开原图位置")));
       }), true),
         button(key("复制原图路径"), "copy", action(() => copyPath(detail.blobPath)), true));
-      controls = workspace({ root, tabs, signal, call, loadImage, aux, attach, selection, queued, action, copyPath, notify, suspended: () => suspended,
+      controls = workspace({ root, tabs, signal, call, loadImage, dataImages, aux, attach, selection, queued, action, copyPath, notify, suspended: () => suspended,
         heading, metadata, onMetadataSaved, canDelete, deletion, onOpenFolder }, detail, content, region, sentContext, fromSent);
     } catch (err) {
       if (signal.aborted) return;

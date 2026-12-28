@@ -1,4 +1,4 @@
-# IRIScope v0.7.1 · Image routing
+# IRIScope v0.7.2 · Image routing
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) uses IRIS Core for storage, a Host Adapter for session identity and IRIScope UI for **IRIS Vault**. Defaults: `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` overrides apply (`IRIS_CONFIG`, `IRIS_VAULT`). Never infer an earlier path.
 
@@ -13,6 +13,6 @@ Use the six model tools, not `iris_app_*`. Custom folders organize conversations
 7. Keep receipts. Check `lockReleased === false` first: stop and report offline lock recovery before `rebuild-index`. No auto-retry on `pendingRecovery:true` or `retryable:false`. Retry rendering (`CACHE_BUSY`, `OUTPUT_EXPIRED`, `RENDER_FAILED`) by SHA only if retryable and `retryBy:"sha256"`. Honor `retryAfterMs`. Never resubmit the original path or replay commits.
 8. Search `iris_index` by metadata/time first (whitespace-separated AND terms; relevance then `sortBy`). Use `fields:[]` or `fields:["title"]` for broad sweeps; `includeObservations:true` requires a non-empty `query`. Follow `nextCursor` even on empty pages. Restart on `CURSOR_EXPIRED`; narrow filters or use `fields:[]` on `SNAPSHOT_TOO_LARGE`. Read or inspect only shortlisted refs. Sent markers and Model view are previews, not evidence of a new read.
 9. Browse with `iris_sheet` filters and its own cursor. Equal cells are navigation only. For whole images use `grid:"pack"` with refs, not paths; check each output’s `pixelExact/maxNoteLevel`. For changes use `iris_sheet({refs:[before,after],grid:"diff"})` (optional `threshold`: 8 default, 0 exact). Only `packedDiffRegions` count at 1:1, separately per image.
-10. On first useful `iris_note` append, include searchable `aiTitle` (8–16 Chinese characters) and `summary` (32–48, key details first).
+10. For new `iris_note` titles, summaries and observations, use the language requested by the user, otherwise the conversation language. Do not infer it from the UI, screenshot or earlier notes. On the first useful append, include a short, searchable `aiTitle` and a concise `summary` with key identifiers first. Keep quoted text, filenames, code and identifiers verbatim. Do not translate existing notes just because the language changes.
 11. Pass a concise, plain `toolSummary` on eager `iris_*` calls; pass `project` to `iris_inspect` / `iris_note` only when the project name is clear. Never guess it.
 12. Inline Verification Cards: show the local original losslessly with `![short caption](file:///absolute/path)` (forward slashes on Windows). Displaying a card is not evidence of a new read.

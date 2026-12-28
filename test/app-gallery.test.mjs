@@ -98,6 +98,23 @@ test("gallery: LRU enforces the byte ceiling and releases every object URL exact
   assert.equal(cache.bytes, 0);
 });
 
+test("gallery: data URLs count against the cache budget and are not object URLs", t => {
+  const create = t.mock.method(URL, "createObjectURL");
+  const revoke = t.mock.method(URL, "revokeObjectURL");
+  const data = "data:image/png;base64,AA==";
+  const cache = new UrlCache(data.length + 1);
+  let evicted = false;
+  assert.equal(cache.put("A", { size: 1 }, value => { evicted = value; }, data), data);
+  assert.equal(cache.bytes, data.length + 1);
+  cache.put("B", { size: 1 }, undefined, data);
+  assert(evicted);
+  assert.equal(cache.get("A"), undefined);
+  cache.clear();
+  assert.equal(cache.bytes, 0);
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal(revoke.mock.callCount(), 0);
+});
+
 test("gallery: four visible thumbnails at a time; hidden, scrolled-away and replaced cards discard late completions", async () => {
   const jobs = [], shown = [], released = [];
   const thumbnails = createThumbnails(({ sha256 }, signal) => new Promise(resolve => {

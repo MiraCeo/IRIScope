@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   APP_RESOURCE, acceptAppRead, executeAppTool, isAppTool, negotiatedAppTools, readAppResource,
@@ -45,7 +46,7 @@ export {
 
 export const SERVER_INFO = {
   name: "agy-iris",
-  version: "0.7.1",
+  version: "0.7.2",
 };
 
 export { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS };
@@ -150,7 +151,7 @@ export const TOOLS = [
   },
   {
     name: "iris_note",
-    description: "Read or append notes; set aiTitle and summary on first use. Large verified-1:1 needs region or full:true. verifiedScope reports claimed coverage. Never replay committed writes.",
+    description: "Read or append notes; set aiTitle and summary on first use. Write new titles, summaries and observations in the language requested by the user, otherwise the conversation language. Preserve literal quotes and identifiers. Do not translate existing notes unless asked. Large verified-1:1 needs region or full:true. verifiedScope reports claimed coverage. Never replay committed writes.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {
@@ -162,8 +163,8 @@ export const TOOLS = [
           items: { type: "object", properties: observation, required: ["level", "content"], additionalProperties: false },
         },
         ...observation,
-        aiTitle: { ...string, description: "8–16 Chinese characters." },
-        summary: { ...string, description: "32–48 Chinese characters; identifiers first." },
+        aiTitle: { ...string, description: "Short, searchable title in the requested or conversation language." },
+        summary: { ...string, description: "Concise summary in the requested or conversation language; key identifiers first." },
         tags, model: string, ...source, ...common,
       },
       required: ["ref"],
@@ -791,17 +792,18 @@ class OutputBatch {
       try {
         const unlockWait = pendingUnlockFor(key);
         if (unlockWait) await unlockWait;
-        persistHistory(key, reads);
+        await persistHistory(key, reads);
       } catch { /* Keep unpersisted history in memory; stdout already succeeded. */ }
     }
   }
 }
 
-function persistHistory(key, reads) {
+async function persistHistory(key, reads) {
   const { vault } = reads[0];
-  if (!checkNode(vault.root, "dir") || !fs.existsSync(vault.indexPath)) return;
   const batches = [];
-  const written = vault.withLock(() => {
+  let entered = false, written;
+  const append = () => {
+    entered = true;
     vault.assertNoDeletePending();
     const { deleteGen } = readGenerations(vault.root);
     for (const read of reads) {
@@ -812,7 +814,20 @@ function persistHistory(key, reads) {
         startedSeq: read.startedSeq, items });
     }
     if (batches.length) return appendConversationHistoryLocked(vault.root, batches);
-  }, { createRoot: false, lockTimeoutMs: 50 });
+  };
+  // Independent hosts can publish to the same vault in a burst. After the
+  // normal wait, yield between bounded non-blocking lock attempts. Never
+  // retry a callback: an error after entry can already mean a committed write.
+  for (const wait of [0, 10, 20, 40, 80, 100]) {
+    if (wait) await delay(wait);
+    if (!checkNode(vault.root, "dir") || !fs.existsSync(vault.indexPath)) return;
+    try {
+      written = vault.withLock(append, { createRoot: false, lockTimeoutMs: wait ? 0 : 50 });
+      break;
+    } catch (err) {
+      if (entered || err?.code !== "VAULT_BUSY" || err.details?.vaultLockReleased === false) throw err;
+    }
+  }
   if (!written?.ok || written.lockReleased === false) return;
   // A conversation can have multiple starts in a legacy array. Don't mark
   // a newer in-memory read or a pointer evicted by the per-file limits.

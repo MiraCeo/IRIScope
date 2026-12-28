@@ -1,6 +1,6 @@
 [English](guide.md) · 简体中文 · [返回 README](../README.zh-CN.md)
 
-# IRIScope v0.7.1 — 使用、CLI 与恢复手册
+# IRIScope v0.7.2 — 使用、CLI 与恢复手册
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 在本机保存原图、来源和观察笔记。宿主可通过引用请求概览或原尺寸选区，不必反复上传原件。
 
@@ -9,14 +9,73 @@
 在完整克隆的仓库中使用 Node.js 20+，依次运行 `npm ci` 和 `npm run build:app`。
 
 - **Antigravity**：运行 `node scripts/install.mjs` 安装到 `~/.gemini/config/plugins/agy-iris`，或加 `--target <专用目录>`。重启后启用 **IRIScope**，菜单入口为 **IRIS Vault**。
-- **Codex**：使用 stdio 适配。将 MCP 命令设为 `node`，唯一参数为 `src/mcp-entry.mjs` 的绝对路径。本版不提供单独的 Codex 插件安装器。图库需要宿主支持 MCP Apps。Codex 不调用 Antigravity 文件查看器，可复制原图路径自行打开。
+- **Codex**：使用 [Codex 本地插件](#codex)。旧版手动注册的通用 stdio 服务不是插件入口，避免同时启用两套工具。
 - **命令行**：在仓库中运行 `node src/cli.mjs --help`。下文使用 `agy-iris` 的例子假定该命令已在 PATH 上。
 
 IRIS Core 处理图片与存储，Host Adapter 从初始化信息识别宿主，工具参数不能切换操作身份。模型始终可见六个工具。协商 `2025-11-25` 或 `2026-07-28` 且支持 MCP Apps 时，增加 15 个 App 专用工具，宿主从 `ui://iris/app.html` 加载 IRIScope UI。
 
+## Codex
+
+完成上方的界面构建后，在仓库根目录操作。日常使用选普通安装，Windows 首次验收可选隔离试用。两种方式共用市场名 `iriscope-local`，**只选一种**。
+
+### 普通安装
+
+如果能在命令行直接运行 `codex`，依次执行：
+
+```sh
+npm run build:codex
+codex plugin marketplace add ./dist/codex
+codex plugin add iriscope@iriscope-local
+```
+
+第一条命令构建本地市场，后两条注册市场并安装插件。普通构建不指定 `IRIS_VAULT` 和 `IRIS_CONFIG`。注册后请保留市场目录。
+
+**Windows：如果 PowerShell 找不到 `codex`**，可定位桌面应用随附的 CLI：
+
+```powershell
+$pkg = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
+if (-not $pkg) { throw 'OpenAI.Codex package not found.' }
+$exe = Join-Path $pkg.InstallLocation 'app\resources\codex.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Bundled CLI not found.' }
+& $exe plugin --help
+```
+
+在同一 PowerShell 窗口中，将每条 CLI 命令开头的 `codex` 换成 `& $exe`，卸载时也一样。例如 `& $exe plugin marketplace add ./dist/codex`。
+
+### Windows 隔离试用
+
+不执行普通安装，改在 PowerShell 运行 `& .\scripts\try-codex.ps1 -Install`。脚本优先查找桌面应用随附的 CLI，再查 PATH。也可追加 `-CodexPath "C:\path\to\codex.exe"` 指定绝对路径。省略 `-Install` 只构建。若 `iriscope-local` 已注册，脚本会停止安装。
+
+每次试用都在独立的 `dist/lab-…/` 下构建 `market/`，并为该插件指定 `settings/config.json`（`IRIS_CONFIG`）和测试库 `vault/`（`IRIS_VAULT`）。后者锁定界面中的目录选择。使用期间请保留整个试用目录，不要为升级清空 `dist/`。
+
+### 打开 IRIS Vault
+
+新建对话，从辅栏「＋」菜单打开 **IRIS Vault** 以投递图片。要浏览全页图库，从「插件」打开 **IRIScope**。两种入口都不需要模型调用 App 管理工具。
+
+在辅栏拖入或粘贴图像，点「＋」或框选区域，检查输入框的引用与缩略图。缩略图位于附件元数据，正文只含引用、原图尺寸或选区。模型可用 `iris_overview`、`iris_crop`、`iris_sheet` 直接读取；超限或无法内联时使用原有 JSON 路径。
+
+**发送或移除附件后**，若 Codex 通知部分或全部附件已离开输入框，辅栏会移除对应的已确认卡片，切到其他会话再回来也一样。撤销附件不算已读。即使没有收到通知，辅栏可见时通常也会每四秒核对一次工具读取回执。读过一个选区不会清掉其他选区。
+
+**「已添加到输入框」只表示输入框接收了引用，不代表消息已发送。** 若既没有宿主通知，也没有对应的读取回执，队列会保留草稿。添加下一张图前请先核对输入框。剩余卡片都不再需要时，点待发送队列的「清空」；如果还有新草稿，只移除旧卡即可。这些操作不会删除原图。
+
+### 重新构建或切换安装
+
+1. 更新仓库后重新执行 `npm ci` 和 `npm run build:app`。选择**新目录**构建普通版市场，例如 `npm run build:codex -- --out ./dist/codex-next`。构建脚本不会覆盖非空目录。
+2. 记下当前资料库和配置路径，完成上传并处理草稿。按下方卸载步骤移除原插件和市场。
+3. 用 `codex plugin marketplace add ./dist/codex-next` 注册新目录，再执行 `codex plugin add iriscope@iriscope-local`。新建对话并重开面板；若仍显示旧版本，重启 Codex。添加图片前先核对「设置 → 资料库」中的目录。
+
+### 卸载
+
+仅在移除插件或切换安装时执行。先卸载插件，再移除市场。保留仍需使用的资料库和配置。
+
+```sh
+codex plugin remove iriscope@iriscope-local
+codex plugin marketplace remove iriscope-local
+```
+
 ## 设置与资料库路径
 
-**从 v0.7.0 升级**：沿用原有资料库和配置，无需转换。打开或校验资料库时不会创建文件夹记录文件。
+**从 v0.7.0 或 v0.7.1 升级**：沿用原有资料库和配置，无需转换。打开或校验资料库时不会创建文件夹记录文件。
 
 **从 v0.6.5 或更早版本升级**：先记下要继续使用的资料库绝对路径。所有平台都使用新默认值，不再检查旧路径或读取旧环境变量。升级后看到空图库，不等于原图被删除。
 
@@ -54,6 +113,8 @@ IRIS Core 处理图片与存储，Host Adapter 从初始化信息识别宿主，
 | `onboardingDismissed`（可选） | `false`（默认）允许空库自动弹出引导，`true` 关闭自动弹出。 |
 
 ### 共享与降级
+
+**共用资料库决定哪些图片共享，共用配置决定哪些偏好同步。** 若要共库但各自保留偏好，请在两端服务环境中分别指定不同的 `IRIS_CONFIG`，然后选择同一资料库目录。即使配置不同，删除图片记录也会影响所有使用该库的宿主，不会删除库外源文件。
 
 `blobs/` 按 SHA-256 保存不可变原件，`notes/` 是来源和笔记的权威记录，`index.json` 是可重建索引。共用一个库时，两个宿主可以复用同一原图，别名、已发历史、读取水印和裁切证据则按 `(client, conversationId)` 隔离。
 
@@ -95,6 +156,8 @@ IRIS Core 处理图片与存储，Host Adapter 从初始化信息识别宿主，
 
 ### 本对话已发
 
+两个宿主共库写入时，IRIS 遇到历史记录锁忙会短暂重试。两端都升级后，双方写入才都具备这项保护。持续争用时，个别已发指针可能只在当前进程内可见。重启后少一条历史记录不代表原图或笔记已被删除。
+
 最多按图片归组显示 64 条近期确认的读取。可重新加入整图或恢复单个原框，多选区可在详情中挑选。重启仅恢复已保存的引用，不恢复队列与投递证据。「清空本对话」只影响当前宿主的当前会话；全页「健康与日志 → 清空全部已发历史」会影响库内所有宿主。二者都不删除草稿、原图或笔记。
 
 ### 后台预热
@@ -117,6 +180,8 @@ IRIS Core 处理图片与存储，Host Adapter 从初始化信息识别宿主，
 | `iris_overview` | 生成单图概览（可附 1:1 焦点）、折叠导航或有序分页。 |
 | `iris_crop` | 按未旋转的原件像素坐标精切一个或多个区域，按[切片回执](#如何读切片回执)中的请求编号找到原框。按路径入库时，可用 `client`、`project`、`conversationId` 标记来源。 |
 | `iris_note` | 读取笔记或追加带证据等级和坐标的观察。 |
+
+新生成的 AI 标题、摘要和观察默认跟随当前对话语言，也可明确要求“这张图用英文写笔记”。标识符和逐字引文保留原文。切换界面语言不会翻译已有笔记。
 
 模型文本结果不超过 8000 个 UTF-8 字节。批量检查时逐项看 `ok` 和 `overviewError`。已提交但渲染失败时按 SHA 重试，不重复提交路径。`iris_index` 查询不加锁、不写日志。深度搜索即使一页为空，也要沿 `nextCursor` 继续至结束。
 
@@ -228,7 +293,7 @@ iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"diff", threshold:0}) // 精确�
 
 ## 本地构建与测试
 
-`node scripts/build-app.mjs --check` 逐字节核对单文件产物。发布上限 320 KiB，SDK、Zod 和其他第三方代码均为零字节。从完整克隆分别运行 `npm test`、`npm run test:integration`、`npm run test:upgrade`，或运行 `npm run test:all`。每组测试独立隔离主目录、资料库和配置。四组升级测试并行覆盖 36 个清单版本、25 个资料库写入版本及两个清单前案例，共 113 例。
+`node scripts/build-app.mjs --check` 逐字节核对单文件产物。发布上限 320 KiB，SDK、Zod 和其他第三方代码均为零字节。从完整克隆分别运行 `npm test`、`npm run test:integration`、`npm run test:upgrade`，或运行 `npm run test:all`。每组测试独立隔离主目录、资料库和配置。四组升级测试并行覆盖 37 个清单版本、26 个资料库写入版本及两个清单前案例，共 117 例。
 
 ### 离线浏览器验收
 
@@ -270,7 +335,7 @@ node src/cli.mjs verify
 
 ### 部署中断
 
-受管安装（含自 v0.1.3–v0.7.0 的升级）沿用 `.agy-iris-manifest.json`，有本地修改或未受管文件时停止替换。v0.1.2 的迁移备份位于 `.agy-iris-backups`，请保留。
+受管安装（含自 v0.1.3–v0.7.1 的升级）沿用 `.agy-iris-manifest.json`，有本地修改或未受管文件时停止替换。v0.1.2 的迁移备份位于 `.agy-iris-backups`，请保留。
 
 * **常规替换**：首次安装到不存在的目标只需一次重命名，然后在平台支持时同步父目录。已有目录（包括空目录）则先把旧目录移到暂存区的 `previous`，再把 `next` 移到目标。这是两次重命名，并非一次目录交换。发布前出错时，只有旧目录核验通过且目标为空缺才尝试回滚。发布后不再回滚。
 * **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。只删除旧清单确认且未改动的受管文件，最后提交清单。失败则还原旧文件、移除本次新增项并报错；回滚失败保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。

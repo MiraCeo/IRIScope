@@ -13,7 +13,7 @@ function consumptionConversation(meta) {
 
 // Keep four slots for the entire view, not four per component. Never start
 // another chunk of an obsolete read, including jobs waiting in this queue.
-export function createCaller(app) {
+export function createCaller(app, reserveOpen = () => false) {
   let active = 0, sampling = 0, latestOpen = 0, openError, warming = false, activeWarmWait;
   // Every host notification is a separate identity sample. Admit those
   // first, preserving FIFO order within each class and the same four slots.
@@ -21,6 +21,10 @@ export function createCaller(app) {
   function pump() {
     while (active < 4 && (priority.size || normal.size || control.size)) {
       const waiting = priority.size ? priority : normal.size ? normal : control;
+      // A Codex composer edit needs an immediate identity sample. If a gallery
+      // refresh fills every slot, an overlapping focus event makes that sample
+      // ambiguous and the switch fence must discard the edit.
+      if (waiting !== priority && active >= 3 && reserveOpen()) return;
       // Apply all pending identity/capability observations first. The
       // control slot is replaceable, not a fifth concurrent tools/call.
       if (waiting === control && (warming || sampling)) return;

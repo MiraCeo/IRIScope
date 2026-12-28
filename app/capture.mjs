@@ -85,8 +85,8 @@ function aggregateHistory(raw, conversationId) {
   return [...groups.values()];
 }
 
-export function createCapture({ root, call, loadImage, open, updateModelContext, syncConversation, pendingHost,
-  sendQueue, refresh, notify, nextPrewarmRevision, onSelection = () => {} }) {
+export function createCapture({ root, call, loadImage, open, updateModelContext, syncConversation, pendingHost, codex = false,
+  dataImages = false, sendQueue, refresh, notify, nextPrewarmRevision, onSelection = () => {} }) {
   const listeners = new AbortController();
   const active = new Set();
   const checks = new Map();
@@ -114,6 +114,7 @@ export function createCapture({ root, call, loadImage, open, updateModelContext,
     }
   }
   const pills = new Draft({
+    codexIcon: codex ? id => queue.composerIcon(id) : undefined,
     updateModelContext, syncConversation, pendingHost, sendQueue, onChange: render,
     readConsumption: args => call("consumption", args, listeners.signal),
   });
@@ -310,12 +311,14 @@ export function createCapture({ root, call, loadImage, open, updateModelContext,
   const stop = actionButton(msg("清空可阻止上传后自动添加"));
   stop.onclick = clear.onclick = () => pills.clear();
   const note = el("button", "capture-info", "ⓘ");
-  const prompt = msg("携带图片发送后若宿主弹出草稿恢复提示属正常现象，消息已送达。");
+  const prompt = codex
+    ? msg("输入框移除附件或模型取图后，队列会同步更新。若发送后仍有残留，请先核对输入框，再清空队列。")
+    : msg("携带图片发送后若宿主弹出草稿恢复提示属正常现象，消息已送达。");
   bind(note, "title", prompt);
   bind(note, "aria-label", prompt);
   note.onclick = () => notify(note.title);
   const film = el("div", "capture-film");
-  const queue = createQueue({ root: film, open, loadImage, retryWarm, remove: key => pills.remove(key) });
+  const queue = createQueue({ root: film, open, loadImage, dataImages, retryWarm, remove: key => pills.remove(key) });
   const expand = actionButton(msg("展开全部"));
   expand.setAttribute("aria-haspopup", "dialog");
   expand.onclick = queue.expand;
@@ -345,7 +348,7 @@ export function createCapture({ root, call, loadImage, open, updateModelContext,
   // still-frame snapshot instead of playing GIFs or retaining originals.
   const thumbs = createThumbnails((args, signal) => args.tier === "original"
     ? queuePreview({ sha256: args.sha256, browserPreviewEligible: true }, null, loadImage, signal)
-    : loadImage(args, signal), { maxConcurrent: 2 });
+    : loadImage(args, signal), { maxConcurrent: 2, dataImages });
   tabs.append(pendingTab, sentTab);
   title.append(label, tabs);
   heading.append(title, count, note, state, retry, expand, clear);
@@ -881,6 +884,7 @@ export function createCapture({ root, call, loadImage, open, updateModelContext,
   render();
   return {
     attach, toggleFull, sentFor, refreshHistory, close: queue.close,
+    prepareHostContext: state => pills.prepareHostContext(state),
     setCompact,
     setFull: (entries, add) => pills.setFull(entries, add),
     reorder: ids => pills.reorder(ids),

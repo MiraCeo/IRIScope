@@ -42,6 +42,7 @@ export const release063Rev = "048cc1332b389937c069b14e5900996d25ad5e09";
 export const release064Rev = "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71";
 export const release065Rev = "23541c47b1a032e6ca6717187daa913d31d2d321";
 export const release070Rev = "39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2";
+export const release071Rev = "b02e10861eb20327d4606c32268d0dbeb9309c58";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -98,6 +99,7 @@ export const allDeploymentUpgradeCases = [
   ["0.6.4", release064Rev, release063Files],
   ["0.6.5", release065Rev, release063Files],
   ["0.7.0", release070Rev, release070Files],
+  ["0.7.1", release071Rev, release071Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -161,13 +163,20 @@ const snapshot = dir => fs.readdirSync(dir, { recursive: true }).sort().map(name
   return [name, stat.ino, stat.mtimeNs, stat.isFile() && sha256Buffer(read(file))];
 });
 
-// Remove only additions since the old release. All other schema bytes, including required
-// arrays, nested descriptions and property order, must otherwise match.
+// Reverse only known additions and explicitly checked wording changes.
+// All other schema bytes, including required arrays and property order, must match.
 function assertAdditiveInputs(current, historical, previous) {
   const inputs = tools => tools.map(({ name, inputSchema }) => ({ name, inputSchema }));
   const compatible = structuredClone(inputs(current));
   for (const { name, inputSchema } of compatible) {
     const { properties, required = [] } = inputSchema;
+    if (name === "iris_note" && !releaseAtLeast(previous, "0.7.2")) {
+      // v0.7.2 changed guidance, not validation. Pin both sides of the change.
+      assert.equal(properties.aiTitle.description, "Short, searchable title in the requested or conversation language.");
+      assert.equal(properties.summary.description, "Concise summary in the requested or conversation language; key identifiers first.");
+      properties.aiTitle.description = "8–16 Chinese characters.";
+      properties.summary.description = "32–48 Chinese characters; identifiers first.";
+    }
     if ((name === "iris_overview" || name === "iris_app_image") && !releaseAtLeast(previous, "0.5.6")) {
       assert.equal(properties.focusBoxes.type, "array");
       assert.equal(properties.focusBoxes.minItems, 1);

@@ -2,6 +2,16 @@
 
 Notable changes to [IRIScope](https://github.com/MiraCeo/IRIScope).
 
+## [0.7.2] - Unreleased
+
+- New AI titles, summaries and observations follow the requested language or the conversation language. Switching the UI language does not translate existing notes.
+
+- Package IRIScope as a local Codex plugin. The Codex adapter accepts both discovery and initialize, maps each request's thread ID and declares thread and global IRIS Vault entrypoints. No new model tools or runtime dependencies.
+- Attach text references with optional local thumbnails, synchronize acknowledged removals and return supported overview, crop and sheet images directly alongside the existing receipt. Antigravity keeps its native file routes.
+- Keep composer acknowledgements per conversation. Switching away and back no longer reattaches dismissed images; host clears and confirmed tool reads prune matching cards without resubmitting them.
+- Retry transient shared-vault contention before entering the Sent-history write. Add a two-process integrity and restart test with an optional strict history check.
+- Add isolated desktop transport and mock-host UI checks, plus the v0.7.1 baseline (37 manifest releases, 26 vault writers, 117 upgrade cases).
+
 ## [0.7.1] - 2026-12-28
 
 ### Added

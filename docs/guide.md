@@ -1,6 +1,6 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# IRIScope v0.7.1 — User guide, CLI and recovery
+# IRIScope v0.7.2 — User guide, CLI and recovery
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) keeps the original, its sources and your observations together. The host can request a preview or exact region by reference instead of attaching another copy.
 
@@ -9,19 +9,78 @@ English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 From a full checkout, use Node.js 20+ and run `npm ci` and `npm run build:app`.
 
 - **Antigravity:** run `node scripts/install.mjs` for `~/.gemini/config/plugins/agy-iris`, or append `--target <dedicated-directory>`. Restart and enable **IRIScope**. The menu is **IRIS Vault**.
-- **Codex:** use the stdio adapter. Set the MCP command to `node` and its sole argument to the absolute path of `src/mcp-entry.mjs`. There is no separate Codex package in this release. The host must support MCP Apps to display the UI. The Antigravity file viewer is not available on Codex; use the local path instead.
+- **Codex:** use the [local Codex plugin](#codex). Do not also register the old generic stdio server; this would duplicate the tools.
 - **CLI:** run `node src/cli.mjs --help` from the checkout. Examples using `agy-iris` assume that command is on PATH.
 
 IRIS Core handles images and storage. The Host Adapter resolves the acting client from initialization, not from tool arguments. Six model tools are always available. MCP Apps on `2025-11-25` or `2026-07-28` adds 15 App-only tools and serves IRIScope UI from `ui://iris/app.html`.
 
+## Codex
+
+Run the commands below from the repository root after building the App. Choose **one** install: the standard build for daily use, or the isolated Windows trial. Both use the same marketplace name, `iriscope-local`.
+
+### Standard install
+
+With the Codex CLI on PATH:
+
+```sh
+npm run build:codex
+codex plugin marketplace add ./dist/codex
+codex plugin add iriscope@iriscope-local
+```
+
+The first command builds the marketplace; the other two register it and install the plugin. The standard build does not set `IRIS_VAULT` or `IRIS_CONFIG`. Keep the registered marketplace directory in place.
+
+**Windows: if PowerShell cannot find `codex`**, locate the CLI bundled with the installed Codex app:
+
+```powershell
+$pkg = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
+if (-not $pkg) { throw 'OpenAI.Codex package not found.' }
+$exe = Join-Path $pkg.InstallLocation 'app\resources\codex.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Bundled CLI not found.' }
+& $exe plugin --help
+```
+
+In the same PowerShell session, substitute `& $exe` for `codex` in each CLI command, including removal. For example: `& $exe plugin marketplace add ./dist/codex`.
+
+### Isolated Windows trial
+
+Instead of the standard install, run `& .\scripts\try-codex.ps1 -Install` in PowerShell. It tries the bundled CLI first, then PATH. To specify the CLI yourself, append `-CodexPath "C:\path\to\codex.exe"`. Omit `-Install` to build only. Installation stops if `iriscope-local` is already registered.
+
+Each trial creates a separate `dist/lab-…/` directory with `market/`, settings at `settings/config.json` (`IRIS_CONFIG`) and a test vault at `vault/` (`IRIS_VAULT`). The vault override locks the directory picker for this plugin. Keep the entire trial directory while in use. Do not clear `dist/` to upgrade.
+
+### Open IRIS Vault
+
+In a new thread, choose **+ → IRIS Vault** in the side panel to attach images. For the full library, open **IRIScope** from Plugins. Neither requires the model to call an App-only tool.
+
+Drop or paste an image in the panel. Attach it with + or select a region. The text block carries a reference, dimensions or original coordinates. A thumbnail may appear in presentation metadata. Use `iris_overview`, `iris_crop` or `iris_sheet` to see pixels. When inlining is unavailable or over budget, follow the existing JSON file routes.
+
+**After sending or removing an attachment:** Codex can notify IRIS that some or all attachments have left the composer. The panel removes only the matching acknowledged cards, even after a round trip to another conversation. Removing a card does not mark it as read. Without a notification the panel also checks for matching tool receipts, normally every four seconds while visible. A read of one region does not clear the other regions.
+
+**Attached** means the composer accepted the reference. It does not mean the message was sent. If there is neither a host notification nor a matching read, the draft stays in the queue. Check the composer before adding another image. If all remaining cards are obsolete, use **Clear** in the queue; otherwise remove just the obsolete cards. This does not delete the stored originals.
+
+### Rebuild or switch installs
+
+1. After updating the checkout, rerun `npm ci` and `npm run build:app`. Build the standard marketplace into a **new** directory, for example `npm run build:codex -- --out ./dist/codex-next`. The builder refuses to overwrite a nonempty directory.
+2. Note the active vault and settings paths, finish uploads and resolve drafts. Remove the previous plugin and marketplace as described below.
+3. Register the new directory with `codex plugin marketplace add ./dist/codex-next`, then run `codex plugin add iriscope@iriscope-local`. Reopen the panel in a new thread; restart Codex if it still shows the previous build. Check **Settings → Vault** before adding images.
+
+### Uninstall
+
+Only run these commands when removing the current install or switching builds. Remove the plugin first, then the marketplace. Keep any vault and settings you want to reuse.
+
+```sh
+codex plugin remove iriscope@iriscope-local
+codex plugin marketplace remove iriscope-local
+```
+
 ## Settings and vault path resolution
 
-**Upgrading from v0.7.0:** keep the same vault and configuration. Neither needs conversion. Opening or verifying the vault does not create a folder file.
+**Upgrading from v0.7.0 or v0.7.1:** keep the same vault and configuration. Neither needs conversion. Opening or verifying the vault does not create a folder file.
 
 **Upgrading from v0.6.5 or earlier:** note the absolute path of the vault you want to keep. The new defaults apply on every OS. Previous paths and environment names are not consulted. A newly empty gallery does not mean your images were deleted.
 
 1. In **Settings → Vault**, preview the existing Vault v1 directory and confirm. Alternatively, set `IRIS_VAULT` in the server environment before launch. A launch override locks the directory setting but does not make the vault contents read-only.
-2. To use an existing v1 preferences file, set `IRIS_CONFIG` to its absolute path. To share vault changes, use the same config file in both hosts without a vault override. Explicit CLI `--vault` or tool `vaultDir` wins over `IRIS_VAULT`, then saved `vaultDir`, then the default. Overrides are never saved.
+2. To use an existing v1 preferences file, set `IRIS_CONFIG` to its absolute path. To synchronize vault selection, use the same config file in both hosts without a vault override. Explicit CLI `--vault` or tool `vaultDir` wins over `IRIS_VAULT`, then saved `vaultDir`, then the default. Overrides are never saved.
 3. Finish uploads, resolve pending receipts and send or clear drafts before switching. Preview an absolute local directory that supports hard links. Confirm creation for a missing directory. Switching reloads the gallery without copying or moving data. Changes affect other hosts using this config. Refresh on `VAULT_CHANGED`, even if you switched back to the previous location.
 
 | Runtime environment (`IRIS_*` only) | Default without other settings |
@@ -54,6 +113,8 @@ A saved file has a managed revision. Missing optional settings take their defaul
 | `onboardingDismissed` (optional) | `false` (default) allows the guide to open on an empty vault. `true` disables automatic opening. |
 
 ### Sharing and downgrades
+
+**The vault determines which images are shared; the config determines which preferences are shared.** For independent preferences, set a different `IRIS_CONFIG` in each server environment and select the same vault directory in both hosts. Deleting an image record affects every host using that vault, even with separate configs. The external source file is not deleted.
 
 The physical vault stores one immutable original per SHA-256 in `blobs/`. Source and note records live in `notes/`, not in the rebuildable `index.json`. Two hosts can reuse the same image. Aliases, Sent, receipt watermarks and crop evidence distinguish `(client, conversationId)` within the vault.
 
@@ -95,6 +156,8 @@ Clearing a conversation alias restores the automatic name without changing the I
 
 ### Reuse sent items
 
+With two hosts writing to the same vault, IRIS briefly retries a busy history lock. Update both hosts to get this behavior on both sides. If the lock stays busy, affected Sent pointers may remain local to the process until it exits. A missing pointer after a restart does not mean that the original or its notes were deleted.
+
 **Sent** groups up to 64 recent confirmed reads by image. Choose **↺ Add** for the whole image, **↺ Area** for one selection, or **Areas** to choose among several. A restart restores saved pointers, not the queue or delivery evidence. **Clear this chat** affects only the current host and conversation. **Health & Logs → Clear all sent history** affects all hosts in the vault. Neither deletes drafts, originals or notes.
 
 ### Background pre-warming
@@ -115,6 +178,8 @@ After host confirmation, IRIS may prepare overviews, crops and packs using free 
 | `iris_overview` | Build a `single` overview with optional 1:1 details, a `fold` navigation canvas or ordered `pages`. |
 | `iris_crop` | Read 1:1 native-resolution regions (boxes or grid, max 32 tiles). The [crop receipt](#reading-a-crop-receipt) maps request IDs to unrotated original pixel coordinates. For path imports, `client`, `project` and `conversationId` record the source. |
 | `iris_note` | Read a note or batch-append 1–32 observations with evidence level (`overview` / `verified-1:1`) and coordinates. |
+
+For new AI titles, summaries and observations, the agent is asked to use the language you request, or the language of your conversation by default. Switching the interface language does not translate existing notes. For example, you can ask for an English note in a Chinese conversation while keeping identifiers and quoted text unchanged.
 
 The model tools reject unknown arguments (`additionalProperties: false`). Omit unused fields. For example, `iris_index({query:"invoice April"})` searches metadata. Add `includeObservations:true` to search notes too. Each result page fits in 8,000 UTF-8 bytes. The returned `ref` is a vault-unique SHA prefix and may be longer than the viewer’s 12-character short ID.
 
@@ -200,7 +265,7 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 
 ## Build and testing
 
-`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 36 manifest releases, 25 vault writers and two pre-manifest cases (113 total).
+`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 37 manifest releases, 26 vault writers and two pre-manifest cases (117 total).
 
 ### Offline browser tests
 
@@ -229,7 +294,7 @@ node test/browser/edge-ux-check.mjs
 
 ### Interrupted deployment
 
-Managed installations (including upgrades from v0.1.3–v0.7.0) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
+Managed installations (including upgrades from v0.1.3–v0.7.1) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 
