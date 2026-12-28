@@ -4,7 +4,7 @@ import { createMetadataPanel } from "./governance.mjs";
 import { createDeleteControl } from "./delete.mjs";
 import { imageTitle } from "./gallery.mjs";
 import { formatPillLabel, formatQueueName, makePill } from "./pills.mjs";
-import { el, icon } from "./ui.mjs";
+import { el, formatBytes, icon } from "./ui.mjs";
 
 const node = (tag, cls, text) => {
   const el = document.createElement(tag);
@@ -103,22 +103,32 @@ function metadata(detail, panel, deletion, copyPath) {
   summary.append(panel);
   const specs = node("dl", "specs");
   const exif = image.exifOrientation || 1;
-  const fields = [
-    [key("原始尺寸"), image.width + " × " + image.height + " px"],
-    [key("格式 / 位深"), () => image.format.toUpperCase() + " · " + (image.bitDepth ? image.bitDepth + " bit" : t("未知位深"))],
-    [key("原件大小"), () => image.bytes.toLocaleString(languageTag()) + " B"],
-    [key("EXIF 方向"), () => exif + t(exif === 1 ? key(" · 无旋转") : key(" · 含方向标记"))],
-    [key("观察精度"), () => level(detail.noteStatus)], ["SHA-256", detail.sha256],
-  ];
-  for (const [key, value] of fields) specs.append(node("dt", null, msg(key)), node("dd", null, value));
-  const actions = div("anchors");
-  const short = el("button", "btn primary copy-short-id", msg("复制短 ID"));
-  const ref = el("button", "btn copy-ref", msg("复制 ref="));
-  short.type = ref.type = "button";
-  short.onclick = () => copyPath(detail.sha256.slice(0, 12), "shortId");
-  ref.onclick = () => copyPath("ref=" + detail.sha256, "ref");
-  actions.append(short, ref);
-  summary.append(specs, actions, deletion);
+  function spec(label, value) {
+    const item = div("spec-item"), dd = node("dd", null, value);
+    item.append(node("dt", null, msg(label)), dd);
+    specs.append(item);
+    return dd;
+  }
+  spec(key("原始尺寸"), image.width + " × " + image.height + " px");
+  const bytes = spec(key("原件大小"), formatBytes(image.bytes));
+  const exact = () => image.bytes.toLocaleString(languageTag()) + " B";
+  bind(bytes, "title", exact);
+  bind(bytes, "aria-label", exact);
+  spec(key("格式 / 位深"), () => image.format.toUpperCase() + " · " + (image.bitDepth ? image.bitDepth + " bit" : t("未知位深")));
+  spec(key("EXIF 方向"), () => exif + t(exif === 1 ? key(" · 无旋转") : key(" · 含方向标记")));
+  spec(key("观察精度"), () => level(detail.noteStatus)).dataset.level = detail.noteStatus;
+  const digest = div("digest"), actions = div("anchors");
+  function copy(cls, label, text, kind) {
+    const action = el("button", "btn copy-" + cls, msg(label));
+    action.type = "button";
+    action.onclick = () => copyPath(text, kind);
+    actions.append(action);
+  }
+  copy("short-id", key("复制短 ID"), detail.sha256.slice(0, 12), "shortId");
+  copy("ref", key("复制 ref="), "ref=" + detail.sha256, "ref");
+  copy("sha", key("复制 SHA"), detail.sha256, "sha");
+  digest.append(div("sub", "SHA-256"), node("code", "digest-code", detail.sha256), actions);
+  summary.append(specs, digest, deletion);
   return summary;
 }
 
@@ -167,9 +177,12 @@ function provenance(detail, ctx) {
   }
   for (const source of detail.sources) {
     const row = div("source");
-    row.append(node("strong", null, [source.client, source.via].filter(Boolean).join(" · ")),
-      div("sub", () => date(source.recordedAt)), sessionControls(ctx, key("投递会话"), source, detail.unlinkedNodeId));
-    if (source.originalName || source.path) row.append(div("name", source.originalName || source.path));
+    const head = div("source-head"), body = div("source-body");
+    head.append(node("strong", "tag", [source.client, source.via].filter(Boolean).join(" · ")),
+      div("sub", () => date(source.recordedAt)));
+    body.append(sessionControls(ctx, key("投递会话"), source, detail.unlinkedNodeId));
+    if (source.originalName || source.path) body.append(div("name", source.originalName || source.path));
+    row.append(head, body);
     group.append(row);
   }
   return group;
@@ -191,16 +204,18 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   const pane = div("pane"), aside = node("aside", "info");
   const toolbar = div("toolbar"), stage = div("stage"), footer = div("footer");
   const state = div("hint", msg("正在加载预览…"));
-  const overlays = div("marks"), outline = div("outline");
+  const mask = div("mask"), overlays = div("marks"), outline = div("outline");
   const sentBar = div("sent-bar"), sentMarks = div("sent-marks");
   const observations = div("section"), cards = div("cards");
   const entries = [];
   const size = () => ({ w: stage.clientWidth, h: stage.clientHeight });
   const unit = (view = transform) => ({ ...view, zoom: 1, pan: { x: 0, y: 0 } });
   const full = { x: 0, y: 0, w: image.width, h: image.height };
-  let bitmap, transform, drag, selected, hovered, frame, fitting = true;
+  let bitmap, transform, drag, selected, hovered, frame, anim, fitting = true;
   let roi = backend ? initialRegion : null, pendingFocus = !!roi, scrollTop;
-  let mode = "pan", showMarks = true;
+  let view = roi ? "roi" : "original", previousView = "original";
+  let showMarks = true, spaceHeld = false, blockDouble = false;
+  const wheelBurst = { ts: -Infinity, direct: false };
   let next = detail.nextObsOffset;
 
   const canvas = node("button", null, msg("画布")), info = node("button");
@@ -221,6 +236,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     if (aside.offsetHeight) scrollTop = aside.scrollTop;
   }
   function switchTab(tab) {
+    resetInput();
     saveScroll();
     bodyEl.dataset.tab = tab === canvas ? "canvas" : "info";
     for (const el of [canvas, info]) {
@@ -231,12 +247,28 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     else layout();
   }
 
-  const zoomOut = button(key("缩小"), "minus", () => zoom(transform.zoom / 1.25), true);
-  const zoomIn = button(key("放大"), "plus", () => zoom(transform.zoom * 1.25), true);
-  const fitBtn = button(key("适应窗口"), "maximize", fit, true);
-  const reset = button("100%", null, () => zoom(transform.scale.q / transform.scale.p));
-  const pan = button(key("平移"), "hand", () => setMode("pan"));
-  const select = button(key("框选"), "scan", () => setMode("box"));
+  const currentTarget = () => anim?.targetZoom ?? transform.zoom;
+  const native100 = () => transform.scale.q / transform.scale.p;
+  const maxZoom = () => Math.max(32, native100());
+  const zoomOut = button(key("缩小"), "minus", () => zoomTo(currentTarget() / 1.25), true);
+  const zoomIn = button(key("放大"), "plus", () => zoomTo(currentTarget() * 1.25), true);
+  const fitBtn = button(key("适应窗口"), "maximize", () => fit({ animate: true }), true);
+  const reset = button("100%", null, () => zoomTo(native100()));
+  const views = el("div", "switch viewer-views");
+  views.setAttribute("role", "group");
+  bind(views, "aria-label", msg("查看视角"));
+  function viewButton(name, label, zh, en) {
+    const control = button(label, null, () => setView(name));
+    control.className = "";
+    control.dataset.short = zh;
+    control.dataset.en = en;
+    views.append(control);
+    return control;
+  }
+  const viewOrig = viewButton("original", key("原图"), "原图", "Orig");
+  const viewRoi = viewButton("roi", key("框选区域"), "选区", "ROI");
+  const viewModel = viewButton("model", key("模型视角"), "模型", "Model");
+  viewRoi.hidden = !backend;
   const marks = button(key("观察框"), "layers", () => {
     showMarks = !showMarks;
     marks.setAttribute("aria-pressed", String(showMarks));
@@ -306,25 +338,29 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     displayModel();
   }
   function displayModel() {
+    resetInput();
     if (!strip.hidden && !original && !prompt.hidden) setCollapsed(pane.clientWidth <= 520 ||
       window.innerHeight <= 560 || stage.clientHeight < 160 || pane.scrollHeight > pane.clientHeight);
     if (model?.img) {
-      stopDrag();
       const on = !strip.hidden;
       model.img.hidden = !on;
-      bitmap.img.hidden = select.disabled = marks.disabled = orientation.disabled = hd.disabled = on;
+      (bitmap?.img ?? state).hidden = on;
+      marks.disabled = orientation.disabled = hd.disabled = on || !bitmap;
       if (on) {
-        original ??= { transform, fitting, mode };
+        original ??= { transform, fitting };
         transform = model.transform;
         fitting = model.fitting ?? true;
-        setMode("pan");
       } else {
         model.fitting = fitting;
-        ({ transform, fitting, mode } = original);
+        ({ transform, fitting } = original);
         original = null;
-        setMode(mode);
+        if (!bitmap) {
+          reading.textContent = "";
+          setText(status, "");
+        }
       }
     }
+    syncView();
     layout();
   }
   function pending(key) {
@@ -360,33 +396,34 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     } catch (err) {
       if (result !== model) result?.release?.();
       if (seq !== modelReqSeq || signal.aborted) return;
-      toggleModel();
+      setView(previousView);
       ctx.notify(errorLabel(err.code));
     }
   }
-  function toggleModel() {
-    const on = strip.hidden;
-    strip.hidden = !on;
-    modelBtn.setAttribute("aria-pressed", String(on));
-    if (on) {
+  function setView(next) {
+    if (view === next || next === "roi" && (!backend || !bitmap)) return;
+    resetInput();
+    const wasModel = view === "model";
+    if (next === "model") previousView = view;
+    view = next;
+    strip.hidden = view !== "model";
+    if (wasModel) {
+      cancelModel();
+      pendingFocus = initialKey !== JSON.stringify(activeRegion());
+      return displayModel();
+    }
+    syncView();
+    if (view === "model") {
       initialKey = JSON.stringify(activeRegion());
       sentMarks.hidden = true;
       if (model) displayModel();
       return syncModelBitmap();
     }
-    cancelModel();
-    pendingFocus = initialKey !== JSON.stringify(activeRegion());
-    displayModel();
   }
-  const modelBtn = button(key("模型视角"), null, toggleModel);
-  modelBtn.setAttribute("aria-pressed", "false");
-  toolbar.append(zoomOut, zoomIn, fitBtn, reset, pan);
-  if (backend) toolbar.append(select);
-  modelBtn.classList.add("viewer-toggle");
-  toolbar.append(marks, orientation, modelBtn, sentBar);
+  toolbar.append(zoomOut, zoomIn, fitBtn, reset, views, marks, orientation, sentBar);
   stage.tabIndex = 0;
-  stage.append(state, overlays, outline, sentMarks);
-  overlays.hidden = outline.hidden = sentMarks.hidden = true;
+  stage.append(state, mask, overlays, sentMarks, outline);
+  mask.hidden = overlays.hidden = outline.hidden = sentMarks.hidden = true;
   const overview = node("button", null, msg("总览")), picker = node("select");
   bind(picker, "aria-label", msg("已发"));
   overview.onclick = () => pickSent(null);
@@ -436,6 +473,12 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     selected = null;
     highlight(null);
     roi = region;
+    if (region && backend) {
+      if (view === "model") {
+        previousView = "roi";
+        syncView();
+      } else setView("roi");
+    }
     if (!original && (strip.hidden || (model && !model.img))) {
       pendingFocus = true;
       layout();
@@ -444,20 +487,21 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
   const reading = div("reading");
   const status = div("status");
+  function clearSelection() {
+    if (fromSent) return pickSent(null);
+    roi = selected = null;
+    highlight(null);
+    pendingFocus = false;
+    return updateSelection();
+  }
   function clearRegion() {
-    if (activeRegion()) {
-      if (fromSent) pickSent(null);
-      else {
-        roi = selected = null;
-        highlight(null);
-        pendingFocus = false;
-        updateSelection();
-      }
-    } else if (!strip.hidden) toggleModel();
+    if (view === "model") setView(previousView);
+    else if (activeRegion()) clearSelection();
+    else if (view === "roi") setView("original");
     else return false;
     return true;
   }
-  const clear = button(key("取消选区"), "x", clearRegion, true);
+  const clear = button(key("取消选区"), "x", clearSelection, true);
   clear.hidden = true;
   const hd = button(key("1:1 局部"), "zoom-in", () => inspectPixels(ctx, detail, roi || selected?.region || visible()));
   hd.hidden = !backend;
@@ -474,7 +518,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     if (attachFull) attachFull.disabled = !!attachFull.dataset.busy || noSession();
     if (attachRegion) attachRegion.disabled = !!attachRegion.dataset.busy || noRegion();
   }
-  const tools = [zoomOut, zoomIn, fitBtn, reset, pan, select, marks, orientation, hd, modelBtn];
+  const tools = [zoomOut, zoomIn, fitBtn, reset, viewOrig, viewRoi, viewModel, marks, orientation, hd];
   tools.forEach(b => { b.disabled = true; });
   footer.append(reading, status);
   if (backend) footer.append(clear, hd);
@@ -557,7 +601,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     },
     suspend() {
       saveScroll();
-      stopDrag();
+      resetInput();
     },
     resume() {
       if (scrollTop != null) aside.scrollTop = scrollTop;
@@ -569,13 +613,15 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   switchTab(canvas);
   setSent(sentContext);
 
-  function setMode(value) {
-    mode = backend ? value : "pan";
-    stage.dataset.mode = mode;
+  function syncView() {
+    stage.dataset.view = view;
+    // Direct model previews still use original pixels; a mosaic can only pan.
+    stage.dataset.mode = !original && (view === "model" ? previousView : view) === "roi" ? "box" : "pan";
     bind(stage, "aria-label", msg(backend && !original ? key("图像检验画布，滚轮缩放，拖动平移或框选，按 Shift 临时框选") :
       key("图像预览，滚轮缩放，拖动平移")));
-    pan.setAttribute("aria-pressed", String(mode === "pan"));
-    select.setAttribute("aria-pressed", String(mode === "box"));
+    viewOrig.setAttribute("aria-pressed", String(view === "original"));
+    viewRoi.setAttribute("aria-pressed", String(view === "roi"));
+    viewModel.setAttribute("aria-pressed", String(view === "model"));
     draw();
   }
 
@@ -584,11 +630,64 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     return displayBoxToOrigRect({ x: 0, y: 0, w, h }, transform) || full;
   }
 
+  function cancelAnim() {
+    anim = null;
+  }
+
+  function animateTo(target) {
+    fitting = false;
+    anim = { ...target, gen: transform, lastTs: null };
+    draw();
+  }
+
+  function anchoredPan({ anchor, q }, z) {
+    return clampPan(anchor.x - q.x * z, anchor.y - q.y * z, z);
+  }
+
+  const reducedMotion = () => Boolean(globalThis.window?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  function advance(ts) {
+    const { mode, targetZoom, targetPan, lastTs } = anim;
+    const end = mode === "anchor" ? anchoredPan(anim, targetZoom) : targetPan;
+    if (typeof ts === "number" && Number.isFinite(ts) && !reducedMotion()) {
+      const dt = lastTs == null ? 16 : clamp(ts - lastTs, 0, 50);
+      anim.lastTs = ts;
+      const alpha = 1 - Math.exp(-dt / 65);
+      const lerp = (a, b) => a + (b - a) * alpha;
+      const z = lerp(transform.zoom, targetZoom);
+      const { x, y } = transform.pan;
+      const pan = mode === "anchor" ? anchoredPan(anim, z) : clampPan(lerp(x, end.x), lerp(y, end.y), z);
+      // The cursor's ideal endpoint need not be reachable near an image edge.
+      if (Math.abs(targetZoom - z) / Math.max(targetZoom, 1e-6) >= .001 || Math.hypot(end.x - pan.x, end.y - pan.y) >= .25) {
+        transform.zoom = z;
+        transform.pan = pan;
+        return;
+      }
+    }
+    transform.zoom = targetZoom;
+    transform.pan = end;
+    fitting = Boolean(anim.fitting);
+    anim = null;
+  }
+
+  function spotlight(box) {
+    const { w, h } = size();
+    const x = clamp(box.x, 0, w), y = clamp(box.y, 0, h);
+    const right = clamp(box.x + box.w, 0, w), bottom = clamp(box.y + box.h, 0, h);
+    const point = (a, b) => a + "px " + b + "px";
+    mask.style.clipPath = right <= x || bottom <= y ? "none" :
+      "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, " +
+      [point(x, y), point(right, y), point(right, bottom), point(x, bottom), point(x, y)].join(", ") + ")";
+  }
+
   function draw() {
-    if (!transform || !transform.zoom || frame || signal.aborted) return;
-    frame = requestAnimationFrame(() => {
+    if (!transform?.zoom || frame || signal.aborted || ctx.suspended()) return;
+    const job = frame = {};
+    job.id = requestAnimationFrame(ts => {
+      if (job !== frame) return;
       frame = null;
-      if (!transform.zoom) return;
+      if (!transform?.zoom || signal.aborted || ctx.suspended()) return;
+      if (anim?.gen === transform) advance(ts);
+      else anim = null;
       const { zoom, scale } = transform;
       (original ? model : bitmap).img.style.transform = "matrix(" + imageMatrix(transform).join(",") + ")";
       overlays.hidden = !showMarks || !!original;
@@ -604,50 +703,68 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
         for (const item of sent) bounds(item.mark, origRectToDisplayRect(item.region, transform));
       }
       outline.hidden = !roi || !!original;
+      mask.hidden = outline.hidden || view !== "roi";
       if (!outline.hidden) {
         const box = origRectToDisplayRect(roi, transform);
         bounds(outline, box);
         outline.dataset.small = String(box.w < 8 || box.h < 8);
+        if (!mask.hidden) spotlight(box);
       }
-      clear.hidden = !roi;
+      clear.hidden = !activeRegion();
       syncAttach();
       reading.textContent = Math.round(zoom * scale.p / scale.q * 1000) / 10 + "%";
       setText(status, () => roi ? t("选区 {0}", coords(roi)) : selected ? t("观察 {0}", coords(selected.row.region)) :
+        stage.dataset.mode === "box" ? t("拖动框选区域 · 按住 Space 或中键平移") :
         t(original ? key("模型视角") : native ? key("原件预览") : scale.p === scale.q ? key("原始分辨率") : key("缩放预览")) +
-        t(mode === "pan" ? key(" · 拖动平移") : key(" · 拖动框选")));
+        t(" · 拖动平移"));
+      if (anim) draw();
     });
   }
 
-  function fit() {
-    if (!transform || ctx.suspended()) return;
+  function fitTarget() {
     const { w, h } = size();
     const { width, height } = displaySize(unit());
-    const z = Math.min(Math.max(1, w - 24) / width, Math.max(1, h - 24) / height, transform.scale.q / transform.scale.p);
-    transform.zoom = z;
-    transform.pan = { x: (w - width * z) / 2, y: (h - height * z) / 2 };
+    const z = Math.min(Math.max(1, w - 24) / width, Math.max(1, h - 24) / height, native100());
+    return { targetZoom: z, targetPan: { x: (w - width * z) / 2, y: (h - height * z) / 2 } };
+  }
+
+  function fit({ animate = false } = {}) {
+    if (!transform || ctx.suspended()) return;
+    const target = fitTarget();
+    if (animate) return animateTo({ ...target, mode: "target", fitting: true });
+    cancelAnim();
+    transform.zoom = target.targetZoom;
+    transform.pan = target.targetPan;
     fitting = true;
     draw();
   }
 
-  function move(x, y) {
+  function clampPan(x, y, z) {
     const { w, h } = size();
-    const { width, height } = displaySize(transform);
+    const { width, height } = displaySize({ ...transform, zoom: z });
     const minimum = (n, v) => Math.min(n / 2, v / 2, 40);
     const dx = minimum(width, w), dy = minimum(height, h);
-    transform.pan = { x: clamp(x, dx - width, w - dx), y: clamp(y, dy - height, h - dy) };
+    return { x: clamp(x, dx - width, w - dx), y: clamp(y, dy - height, h - dy) };
+  }
+
+  function move(x, y) {
+    transform.pan = clampPan(x, y, transform.zoom);
     fitting = false;
     draw();
   }
 
-  function zoom(value, point) {
+  function zoomTo(value, point, { animate = true } = {}) {
     const { w, h } = size();
-    const { x, y } = point ?? { x: w / 2, y: h / 2 };
+    const anchor = point ?? { x: w / 2, y: h / 2 };
     const { width, height } = displaySize(unit());
     const lo = Math.min(0.25, w / width / 2, h / height / 2);
-    const z = clamp(value, Math.max(lo, 1e-6), Math.max(32, transform.scale.q / transform.scale.p));
-    const ratio = z / transform.zoom;
+    const z = clamp(value, Math.max(lo, 1e-6), maxZoom());
+    const { pan, zoom } = transform;
+    const q = { x: (anchor.x - pan.x) / zoom, y: (anchor.y - pan.y) / zoom };
+    if (animate) return animateTo({ mode: "anchor", targetZoom: z, anchor, q });
+    cancelAnim();
     transform.zoom = z;
-    move(x - (x - transform.pan.x) * ratio, y - (y - transform.pan.y) * ratio);
+    move(anchor.x - q.x * z, anchor.y - q.y * z);
   }
 
   function highlight(entry) {
@@ -735,7 +852,9 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   function updateDrag(e) {
     const { x, y } = pointer(e);
     const dx = x - drag.x, dy = y - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 2) return;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 4) blockDouble = true;
+    if (!drag.moved && distance < 2) return;
     drag.moved = true;
     if (drag.mode === "pan") move(drag.pan.x + dx, drag.pan.y + dy);
     else {
@@ -750,19 +869,35 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   stage.onwheel = e => {
-    if (!transform || drag || !e.deltaY) return;
+    if (!transform?.zoom || drag || !e.deltaY) return;
     e.preventDefault();
-    const step = clamp(e.deltaY * (e.deltaMode ? 16 : 1), -240, 240);
-    zoom(transform.zoom * Math.exp(-step * 0.002), pointer(e));
+    const now = e.timeStamp || performance.now(), amount = Math.abs(e.deltaY);
+    if (e.ctrlKey) wheelBurst.direct = true;
+    else if (now - wheelBurst.ts > 160) wheelBurst.direct = e.deltaMode === 0 && amount < 40;
+    wheelBurst.ts = now;
+    const factor = Math.exp(-clamp(e.deltaY * (e.deltaMode ? 16 : 1), -240, 240) * .0022);
+    zoomTo((wheelBurst.direct ? transform.zoom : currentTarget()) * factor, pointer(e), { animate: !wheelBurst.direct });
+  };
+  stage.ondblclick = e => {
+    if (!transform?.zoom || view === "roi" || blockDouble || e.button !== 0 ||
+        e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.target !== stage && e.target !== (original ? model : bitmap).img) return;
+    const { targetZoom } = fitTarget(), z = transform.zoom;
+    if ((!fitting && z > targetZoom * 1.03) || z >= maxZoom() * .98) fit({ animate: true });
+    else zoomTo(Math.min(targetZoom * 2, z < native100() * .98 ? native100() : maxZoom()), pointer(e));
   };
   stage.onpointerdown = e => {
-    if (!transform || drag || e.button > 1) return;
+    if (!transform?.zoom || drag || e.button > 1) return;
     e.preventDefault();
-    const mark = e.target.closest(".viewer-mark");
+    cancelAnim();
+    const activate = e.button === 0 && !e.shiftKey && !spaceHeld;
+    const mark = activate && e.target.closest(".viewer-mark");
     const entry = mark && entries.find(item => item.mark === mark);
-    const sentMark = e.target.closest(".viewer-sent-mark");
+    const sentMark = activate && e.target.closest(".viewer-sent-mark");
+    blockDouble = !!e.target.closest("button");
+    const pan = !backend || original || e.button === 1 || spaceHeld;
+    if (!pan && e.shiftKey && view === "original") setView("roi");
     drag = { ...pointer(e), id: e.pointerId, pan: transform.pan, entry, sentMark,
-      mode: !backend || original || e.button === 1 ? "pan" : e.shiftKey ? "box" : mode };
+      mode: pan ? "pan" : e.shiftKey ? "box" : stage.dataset.mode };
     stage.setPointerCapture(e.pointerId);
     stage.dataset.drag = drag.mode;
     stage.focus({ preventScroll: true });
@@ -772,27 +907,46 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     if (drag?.id !== e.pointerId) return;
     updateDrag(e);
     if (!drag.moved && drag.entry) choose(drag.entry, true);
-    if (!drag.moved && drag.sentMark && sentMarks.contains(drag.sentMark)) drag.sentMark.click();
+    else if (!drag.moved && drag.sentMark && sentMarks.contains(drag.sentMark)) drag.sentMark.click();
     stopDrag();
   };
   function stopDrag() { drag = null; delete stage.dataset.drag; }
-  stage.onlostpointercapture = stopDrag;
+  function releaseSpace() {
+    spaceHeld = false;
+    delete stage.dataset.panHold;
+  }
+  function resetInput() {
+    cancelAnim();
+    releaseSpace();
+    stopDrag();
+    wheelBurst.ts = -Infinity;
+  }
+  stage.onlostpointercapture = stage.onpointercancel = resetInput;
+  stage.onblur = releaseSpace;
+  stage.onkeyup = e => { if (e.key === " " || e.code === "Space") releaseSpace(); };
+  globalThis.window?.addEventListener?.("blur", resetInput, { signal });
+  document.addEventListener?.("visibilitychange", resetInput, { signal });
   stage.onkeydown = e => {
     if (!transform || e.defaultPrevented || e.isComposing) return;
-    if (e.key === "+" || e.key === "=") zoomIn.click();
+    if (e.key === " " && stage.dataset.mode === "box" && document.activeElement === stage &&
+        !e.target.closest("button,input,textarea,select,a,[contenteditable]") && !document.querySelector("dialog[open]")) {
+      spaceHeld = true;
+      stage.dataset.panHold = "true";
+    } else if (e.key === "+" || e.key === "=") zoomIn.click();
     else if (e.key === "-") zoomOut.click();
-    else if (e.key === "0") fit();
+    else if (e.key === "0") fitBtn.click();
     else return;
     e.preventDefault();
   };
   function layout() {
+    cancelAnim();
     const { w, h } = size();
     if (!transform || signal.aborted || ctx.suspended() || !w || !h) return;
     if (pendingFocus && !original) {
       // A decode or tab change can precede the first measurable canvas.
       pendingFocus = false;
       const r = activeRegion();
-      if (r) focusRegion(r, roi ? Math.max(32, transform.scale.q / transform.scale.p) : Math.max(2, transform.zoom || 1));
+      if (r) focusRegion(r, roi ? maxZoom() : Math.max(2, transform.zoom || 1));
       else fit();
     } else if (fitting) fit();
     else {
@@ -808,23 +962,33 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   const resize = new ResizeObserver(layout);
   resize.observe(stage);
   signal.addEventListener("abort", () => {
+    resetInput();
     cancelModel();
     resize.disconnect();
-    if (frame) cancelAnimationFrame(frame);
+    if (frame) cancelAnimationFrame(frame.id);
   }, { once: true });
 
   appendRows(detail.observations);
-  setMode(mode);
-  if (!backend && !native) {
-    toolbar.replaceChildren(modelBtn);
-    modelBtn.disabled = false;
+  syncView();
+  function hint(label) {
+    toolbar.replaceChildren(views);
+    if (!bitmap && view === "roi") {
+      view = "original";
+      syncView();
+    }
+    viewOrig.disabled = viewModel.disabled = false;
+    viewRoi.disabled = !bitmap;
     footer.hidden = !aux;
-    setText(state, msg("此原件超出预览范围，可打开原图位置或复制路径。"));
+    setText(state, msg(label));
+  }
+  if (!backend && !native) {
+    hint(key("此原件超出预览范围，可打开原图位置或复制路径。"));
     return controls;
   }
 
   picture(ctx, { sha256, tier: native ? "original" : "preview" }, signal).then(({ img, meta }) => {
     if (signal.aborted) return;
+    resetInput();
     const { renderedSize, scale, exifOrientation = 1 } = meta;
     bitmap = { img, exif: exifOrientation };
     transform = { originalSize: image, renderedSize, scale, exifOrientation };
@@ -837,8 +1001,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     tools.forEach(b => { b.disabled = false; });
     layout();
   }).catch(() => {
-    if (native) modelBtn.disabled = false;
-    if (!signal.aborted) setText(state, msg("图片预览失败，可返回后重试或打开原图位置。"));
+    if (!signal.aborted) hint(key("图片预览失败，可返回后重试或打开原图位置。"));
   });
   return controls;
 }

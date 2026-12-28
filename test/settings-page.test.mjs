@@ -4,7 +4,7 @@ import test from "node:test";
 import { en, setLocale } from "../app/i18n.mjs";
 import { getShowSeconds, setShowSeconds } from "../app/pills.mjs";
 import { createSettings } from "../app/settings.mjs";
-import { dom } from "./app-fixture.mjs";
+import { dom, fire } from "./app-fixture.mjs";
 
 const prefs = { revision: 7, vaultDir: "/fixture", vaultSource: "config", vaultOverridden: false,
   locale: "zh", hoverDwellMs: 400 };
@@ -12,8 +12,6 @@ const sample = { capabilities: { settings: true }, settingsRevision: 7 };
 
 function fixture(t, reply, aux = false, options = {}) {
   const n = dom(t), calls = [], routes = [];
-  n["settings-content"].append(n["settings-aux-jump"], n["settings-status"],
-    n["settings-vault"], n["settings-cache"], n["settings-display"]);
   const page = createSettings({
     aux, hostLocale: () => "zh", blocked: () => false, ...options,
     call(name, args, signal) {
@@ -31,7 +29,7 @@ function fixture(t, reply, aux = false, options = {}) {
 
 test("Display rows use stable option values and translated labels", () => {
   const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
-  const display = html.match(/<section id="settings-display">([\s\S]*?)<\/section>/)[1];
+  const display = html.match(/<section id="settings-display"[^>]*>([\s\S]*?)<\/section>/)[1];
   const sizes = [["small", "小"], ["medium", "中"], ["large", "大"]];
   const rows = [...display.matchAll(/<label class="setting-row">\s*<span class="setting-label"><span>([^<]+)<\/span><small class="setting-help">([^<]+)<\/small><\/span>\s*<select id="([^"]+)">([\s\S]*?)<\/select>\s*<\/label>/g)];
   assert.deepEqual(rows.map(row => row[3]), ["locale", "hover-dwell", "grid-size-global", "grid-size-aux", "show-seconds"]);
@@ -127,14 +125,15 @@ test("Settings adopts an outstanding host read and blocks navigation only once v
   const opening = page.show();
   assert.equal(page.pending, true);
   assert.equal(n["settings-status"].dataset.tone, "info");
-  assert.equal(n["settings-aux-jump"].hidden, true);
+  assert.equal(n["settings-aux-jump"], undefined);
   assert.deepEqual(n["settings-content"].children.slice(-3).map(el => el.id),
-    ["settings-vault", "settings-cache", "settings-display"]);
+    ["settings-display", "settings-vault", "settings-cache"]);
   assert.equal(n["settings-back"].disabled, true);
   n["settings-back"].onclick();
   n["settings-health"].onclick();
-  n["settings-nav-display"].onclick();
-  assert.equal(n["settings-display"].hidden, true);
+  n["settings-nav-cache"].onclick();
+  assert.ok(!fire(n["settings-nav-display"], "keydown", { key: "End" }).defaultPrevented);
+  assert.equal(n["settings-display"].hidden, false);
   assert.deepEqual(routes, []);
   finish(prefs);
   await Promise.all([background, opening]);
@@ -169,7 +168,7 @@ test("Suspension aborts an in-flight preview even if the reply arrives after ret
   await page.observe({ ...sample, settingsRevision: 8 });
   await page.show();
   assert.equal(n["settings-content"].scrollTop, 35);
-  assert.equal(n["settings-nav-cache"].attributes["aria-current"], "page");
+  assert.equal(n["settings-nav-cache"].attributes["aria-selected"], "true");
   n["settings-nav-vault"].onclick();
   release({ vaultDir: "/draft", kind: "empty", needsCreate: false });
   await pending;
@@ -186,15 +185,15 @@ test("Suspension aborts an in-flight preview even if the reply arrives after ret
   await page.show();
   assert.equal(calls.at(-1).action, "get");
   assert.equal(n["vault-dir"].value, "/fixture");
-  assert.equal(n["settings-vault"].hidden, false);
+  assert.equal(n["settings-display"].hidden, false);
 });
 
-test("Aux Settings shows all groups and a bilingual cache hint, never a Health route", async t => {
+test("Aux Settings shows a bilingual cache hint, never a Health route", async t => {
   const { page, n, routes } = fixture(t, () => prefs, true);
   await page.observe(sample);
   await page.show();
-  assert.equal(n["settings-nav"].hidden, true);
-  for (const id of ["settings-vault", "settings-cache", "settings-display"]) assert.equal(n[id].hidden, false);
+  n["settings-nav-cache"].click();
+  assert.equal(n["settings-cache"].hidden, false);
   assert.equal(n["settings-health"].hidden, true);
   n["settings-health"].onclick();
   assert.deepEqual(routes, []);
@@ -205,61 +204,65 @@ test("Aux Settings shows all groups and a bilingual cache hint, never a Health r
   setLocale("zh");
 });
 
-test("Aux Settings moves real sections, tracks jump locations and resets on a fresh visit", async t => {
-  const { page, n, calls } = fixture(t, () => prefs, true);
-  const content = n["settings-content"], names = ["display", "vault", "cache"];
-  const jump = name => n["settings-jump-" + name];
-  const current = () => names.filter(name => jump(name).getAttribute("aria-current") === "location");
-  assert.equal(n["settings-aux-jump"].hidden, false);
-  assert.deepEqual(content.children.map(el => el.id), ["settings-aux-jump", "settings-status",
-    "settings-display", "settings-vault", "settings-cache"]);
-  await page.observe(sample);
-  await page.show();
-  assert.deepEqual(current(), ["display"]);
-  jump("vault").click();
-  assert.equal(n["settings-vault"].scrolled.block, "start");
-  assert.deepEqual(current(), ["vault"]);
-  content.rect = { top: 100 };
-  content.scrollHeight = 1200;
-  content.scrollTop = 300;
-  n["settings-display"].rect = { top: -152 };
-  n["settings-vault"].rect = { top: 148 };
-  n["settings-cache"].rect = { top: 470 };
-  content.onscroll();
-  assert.deepEqual(current(), ["vault"]);
-  content.scrollTop = 800;
-  content.onscroll();
-  assert.deepEqual(current(), ["cache"], "a short final section cannot always reach the top");
-  // Smooth scroll keeps Vault selected across intermediate and tail deceleration frames until scrollend.
-  window.matchMedia = () => ({ matches: true });
-  content.scrollTop = 0;
-  n["settings-display"].rect = { top: 100 };
-  n["settings-vault"].rect = { top: 400 };
-  n["settings-cache"].rect = { top: 720 };
-  jump("vault").click();
-  content.scrollTop = 200;
-  content.onscroll();
-  assert.deepEqual(current(), ["vault"], "intermediate smooth-scroll frames do not flicker back to Display");
-  content.scrollTop = 799.5;
-  n["settings-vault"].rect = { top: 180 };
-  content.onscroll();
-  assert.deepEqual(current(), ["vault"], "penultimate deceleration frame holds explicit Vault destination");
-  content.scrollTop = 800;
-  content.onscroll();
-  assert.deepEqual(current(), ["vault"], "final smooth-scroll frame keeps Vault instead of overwriting with Cache");
-  content.onscrollend();
-  // A no-op click while already at maxScroll is disarmed by manual scroll intent.
-  jump("vault").click();
-  content.onwheel();
-  content.scrollTop = 800;
-  content.onscroll();
-  assert.deepEqual(current(), ["cache"], "manual scroll after a no-op click marks Cache at bottom");
-  page.hide({ exit: true });
-  await page.show();
-  assert.deepEqual(current(), ["display"]);
-  assert.equal(content.scrollTop, 0);
-  assert.ok(calls.every(args => args.action === "get"));
+test("Settings markup pairs tabs and panels in reading order, with status outside them", () => {
+  const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
+  const keys = ["display", "vault", "cache"];
+  assert.match(html, /<nav id="settings-nav" role="tablist"/);
+  assert.doesNotMatch(html, /settings-aux-jump|settings-jump-/);
+  assert.match(html, /id="settings-content">\s*<p id="settings-status" role="alert"><\/p>\s*<section/);
+  const tabs = [...html.matchAll(/id="settings-nav-(\w+)" role="tab" aria-selected="(\w+)" aria-controls="settings-\1" tabindex="(-?\d+)"/g)];
+  assert.deepEqual(tabs.map(m => m.slice(1)), keys.map((key, i) => [key, String(!i), i ? "-1" : "0"]));
+  const panels = [...html.matchAll(/<section id="settings-(\w+)" role="tabpanel" aria-labelledby="settings-nav-\1"( hidden)?>/g)];
+  assert.deepEqual(panels.map(m => [m[1], !!m[2]]), keys.map((key, i) => [key, !!i]));
 });
+
+for (const aux of [false, true]) {
+  test("Settings activates one tab, preserves status and respects modified keys: " + (aux ? "aux" : "global"), async t => {
+    const { page, n, calls } = fixture(t, () => prefs, aux);
+    const content = n["settings-content"], names = ["display", "vault", "cache"];
+    const tab = name => n["settings-nav-" + name];
+    function selected(current) {
+      for (const name of names) {
+        assert.equal(tab(name).getAttribute("aria-selected"), String(current === name));
+        assert.equal(tab(name).tabIndex, current === name ? 0 : -1);
+        assert.equal(n["settings-" + name].hidden, current !== name);
+      }
+    }
+    await page.observe(sample);
+    await page.show();
+    selected("display");
+    assert.equal(n["settings-health"].hidden, aux);
+    tab("display").focus();
+    n["settings-status"].textContent = "error";
+    for (const [key, dest] of [["ArrowLeft", "cache"], ["ArrowRight", "display"], ["ArrowRight", "vault"],
+      ["End", "cache"], ["Home", "display"]]) {
+      content.scrollTop = 42;
+      assert.ok(fire(document.activeElement, "keydown", { key }).defaultPrevented);
+      selected(dest);
+      assert.equal(document.activeElement, tab(dest));
+      assert.equal(content.scrollTop, 0);
+      assert.equal(content.firstChild.textContent, "error");
+    }
+    content.scrollTop = 21;
+    for (const modifier of ["altKey", "ctrlKey", "metaKey", "defaultPrevented"]) {
+      tab("display").onkeydown({ key: "ArrowLeft", [modifier]: true, preventDefault: assert.fail });
+    }
+    for (const key of ["Home", "Enter", " "]) {
+      fire(tab("display"), "keydown", { key });
+      tab("display").click();
+    }
+    selected("display");
+    assert.equal(content.scrollTop, 21);
+    tab("vault").click();
+    selected("vault");
+    page.hide({ exit: true });
+    assert.ok(!fire(tab("vault"), "keydown", { key: "End" }).defaultPrevented);
+    await page.show();
+    selected("display");
+    // One host sample and two fresh visits; tab changes never read Health or Logs.
+    assert.deepEqual(calls, Array(3).fill({ action: "get" }));
+  });
+}
 
 test("Vault copy stays disabled without a copy handler even after loading a valid path", async t => {
   const { page, n } = fixture(t, () => prefs);

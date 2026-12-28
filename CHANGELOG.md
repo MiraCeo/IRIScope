@@ -2,6 +2,14 @@
 
 Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.4] - 2026-12-28
+
+### Changed
+
+- Settings opens on **Display** in both the side pane and full page. The gallery keeps controls and navigation on two rows; below 440px, open Search with the magnifier or `/`.
+- Switch between **Original**, **Region** and **Model view**. Zoom with the wheel or double-click, and hold Space to pan while selecting. **Info & Notes** groups image specs and source records, with a new **Copy SHA** action.
+- Historical upgrade tests cover 33 managed releases through v0.6.3 and 22 vault writers (101 cases). Tool schemas, dependencies and storage formats are unchanged.
+
 ## [0.6.3] - 2026-12-28
 
 ### Added
@@ -452,6 +460,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
+[0.6.4]: https://github.com/MiraCeo/agy-iris/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/MiraCeo/agy-iris/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/MiraCeo/agy-iris/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/MiraCeo/agy-iris/compare/v0.6.0...v0.6.1

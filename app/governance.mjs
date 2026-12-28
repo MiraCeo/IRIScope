@@ -267,12 +267,18 @@ export function createMetadataPanel({ call, signal, metadata, notify, onMetadata
       start.onclick = () => { if (metadata && !signal.aborted && !editor && !notice) show({}); };
       heading.append(start);
     } else heading.append(el("small", "viewer-sub", msg("只读")));
-    panel.append(el("p", "viewer-summary", detail.summary || msg("暂无摘要")));
+    const summary = el("p", "viewer-summary", detail.summary || msg("暂无摘要"));
+    summary.classList.toggle("is-empty", !detail.summary);
+    panel.append(summary);
     for (const [key, label, , count] of metadataFields) {
       if (!count || !detail[key]?.length) continue;
       const tags = el("div", "viewer-tags");
       tags.append(el("span", "viewer-sub", msg(label)));
-      for (const text of detail[key]) tags.append(el("bdi", "viewer-tag", text));
+      for (const text of detail[key]) {
+        const tag = el("bdi", "viewer-tag", text);
+        if (key === "projects") tag.classList.add("viewer-tag-project");
+        tags.append(tag);
+      }
       panel.append(tags);
     }
     if (detail.truncated) panel.append(el("div", "viewer-sub", msg("元数据较长，仅展示部分内容。")));

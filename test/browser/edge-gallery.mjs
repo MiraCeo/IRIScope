@@ -149,6 +149,16 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
             clearedConversations: aux ? 1 : 2, clearedEntries: aux ? 2 : 7 });
         }
         const image = images.find(it => it.sha256 === a.sha256);
+        if (a.action === "previewDelete" && image?.noteStatus === "none") {
+          return ok({ ...image, ok: true, action: a.action, confirmShortId: image.sha256.slice(0, 12),
+            noteRev: "a".repeat(64), confirmToken: "c".repeat(64), expiresInMs: 120000, sourceCount: 1,
+            observationCount: 0, protectedCropCount: 0, protectedCropRetryAfterMs: 0, userTitle: "", aiTitle: "",
+            originalNames: ["scratch.png"], projects: [], conversationIds: [], conversationAliases: [] });
+        }
+        if (a.action === "confirmDelete" && image?.noteStatus === "none" && a.confirmToken === "c".repeat(64)) {
+          images.splice(images.indexOf(image), 1);
+          return ok({ ok: true, action: a.action, sha256: image.sha256, deleteCommitted: true, deleteGen: 1 });
+        }
         if (a.action !== "patchMetadata" || !image || a.expectedRev !== (image.noteRev ?? "a".repeat(64)) || !a.patch?.userTitle)
           return window.failures.push(a);
         image.title = image.userTitle = a.patch.userTitle;
@@ -250,7 +260,7 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
           window.lastDetail = a;
           const { source, first, more, legacy, unlinked } = provenance;
           const obsOffset = a.obsOffset ?? 0;
-          const detail = { ...image, image, noteRev: "a".repeat(64), aliasRevision: 1, metadataTruncated: {}, obsOffset };
+          const detail = { ...image, image, projects: ["Ocean"], noteRev: "a".repeat(64), aliasRevision: 1, metadataTruncated: {}, obsOffset };
           const row = { level: "overview", region: "full", recordedAt: date, text: "Review" };
           if (image === images[1]) return ok({ ...detail, sources: [], unlinkedNodeId: unlinked,
             obsTotal: 1, observations: [row], nextObsOffset: null });
@@ -339,7 +349,8 @@ async function noOverflow(f, selectors) {
 // display alias. Keep clipboard traffic inside this one synthetic iframe.
 const provenance = {
   sha256: "abcdef0123456789".repeat(4),
-  source: { conversationId: "ceafd100-18a0-42f1-abcd-e1e210abcdef", nodeId: "s".repeat(24), alias: "LongAlias".repeat(7) },
+  source: { conversationId: "ceafd100-18a0-42f1-abcd-e1e210abcdef", nodeId: "s".repeat(24), alias: "LongAlias".repeat(7),
+    client: "fixture", originalName: "source.png", recordedAt: "2026-12-24T08:00:00Z" },
   first: { conversationId: "ceafd101-18a0-42f1-abcd-e1e210abcdef", nodeId: "f".repeat(24) },
   more: { conversationId: "ceafd102-18a0-42f1-abcd-e1e210abcdef", nodeId: "m".repeat(24) },
   legacy: "ceafd103-18a0-42f1-abcd-e1e210abcdef", unlinked: "u".repeat(24),
@@ -358,15 +369,26 @@ async function mockClipboard(f) {
 
 async function checkCopies(f, zh) {
   const { sha256, source, first } = provenance;
-  const anchors = f.locator(".viewer-info .viewer-anchors");
-  const shortId = anchors.locator(".copy-short-id"), ref = anchors.locator(".copy-ref");
-  assert.ok((await f.textContent(".viewer-specs dd:last-child")).includes(sha256));
+  const anchors = f.locator(".viewer-digest .viewer-anchors");
+  const shortId = anchors.locator(".copy-short-id"), ref = anchors.locator(".copy-ref"), sha = anchors.locator(".copy-sha");
+  assert.equal(await f.textContent(".viewer-digest-code"), sha256);
+  assert.equal(await anchors.locator("button.primary").count(), 0);
+  assert.equal(await sha.innerText(), zh ? "复制 SHA" : "Copy SHA");
+  const specs = f.locator(".viewer-specs > .viewer-spec-item");
+  assert.equal(await specs.locator("dt + dd").count(), 5);
+  assert.equal(await specs.nth(1).locator("dd").innerText(), "6 KiB");
+  assert.equal(await specs.nth(1).locator("dd").getAttribute("title"), "6,144 B");
+  assert.equal(await specs.last().locator("dd").getAttribute("data-level"), "overview");
+  assert.equal(await f.innerText(".viewer-tag-project"), "Ocean");
+  assert.ok(await f.isVisible(".viewer-summary.is-empty"));
+  assert.equal(await f.locator(".delete-actions").evaluate(el => getComputedStyle(el).borderTopStyle), "dashed");
   assert.equal(await shortId.innerText(), zh ? "复制短 ID" : "Copy short ID");
   assert.equal(await ref.innerText(), zh ? "复制 ref=" : "Copy ref=");
   await mockClipboard(f);
   const actions = [
     [shortId, sha256.slice(0, 12), zh ? /短 ID/ : /short ID/i],
     [ref, "ref=" + sha256, /ref=/i],
+    [sha, sha256, /SHA-256/],
     [f.locator(".viewer-source .copy-id").first(), source.conversationId, zh ? /会话 ID/ : /conversation ID/i],
     [f.locator(".viewer-review .copy-id").first(), first.conversationId, zh ? /会话 ID/ : /conversation ID/i],
   ];
@@ -377,7 +399,7 @@ async function checkCopies(f, zh) {
     assert.equal(await f.locator('.viewer-card[aria-pressed="true"]').count(), 0);
   }
   await f.evaluate(() => { window.deny = true; });
-  for (const [button, value, label] of actions.slice(0, 3)) {
+  for (const [button, value, label] of actions.slice(0, 4)) {
     await button.click();
     const dialog = f.locator(".copy-dialog[open]");
     const hint = await dialog.locator("label").innerText();
@@ -434,6 +456,7 @@ async function checkProvenance(aux, locale, dark) {
       if (aux) assert.equal(await tiles.first().locator(".tile-queue").textContent(), "1");
     };
     await f.click("#overview");
+    await f.click("#search-open");
     await f.fill("#query", "色彩 提案");
     await f.press("#query", "Enter");
     await page.waitForFunction(() => window.lastList.query === "色彩 提案");
@@ -445,6 +468,8 @@ async function checkProvenance(aux, locale, dark) {
     await open(0);
     assert.equal(await f.evaluate(() => document.documentElement.style.colorScheme), dark ? "dark" : "light");
     const sources = f.locator(".viewer-source"), delivery = sources.first().locator(".viewer-folder");
+    assert.equal(await sources.locator(".viewer-source-head + .viewer-source-body").count(), 3);
+    assert.equal(await sources.first().locator(".viewer-source-body .viewer-name").innerText(), "source.png");
     assert.equal(await delivery.locator("bdi").textContent(), provenance.source.alias);
     assert.equal(await sources.nth(2).locator(".viewer-folder").count(), 0);
     assert.ok(await sources.nth(2).locator(".copy-id").isVisible());
@@ -468,9 +493,16 @@ async function checkProvenance(aux, locale, dark) {
     for (const width of widths) {
       await page.setViewportSize({ width, height: 800 });
       await paint();
-      await noOverflow(f, ["#viewer", ".viewer-body", ".viewer-info", ".viewer-specs", ".viewer-info .viewer-anchors", ".viewer-cards"]);
+      await noOverflow(f, ["#viewer", ".viewer-body", ".viewer-info", ".viewer-specs", ".viewer-digest", ".viewer-info .viewer-anchors", ".viewer-cards"]);
+      const infoWidth = await f.locator(".viewer-info").evaluate(el => {
+        const style = getComputedStyle(el);
+        return el.getBoundingClientRect().width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
+          - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      });
+      assert.equal(await f.locator(".viewer-specs").evaluate(el =>
+        getComputedStyle(el).gridTemplateColumns.split(" ").length), infoWidth <= 280 ? 1 : 2);
       const overflow = await f.evaluate(() => [...document.querySelectorAll(
-        ".viewer-specs dd,.viewer-anchors button,.viewer-source,.viewer-review,.viewer-sub,.viewer-folder,.copy-id"
+        ".viewer-specs dd,.viewer-digest-code,.viewer-anchors button,.viewer-source,.viewer-review,.viewer-sub,.viewer-folder,.copy-id"
       )].filter(el => el.clientWidth && (el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth + 1))
         .map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], tag + " " + width + ": " + overflow);
@@ -569,9 +601,9 @@ async function checkTouch({ aux, locale, canDelete, tag }) {
 // Reuse the same live page while resizing: this also exercises CSS breakpoints
 // on decoded thumbnails and existing queue cards, not just initial layout.
 const viewports = [
-  [300, 720], [360, 480], [360, 720], [380, 720], [460, 720],
+  [300, 720], [360, 480], [360, 720], [380, 720], [439, 720], [440, 720], [460, 720],
   [619, 800], [620, 800], [629, 800], [639, 800], [640, 800], [641, 800],
-  [760, 850], [800, 800], [900, 900], [929, 800], [930, 800], [1280, 800], [1440, 900], [1920, 1080],
+  [760, 850], [779, 800], [780, 800], [800, 800], [900, 900], [929, 800], [930, 800], [1280, 800], [1440, 900], [1920, 1080],
 ];
 
 function layoutProbe({ mode, aux, labels, zh }) {
@@ -592,19 +624,30 @@ function layoutProbe({ mode, aux, labels, zh }) {
   }
   const album = mode === "album" || mode === "albumDraft";
   const draft = mode === "deep" || mode === "albumDraft";
-  const query = box("#query").width;
-  verify(query >= (gallery.width >= 780 ? (zh ? 280 : 220) : 98), "query too narrow: " + query);
-  if (draft) verify(box("#run-search").width && box("#run-search").left >= box("#query").right, "Enter hint");
-  verify(album ? !layout.width : layout.width && close(layout.right, gallery.right), "layout visibility");
-  if (gallery.width < 500) {
-    verify(scope.bottom < search.top && sameRow(search, filter) && !sort.width &&
-      (album || sameRow(layout, scope) && layout.left > scope.right), "narrow toolbar");
+  const query = box("#query").width, tools = box("#tools"), open = box("#search-open"), x = box("#search-close");
+  const narrow = gallery.width < 440, expanded = get("#tools").dataset.searchOpen === "true";
+  verify(tools.height <= 42 && (album || box("#trail").top >= tools.bottom), "toolbar must use only one row above navigation");
+  verify(get("#search-open").getAttribute("aria-expanded") === String(expanded), "search disclosure state");
+  if (expanded) {
+    verify(narrow && !scope.width && !open.width && !filter.width && !layout.width && x.width &&
+      close(search.width, gallery.width), "expanded search must replace the entire first row");
+  } else {
+    const field = narrow ? open : search;
+    verify(field.width && !(narrow ? search : open).width && !x.width, "wrong search control");
+    verify(close(scope.left, gallery.left) && sameRow(scope, field) && sameRow(scope, filter) &&
+      scope.right < field.left && field.right < filter.left, "search/filter collision");
+    verify(album ? !layout.width : sameRow(layout, scope) && layout.left > filter.right &&
+      close(layout.right, gallery.right), "layout visibility");
+  }
+  if (!narrow || expanded) {
+    verify(query >= (gallery.width >= 780 ? (zh ? 280 : 220) : 52), "query too narrow: " + query);
+    if (draft) verify(box("#run-search").width && box("#run-search").left >= box("#query").right, "Enter hint");
+  }
+  if (gallery.width < 780) {
+    verify(!sort.width && !box("#facets").width, "sorting should be inside the closed popover");
     if (draft) verify(get("#filter-toggle").dataset.count === "1", "filter count");
   } else {
-    verify(sameRow(scope, search) && scope.right < search.left && filter.right < sort.left, "search/sort collision");
-    verify(sameRow(filter, sort) && (album || sameRow(sort, layout) && sort.right < layout.left), "sort alignment");
-    verify(gallery.width < 780 ? filter.top > search.bottom && close(filter.left, gallery.left) &&
-      close(search.right, gallery.right) : sameRow(scope, filter) && search.right < filter.left, "toolbar rows");
+    verify(sameRow(filter, sort) && filter.right < sort.left && (album || sort.right < layout.left), "sort alignment");
     verify(sort.height <= 40, "sort controls wrapped");
     if (album) verify(box("#groupBy").width && box("#sortBy").width, "missing album selects");
   }
@@ -720,7 +763,8 @@ async function checkRetry(card, zh, expectedWidth) {
 
 // Real drag selections, queue delivery, prewarm results and manual group retry.
 async function addRegions(page, f, zh) {
-  await f.click('.viewer-toolbar [aria-label="' + (zh ? "框选" : "Select") + '"]');
+  await f.click('.viewer-views [aria-label="' + (zh ? "框选区域" : "Region") + '"]');
+  await checkView(f, "roi");
   const stage = await f.locator(".viewer-stage").boundingBox();
   const x = stage.x + stage.width / 2, y = stage.y + stage.height / 2;
   for (const offset of [-80, 20]) {
@@ -733,6 +777,9 @@ async function addRegions(page, f, zh) {
   }
   await page.keyboard.press("Escape");
   await f.waitForSelector(".viewer-outline", { state: "hidden" });
+  await checkView(f, "roi");
+  await page.keyboard.press("Escape");
+  await checkView(f, "original");
 }
 
 async function retryQueue(page, f, zh, tag) {
@@ -999,7 +1046,7 @@ async function checkMatrix({ aux, locale, canDelete, tag }) {
     assert.deepEqual(errors, []);
     report.matrix.push(...cases);
     console.log(tag, cases.length, "viewports; minimum query",
-      Math.floor(Math.min(...cases.flatMap(c => [c.folders, c.album, c.albumDraft, c.grid, c.list, c.deep].map(m => m.query)))), "px");
+      Math.floor(Math.min(...cases.flatMap(c => [c.folders, c.album, c.albumDraft, c.grid, c.list, c.deep].map(m => m.query)).filter(Boolean))), "px");
   } catch (error) {
     console.error(tag, errors, await page.evaluate(() => [window.calls, window.failures]));
     await page.screenshot({ path: join(out, tag + "-failure.png") });
@@ -1023,7 +1070,7 @@ async function checkDesktop(aux) {
     const reads = await page.evaluate(() => window.calls.list);
     await f.click("#settings-toggle");
     await f.waitForSelector("#settings-back:enabled");
-    if (!aux) await f.click("#settings-nav-display");
+    await checkSettingsTab(f, "display");
     // A legacy settings response lacks all three keys. Even the suspended
     // gallery must update before navigating back, without another list read.
     for (const [control, value] of [["#grid-size-global", "large"], ["#grid-size-aux", "small"], ["#show-seconds", "false"]]) {
@@ -1173,17 +1220,15 @@ async function check(width, height, aux) {
       assert.ok(await f.isDisabled("#refresh") && await f.isHidden("#refresh"));
       assert.ok(await f.isHidden("#gallery") && await f.isHidden("#capture"));
       await noOverflow(f, ["#settings", "#settings-content"]);
+      await checkSettingsTab(f, "display");
+      await f.click("#settings-nav-cache");
+      await checkSettingsTab(f, "cache");
       if (aux) {
         assert.ok(await f.isHidden("#health-toggle"));
         assert.equal(await f.locator("#health > *").count(), 0);
-        assert.ok(await f.isHidden("#settings-nav"));
-        assert.equal(await f.locator("#settings-content > section:visible").count(), 3);
+        assert.ok(await f.isHidden("#settings-health"));
         assert.match(await f.textContent("#settings-budget"), /请在完整版的「健康与日志」中清理缓存/);
-        await f.locator("#hover-dwell").scrollIntoViewIfNeeded();
-      } else {
-        await f.click("#settings-nav-cache");
-        await f.waitForSelector("#settings-health");
-      }
+      } else await f.waitForSelector("#settings-health");
       assert.match(await f.textContent("#settings-budget .cache-policy"), /裁切空间.*256 MiB.*268435456 B/);
       await noOverflow(f, ["#settings", "#settings-content"]);
       await shot("settings");
@@ -1389,7 +1434,7 @@ async function check(width, height, aux) {
     await f.click("#filter-toggle");
     await paint();
     const panel = await f.evaluate(() => {
-      const rect = document.querySelector(document.getElementById("gallery").clientWidth < 500 ? "#facets" : "#filters").getBoundingClientRect();
+      const rect = document.querySelector(document.getElementById("gallery").clientWidth < 780 ? "#facets" : "#filters").getBoundingClientRect();
       const deep = document.querySelector("#deep");
       return [rect.top >= 0, rect.bottom <= innerHeight, deep.disabled, deep.offsetWidth < 22, deep.offsetWidth > 0];
     });
@@ -1489,7 +1534,9 @@ async function check(width, height, aux) {
     assert.equal((await measure()).y, 360);
     assert.ok(await f.evaluate(() => document.activeElement.closest(".tile")?.dataset.id.endsWith("09")));
     if (aux && width === 360 && height === 720) {
-      for (const [h, locked] of [[540, true], [552, false], [580, false], [596, true], [720, true]]) {
+      // The compact one-row tools leave room for fixed scrolling even
+      // as the expanded queue grows from 170 to 216 px above 540px.
+      for (const [h, locked] of [[539, false], [540, true], [541, true], [552, true], [580, true], [596, true], [720, true]]) {
         await page.setViewportSize({ width, height: h });
         await paint();
         const m = await measure();
@@ -1640,7 +1687,8 @@ async function checkWorkspace(width, height) {
       await openCard(f.locator(".tile:not(.folder)").first());
       await f.waitForSelector(".viewer-stage img");
       await f.click('.viewer-toolbar [aria-label="放大"]');
-      await f.click('.viewer-toolbar [aria-label="框选"]');
+      await waitZoom(f, "125%");
+      await f.click('.viewer-views [aria-label="框选区域"]');
       const stage = await f.locator(".viewer-stage").boundingBox();
       const x = stage.x + stage.width / 2, y = stage.y + stage.height / 2;
       await page.mouse.move(x - 90, y - 65);
@@ -1657,10 +1705,9 @@ async function checkWorkspace(width, height) {
       assert.ok(before.scroll > 0);
       await f.click("#settings-toggle");
       await f.waitForSelector("#settings-back:enabled");
-      const nav = await f.locator("#settings-nav").boundingBox();
-      const content = await f.locator("#settings-content").boundingBox();
-      assert.ok(nav.width >= 200 && nav.width <= 240 && content.x > nav.x + nav.width &&
-        content.width > 0 && content.width <= 840);
+      await checkSettingsTab(f, "display");
+      await f.click("#settings-nav-vault");
+      await checkSettingsTab(f, "vault");
       await f.fill("#vault-dir", "/fixture/draft");
       await f.click("#vault-preview");
       await f.check("#vault-create");
@@ -1746,7 +1793,7 @@ async function checkWorkspace(width, height) {
       await f.click(".health-back");
       await f.waitForSelector("#settings-health");
       assert.ok(await focus("#settings-health"));
-      assert.equal(await f.getAttribute("#settings-nav-cache", "aria-current"), "page");
+      await checkSettingsTab(f, "cache");
       await f.click("#settings-nav-vault");
       assert.equal(await f.inputValue("#vault-dir"), "/fixture/draft");
       assert.ok(await f.isHidden("#create-option") && !await f.isChecked("#vault-create") && await f.isDisabled("#vault-switch"));
@@ -1759,7 +1806,9 @@ async function checkWorkspace(width, height) {
       await shot("resume");
       await page.keyboard.press("Escape");
       await f.waitForSelector(".viewer-outline", { state: "hidden" });
-      assert.ok(await f.isVisible("#viewer"));
+      await checkView(f, "roi");
+      await page.keyboard.press("Alt+ArrowLeft");
+      await checkView(f, "original");
       await page.keyboard.press("Alt+ArrowLeft");
       await f.waitForFunction(() => document.activeElement.matches(".tile:not(.folder) .tile-open"));
     } else {
@@ -1934,6 +1983,8 @@ async function checkSentViewer(page, f, { sent, locale }) {
   assert.equal(await overview.evaluate(el => el.classList.contains("is-full")), mixed);
   await marks.first().click();
   await outline.waitFor();
+  await checkView(f, "roi");
+  await f.waitForSelector(".viewer-mask");
   assert.equal(await bar.locator("button").nth(1).getAttribute("aria-pressed"), "true");
   await overview.click();
   await outline.waitFor({ state: "hidden" });
@@ -1969,7 +2020,13 @@ async function checkSentViewer(page, f, { sent, locale }) {
   await overview.click();
   await page.setViewportSize({ width: 300, height: 720 });
   assert.equal(await picker.isVisible(), !mixed);
-  await noOverflow(f, ["#viewer", ".viewer-tabs", ".viewer-toolbar"]);
+  await noOverflow(f, ["#viewer", ".viewer-tabs", ".viewer-toolbar", ".viewer-views"]);
+  assert.ok(await f.locator(".viewer-views button:visible").evaluateAll(buttons =>
+    buttons.length === 3 && buttons.every(button => {
+      const css = getComputedStyle(button);
+      return css.fontSize === "11px" && css.paddingInlineStart === "5px" &&
+        getComputedStyle(button, "::after").content !== "none" && button.hasAttribute("aria-label");
+    })));
   if (!mixed) {
     await picker.selectOption({ index: 2 });
     await outline.waitFor();
@@ -2007,8 +2064,9 @@ async function checkSentViewer(page, f, { sent, locale }) {
     assert.equal(changed[1][0], en ? "Overview + 1 at 1:1" : "概览 + 1 处 1:1");
     assert.ok(changed[2].endsWith(JSON.stringify([regions[1]])));
     assert.deepEqual(await page.evaluate(() => window.modelRequests.at(-1).focusBoxes), [regions[1]]);
-    await toggle.click();
+    await page.keyboard.press("Escape");
     await outline.waitFor();
+    await checkView(f, "roi");
   }
   assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
 }
@@ -2071,6 +2129,189 @@ async function checkClearAll(page, f) {
   assert.equal(await f.innerText(".health-scroll tbody .health-result"), "成功");
 }
 
+async function checkToolbar(page, f, { aux }) {
+  if (!aux) await openCard(f.locator(".folder").first());
+  const tile = f.locator("#images .tile:not(.folder)").first();
+  await tile.waitFor();
+  const query = f.locator("#query"), open = f.locator("#search-open"), close = f.locator("#search-close");
+  const expanded = async visible => {
+    assert.equal(await open.getAttribute("aria-expanded"), String(visible));
+    assert.equal(await f.getAttribute("#tools", "data-search-open"), visible ? "true" : null);
+    assert.equal(await close.isVisible(), visible);
+    assert.equal(await query.isVisible(), visible);
+    assert.equal(await open.isVisible(), !visible);
+    assert.equal(await f.isVisible("#scope"), !visible);
+    assert.equal(await f.isVisible("#layout"), !visible);
+    assert.equal(await f.isVisible("#filter-toggle"), !visible);
+    assert.ok(await f.isVisible(visible ? "#query:focus" : "#search-open:focus"));
+    if (visible) assert.equal((await f.locator("#search-box").boundingBox()).width, (await f.locator("#tools").boundingBox()).width);
+    await noOverflow(f, ["#tools", "#trail", "#gallery"]);
+  };
+  // Exercise exact container widths in addition to the real viewport matrix.
+  for (const width of [300, 360, 439, 440, 629, 779, 780]) {
+    await pinWidth(f, "#gallery", width);
+    assert.equal(await open.isVisible(), width < 440);
+    assert.equal(await query.isVisible(), width >= 440);
+    assert.equal(await f.isVisible("#sorting"), width >= 780);
+    await noOverflow(f, ["#tools", "#trail", "#gallery"]);
+    if (width < 780) {
+      await f.click("#filter-toggle");
+      assert.ok(await f.isVisible("#sorting") && await f.isVisible("#filters"));
+      await noOverflow(f, ["#facets", "#filters"]);
+      await page.keyboard.press("Escape");
+    }
+  }
+  await pinWidth(f, "#gallery", 440);
+  await query.fill("Committed");
+  await query.press("Enter");
+  await page.waitForFunction(() => window.lastList.query === "Committed");
+  await f.click("#filter-toggle");
+  await f.check("#deep");
+  await page.waitForFunction(() => window.lastList.searchIn === "all");
+  await f.waitForSelector(".tile-hit");
+  await query.fill("Unsubmitted");
+  assert.ok(await f.isVisible("#query:focus"));
+  await pinWidth(f, "#gallery", 439);
+  await close.waitFor();
+  await expanded(true);
+  await pinWidth(f, "#gallery", 440);
+  assert.ok(await f.isVisible("#query:focus"));
+  assert.equal(await query.inputValue(), "Unsubmitted");
+  assert.equal(await open.getAttribute("aria-expanded"), "false");
+  await pinWidth(f, "#gallery");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await close.waitFor();
+  await expanded(true);
+  await query.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+  assert.equal(await query.inputValue(), "Unsubmitted");
+  await query.press("Escape");
+  await expanded(false);
+  assert.ok(await f.isVisible("#search-open.active"));
+  assert.equal(await query.inputValue(), "Committed");
+  await page.keyboard.press("/");
+  await expanded(true);
+  await query.fill("Discard");
+  await close.click();
+  await expanded(false);
+  assert.equal(await query.inputValue(), "Committed");
+  await f.click("#filter-toggle");
+  await page.keyboard.press("Control+f");
+  await expanded(true);
+  assert.ok(await f.isHidden("#filters"));
+  await query.fill("Submitted");
+  await f.click("#run-search");
+  await page.waitForFunction(() => window.lastList.query === "Submitted");
+  await query.fill("");
+  await query.press("Enter");
+  await page.waitForFunction(() => !window.lastList.query && !window.lastList.searchIn);
+  await query.evaluate(el => el.blur());
+  await open.waitFor();
+  assert.equal(await f.locator("#search-open.active").count(), 0);
+  await open.click();
+  await expanded(true);
+  await close.click();
+  await expanded(false);
+  // A committed quick delete retires the opener and all gallery cards.
+  // Verify that the replacement focus reaches the *visible* input at 360px.
+  const scratch = f.locator('.tile[data-id="' + "3".padStart(64, "0") + '"]');
+  await scratch.hover();
+  await scratch.locator('.tile-actions [aria-haspopup="dialog"]').click();
+  await f.click(".delete-confirm");
+  await scratch.waitFor({ state: "detached" });
+  await tile.waitFor();
+  await expanded(true);
+  assert.equal(await page.evaluate(() => window.calls.manage), 2);
+}
+
+async function checkView(f, current, backend = true) {
+  const labels = await f.getAttribute("html", "lang") === "en"
+    ? { original: "Original", roi: "Region", model: "Model view" }
+    : { original: "原图", roi: "框选区域", model: "模型视角" };
+  const buttons = await f.locator('.switch.viewer-views[role="group"] button:visible').evaluateAll(nodes =>
+    nodes.map(el => [el.getAttribute("aria-label"), el.getAttribute("aria-pressed"), el.disabled]));
+  assert.deepEqual(buttons, Object.keys(labels).filter(key => backend || key !== "roi")
+    .map(key => [labels[key], String(key === current), false]));
+  assert.equal(await f.getAttribute(".viewer-stage", "data-view"), current);
+}
+
+async function waitZoom(f, percent) {
+  await f.waitForFunction(value => document.querySelector(".viewer-reading").textContent === value, percent);
+}
+
+async function checkCanvas(page, f) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const { stage, image, button, paint } = await openModel(f);
+  await image.waitFor();
+  await waitZoom(f, "100%");
+  await checkView(f, "original");
+  // The fixture has full-image observation buttons. Expose the bare canvas.
+  await button("观察框").click();
+  await f.waitForSelector(".viewer-marks", { state: "hidden" });
+  const box = await stage.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x + 80, y);
+  await image.evaluate(el => {
+    window.framesSeen = [];
+    const observer = new MutationObserver(() => window.framesSeen.push(el.getBoundingClientRect().width));
+    observer.observe(el, { attributes: true, attributeFilter: ["style"] });
+  });
+  const zoom = async (act, ratio) => {
+    await f.evaluate(() => { window.framesSeen.length = 0; });
+    const initial = (await image.boundingBox()).width;
+    await act();
+    const target = 640 * ratio;
+    await f.waitForFunction(width => Math.abs(window.framesSeen.at(-1) - width) < 0.01, target);
+    const frames = await f.evaluate(() => window.framesSeen);
+    assert.ok(frames.some(w => w > Math.min(initial, target) && w < Math.max(initial, target)),
+      "zoom must include intermediate frames: " + frames);
+    const result = await image.boundingBox();
+    if (ratio !== 1) assert.ok(Math.abs(result.x + 400 * ratio - (x + 80)) < 2, "cursor anchor moved");
+  };
+  await zoom(() => page.mouse.wheel(0, -120), Math.exp(120 * 0.0022));
+  await zoom(() => page.mouse.dblclick(x + 80, y), 1);
+  await zoom(() => page.mouse.dblclick(x + 80, y), 2);
+  await zoom(() => button("适应窗口").click(), 1);
+  await page.keyboard.down("Shift");
+  await page.mouse.move(x - 60, y - 40);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y + 40, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  const mask = stage.locator(".viewer-mask"), outline = stage.locator(".viewer-outline");
+  await mask.waitFor();
+  await checkView(f, "roi");
+  assert.ok(await mask.evaluate(el => {
+    const css = getComputedStyle(el), parent = el.parentElement;
+    return css.clipPath.startsWith("polygon(evenodd,") && css.pointerEvents === "none" &&
+      el.offsetWidth === parent.clientWidth && el.offsetHeight === parent.clientHeight &&
+      getComputedStyle(parent.querySelector(".viewer-outline")).backgroundColor === "rgba(0, 0, 0, 0)";
+  }));
+  const before = await outline.boundingBox(), status = await f.innerText(".viewer-status");
+  await page.keyboard.down("Space");
+  assert.equal(await stage.getAttribute("data-pan-hold"), "true");
+  await page.mouse.down();
+  await page.keyboard.up("Space");
+  await page.mouse.move(x + 90, y + 40, { steps: 3 });
+  await page.mouse.up();
+  await paint();
+  assert.equal(await f.innerText(".viewer-status"), status);
+  assert.ok(Math.abs((await outline.boundingBox()).x - before.x - 30) < 1);
+  assert.notEqual(await stage.getAttribute("data-pan-hold"), "true");
+  await button("模型视角").click();
+  await f.waitForSelector(".viewer-model .viewer-tag");
+  await checkView(f, "model");
+  assert.ok(await mask.isHidden());
+  for (const [view, selected] of [["roi", true], ["roi", false], ["original", false]]) {
+    await page.keyboard.press("Escape");
+    await checkView(f, view);
+    await paint();
+    assert.equal(await mask.isVisible(), selected);
+    assert.equal(await outline.isVisible(), selected);
+  }
+  assert.ok(await mask.isHidden());
+  await page.keyboard.press("Escape");
+  await f.waitForSelector("#gallery");
+}
+
 async function openModel(f, en = false) {
   const tile = f.locator("#images .tile:not(.folder)").first();
   await tile.hover();
@@ -2086,23 +2327,31 @@ async function openModel(f, en = false) {
 async function checkModel(page, f, { model, metadataOnly }) {
   const { stage, image, button, toggle, strip, prompt, paint } = await openModel(f);
   if (metadataOnly) {
+    await checkView(f, "original", false);
     assert.match(await stage.locator(".viewer-hint").innerText(), /超出预览范围/);
     assert.ok(await f.isVisible(".viewer-card") && await f.isHidden(".viewer-marks"));
     await toggle.click();
     await prompt.waitFor();
     assert.match(await strip.innerText(), /仅提供路径与元数据/);
     assert.ok(await image.isHidden() && await f.isHidden(".viewer-marks"));
+    await checkView(f, "model", false);
+    await button("原图").click();
+    await checkView(f, "original", false);
+    assert.ok(await strip.isHidden() && await stage.locator(".viewer-hint").isVisible());
     assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
     return;
   }
   await image.waitFor();
   const original = await image.getAttribute("src");
   assert.ok(await strip.isHidden());
-  if (model !== "unsupported") await button("框选").click();
+  await checkView(f, "original", model !== "unsupported");
+  if (model !== "unsupported") await button("框选区域").click();
   await toggle.click();
   await prompt.waitFor();
   await paint();
-  assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  await checkView(f, "model", model !== "unsupported");
+  await toggle.click();
+  assert.ok(await strip.isVisible(), "active view must be idempotent");
   const routes = {
     direct: ["原图直读 · 模型直接无损查看", "640×360"],
     single: ["单图概览", "320×180"],
@@ -2144,10 +2393,11 @@ async function checkModel(page, f, { model, metadataOnly }) {
     await copy();
     await button("取消选区").click();
     assert.equal(await prompt.textContent(), full);
+    await checkView(f, "model");
   } else if (rendered) {
     // An overview has its own pixel space. Only original-coordinate
     // observations, not gestures on the mosaic, can change this ROI.
-    assert.ok(await button("框选").isDisabled() && await f.isHidden(".viewer-marks"));
+    assert.ok(await button("框选区域").isEnabled() && await f.isHidden(".viewer-marks"));
     const cards = f.locator(".viewer-card");
     await cards.first().click();
     assert.ok((await prompt.textContent()).endsWith('iris_crop boxes=[{"x":80,"y":40,"w":120,"h":60}]'));
@@ -2155,14 +2405,14 @@ async function checkModel(page, f, { model, metadataOnly }) {
     await cards.nth(1).click();
     assert.equal(await prompt.textContent(), full);
   } else await copy();
-  await toggle.click();
+  await page.keyboard.press("Escape");
   await paint();
-  assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+  await checkView(f, model === "unsupported" ? "original" : "roi", model !== "unsupported");
   assert.ok(await strip.isHidden() && await f.isHidden(".viewer-outline"));
   assert.equal(await image.getAttribute("src"), original);
   if (model !== "unsupported") {
     assert.equal(await stage.getAttribute("data-mode"), "box");
-    assert.ok(await button("框选").isEnabled() && await f.isVisible(".viewer-marks"));
+    assert.ok(await button("框选区域").isEnabled() && await f.isVisible(".viewer-marks"));
   }
   assert.deepEqual(await page.evaluate(() => window.modelRequests.map(a => [a.sha256, a.tier, a.offset])), [[sha, "model", 0]]);
   assert.equal(await page.evaluate(() => window.calls.updateModelContext), 0);
@@ -2189,8 +2439,9 @@ async function checkOverviewFocus(page, f) {
   await cards.nth(1).click();
   await f.waitForSelector(".viewer-model:not([aria-busy=true])");
   assert.equal(await strip.locator(".viewer-tag").first().innerText(), "单图概览");
-  await toggle.click();
+  await button("原图").click();
   await strip.waitFor({ state: "hidden" });
+  await checkView(f, "original");
   assert.deepEqual(await page.evaluate(() => window.modelRequests.map(a => [a.sha256, a.tier, a.offset, a.focusBoxes])),
     [[sha, "model", 0, [roi]], [sha, "model", 0, undefined]]);
 }
@@ -2214,7 +2465,8 @@ async function checkModelLayout(page, f) {
   const collapse = button("展开或收起提示文本"), outline = f.locator(".viewer-outline");
   await image.waitFor();
   await button("100%").click();
-  await button("框选").click();
+  await waitZoom(f, "100%");
+  await button("框选区域").click();
   await paint();
   // At 100% the bitmap extends past the stage. Draw a selection near
   // the bottom that the new header alone would otherwise fully clip.
@@ -2326,7 +2578,8 @@ async function checkGuide(page, f, { aux, emptyVault, emptyThread }) {
   await f.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   assert.ok(await dialog.isHidden());
   await f.click("#settings-toggle");
-  if (!aux) await f.click("#settings-nav-display");
+  await f.waitForSelector("#settings-back:enabled");
+  await checkSettingsTab(f, "display");
   await f.getByRole("button", { name: "重新查看使用引导" }).click();
   await checkTrap();
   assert.equal(await dialog.locator("h2").innerText(), "欢迎使用 IRIS Vault");
@@ -2356,6 +2609,11 @@ async function checkGuide(page, f, { aux, emptyVault, emptyThread }) {
 async function pinWidth(f, selector, width) {
   const actual = await f.locator(selector).evaluate(async (el, w) => {
     el.style.width = w ? w + "px" : "";
+    // Wait for the new container size, not the previous frame's layout.
+    const until = performance.now() + 2000;
+    while (w && el.getBoundingClientRect().width !== w && performance.now() < until) {
+      await new Promise(done => requestAnimationFrame(done));
+    }
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
     return el.getBoundingClientRect().width;
   }, width);
@@ -2413,6 +2671,30 @@ async function checkClarityGrid(page, f) {
   }
 }
 
+async function checkSettingsTab(f, active) {
+  const names = ["display", "vault", "cache"];
+  const state = await f.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const header = rect("#settings > .workspace-header"), workspace = rect(".settings-workspace");
+    const nav = rect("#settings-nav[role=tablist]"), content = rect("#settings-content");
+    const card = rect("#settings-content > [role=tabpanel]:not([hidden])");
+    const tabs = [...document.querySelectorAll("#settings-nav [role=tab]")];
+    const panels = [...document.querySelectorAll("#settings-content > [role=tabpanel]")];
+    const aligned = [header, nav, content].every(el => el.x === workspace.x && el.width === workspace.width) &&
+      card.x === workspace.x && Math.round(card.width) === document.getElementById("settings-content").clientWidth;
+    return {
+      aligned, stacked: nav.bottom < content.top && tabs.every(el => el.offsetTop === tabs[0].offsetTop),
+      tabs: tabs.map(el => [el.id, el.getAttribute("aria-controls"), el.getAttribute("aria-selected"), el.tabIndex]),
+      panels: panels.map(el => [el.id, el.getAttribute("aria-labelledby"), el.hidden]),
+    };
+  });
+  assert.deepEqual(state, {
+    aligned: true, stacked: true,
+    tabs: names.map(name => ["settings-nav-" + name, "settings-" + name, String(name === active), name === active ? 0 : -1]),
+    panels: names.map(name => ["settings-" + name, "settings-nav-" + name, name !== active]),
+  });
+}
+
 async function checkPreferences(page, f, { aux, locale, dark }) {
   const content = f.locator("#settings-content");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -2424,47 +2706,41 @@ async function checkPreferences(page, f, { aux, locale, dark }) {
     await f.click("#settings-toggle");
     await f.waitForSelector("#settings-back:enabled");
     assert.ok(await f.isHidden("#refresh") && await f.isDisabled("#refresh"));
+    await checkSettingsTab(f, "display");
   };
   await open();
-  assert.equal(await f.isVisible("#settings-aux-jump"), aux);
-  assert.deepEqual(await content.locator(":scope > section").evaluateAll(sections => sections.map(s => s.id)),
-    aux ? ["settings-display", "settings-vault", "settings-cache"] : ["settings-vault", "settings-cache", "settings-display"]);
+  assert.equal(await f.locator("#settings-aux-jump").count(), 0);
   const workspace = await f.locator(".settings-workspace").boundingBox();
-  assert.equal(workspace.width, aux ? 760 : 1120);
+  assert.equal(workspace.width, 820);
   assert.ok(Math.abs(workspace.x * 2 + workspace.width - 1440) <= 1);
+  for (const width of [821, 820, 420]) {
+    await pinWidth(f, "#settings", width);
+    await checkSettingsTab(f, "display");
+  }
+  await pinWidth(f, "#settings");
+  await page.setViewportSize({ width: 629, height: 800 });
+  if (aux) await workspaceShot(page, "aux-display", locale);
+  await f.focus("#settings-nav-display");
+  for (const id of ["locale", "hover-dwell", "grid-size-global", "grid-size-aux", "show-seconds", "replay-guide"]) {
+    await page.keyboard.press("Tab");
+    assert.equal(await f.evaluate(() => document.activeElement.id), id);
+  }
+  await f.focus("#settings-nav-display");
+  for (const [key, name] of [["ArrowLeft", "cache"], ["Home", "display"], ["End", "cache"],
+    ["ArrowRight", "display"], ["ArrowRight", "vault"]]) {
+    await page.keyboard.press(key);
+    await checkSettingsTab(f, name);
+    assert.ok(await f.isVisible("#settings-nav-" + name + ":focus"));
+    if (name === "cache") assert.equal(await f.isVisible("#settings-health"), !aux);
+    if (!aux) assert.ok(await f.isVisible("#settings-content > #settings-status[data-tone=error]"));
+  }
   await checkContrast(f, "#vault-switch:disabled");
   if (!aux) {
-    assert.ok(await f.isVisible("#vault-override") && await f.isVisible("#settings-status[data-tone=error]"));
+    assert.ok(await f.isVisible("#vault-override"));
     await checkContrast(f, "#vault-override");
     assert.ok(await f.locator("#vault-dir[data-overridden=true]").evaluate(el =>
       el.readOnly && getComputedStyle(el).borderTopStyle === "dashed"));
-    for (const width of [821, 820, 420]) {
-      await pinWidth(f, "#settings", width);
-      const nav = await f.locator("#settings-nav").boundingBox(), body = await content.boundingBox();
-      assert.ok(width > 820 ? nav.x + nav.width < body.x : nav.y + nav.height < body.y);
-    }
-    await pinWidth(f, "#settings");
-  } else {
-    assert.equal(await f.locator("#health > *").count(), 0);
-    assert.equal(await f.getAttribute("#settings-jump-display", "aria-current"), "location");
-    await page.setViewportSize({ width: 629, height: 800 });
-    await workspaceShot(page, "aux-display", locale);
-    // Vault and Cache may share the last scroll position in a tall pane.
-    await page.setViewportSize({ width: 629, height: 1000 });
-    await f.click("#settings-jump-vault");
-    await f.waitForFunction(() => {
-      const pane = document.getElementById("settings-content");
-      return pane.scrollTop > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 1;
-    });
-    assert.equal(await f.getAttribute("#settings-jump-vault", "aria-current"), "location");
-    await f.click("#settings-jump-display");
-    await page.setViewportSize({ width: 629, height: 800 });
-    await f.focus("#settings-jump-cache");
-    for (const id of ["locale", "hover-dwell", "grid-size-global", "grid-size-aux", "show-seconds", "replay-guide", "vault-copy"]) {
-      await page.keyboard.press("Tab");
-      assert.equal(await f.evaluate(() => document.activeElement.id), id);
-    }
-  }
+  } else assert.equal(await f.locator("#health > *").count(), 0);
   await mockClipboard(f);
   await f.click("#vault-copy");
   assert.equal(await f.evaluate(() => window.copied), "/fixture/vault");
@@ -2475,47 +2751,50 @@ async function checkPreferences(page, f, { aux, locale, dark }) {
   await dialog.locator("button").click();
   await dialog.waitFor({ state: "detached" });
 
-  if (!aux) await f.click("#settings-nav-display");
+  await f.click("#settings-nav-display");
   assert.equal(await f.locator(".setting-row .setting-help").count(), 5);
   assert.deepEqual(await f.locator("#grid-size-aux option").evaluateAll(opts => opts.map(o => o.value)),
     ["medium", "auto-4l", "small", "large"]);
   for (const [width, height] of [[1024, 760], [760, 800], [629, 800], [460, 720], [300, 720]]) {
     await page.setViewportSize({ width, height });
-    await noOverflow(f, ["#settings", "#settings-content", "#settings-display", aux ? "#settings-aux-jump" : "#settings-nav"]);
+    await checkSettingsTab(f, "display");
+    await noOverflow(f, ["#settings", "#settings-content", "#settings-display", "#settings-nav"]);
     const row = f.locator(".setting-row").first();
     const help = await row.locator("small").boundingBox(), control = await row.locator("select").boundingBox();
     assert.ok(width <= 460 ? help.y + help.height <= control.y : help.x + help.width <= control.x);
   }
-  if (!aux) {
-    assert.ok(await f.locator("#settings-nav button").evaluateAll(buttons =>
-      buttons.every(el => getComputedStyle(el).whiteSpace === "nowrap")));
-    await f.click("#settings-nav-cache");
-    assert.equal(await f.innerText("#settings-nav-cache"), locale === "en-US" ? "Cache & Storage" : "缓存与存储");
-    await noOverflow(f, ["#settings-content", "#settings-cache", "#settings-budget .cache-policy"]);
-    await f.click("#settings-nav-vault");
-  }
+  assert.ok(await f.locator("#settings-nav button").evaluateAll(buttons =>
+    buttons.every(el => getComputedStyle(el).whiteSpace === "nowrap")));
+  await f.click("#settings-nav-cache");
+  assert.equal(await f.innerText("#settings-nav-cache"), locale === "en-US" ? "Cache" : "缓存");
+  assert.equal(await f.innerText("#settings-cache h3"), locale === "en-US" ? "Cache & Storage" : "缓存与存储");
+  await noOverflow(f, ["#settings-content", "#settings-cache", "#settings-budget .cache-policy"]);
+  await f.click("#settings-nav-vault");
   await noOverflow(f, ["#settings-content", "#settings-vault", ".vault-path-box"]);
   const input = await f.locator("#vault-dir").boundingBox(), preview = await f.locator("#vault-preview").boundingBox();
   assert.ok(input.y + input.height < preview.y && input.width === preview.width);
+  await page.setViewportSize({ width: 300, height: 480 });
+  await f.click("#settings-nav-display");
+  const scroll = await content.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
+  assert.ok(scroll > 0);
+  for (const key of ["Space", "Enter"]) {
+    await page.keyboard.press(key);
+    assert.equal(await content.evaluate(el => el.scrollTop), scroll);
+  }
+  await page.keyboard.press("ArrowRight");
+  await checkSettingsTab(f, "vault");
+  assert.equal(await content.evaluate(el => el.scrollTop), 0);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await f.waitForSelector("#gallery");
   if (aux) {
-    await page.setViewportSize({ width: 300, height: 480 });
-    for (const id of ["vault", "cache", "display"]) {
-      await f.click("#settings-jump-" + id);
-      await f.waitForSelector("#settings-jump-" + id + '[aria-current="location"]');
-      const jump = await f.locator("#settings-aux-jump").boundingBox();
-      const body = await content.boundingBox(), section = await f.locator("#settings-" + id).boundingBox();
-      assert.ok(Math.abs(jump.y - body.y) < 1 && section.y >= jump.y + jump.height - 1 && section.y < body.y + body.height);
-    }
-    await content.evaluate(el => el.scrollTop = el.scrollHeight);
-    await f.waitForSelector('#settings-jump-cache[aria-current="location"]');
-    await f.click("#settings-jump-display");
+    await open();
     await checkClarityGrid(page, f);
     await toggleQueue(f.locator(".tile").first());
     await f.waitForSelector('#capture[data-queued="true"]');
     await open();
-    assert.equal(await f.getAttribute("#settings-jump-display", "aria-current"), "location");
     assert.equal(await content.evaluate(el => el.scrollTop), 0);
     assert.equal(await f.inputValue("#grid-size-aux"), "auto-4l");
+    await f.click("#settings-nav-vault");
     assert.ok(await f.isVisible("#vault-blocked") && await f.isDisabled("#vault-preview") &&
       await f.isDisabled("#vault-switch") && await f.locator("#vault-dir").evaluate(el =>
         el.readOnly && getComputedStyle(el).borderTopStyle !== "dashed"));
@@ -2636,6 +2915,11 @@ async function checkHealthLogs(page, f, { locale }) {
 }
 
 try {
+  for (const aux of [false, true]) {
+    await checkRelease("toolbar-" + (aux ? "aux" : "global"),
+      { aux, locale: aux ? "en-US" : "zh-CN", width: 1440, matrix: true }, checkToolbar);
+  }
+  await checkRelease("canvas", { aux: true, model: "single" }, checkCanvas);
   for (const [locale, dark] of [["zh-CN", false], ["en-US", true]]) {
     for (const aux of [false, true]) {
       await checkRelease("settings-" + (aux ? "aux-" : "global-") + locale,

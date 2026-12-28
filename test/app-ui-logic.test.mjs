@@ -12,7 +12,8 @@ import { chunkDigest, uploadFile } from "../app/upload.mjs";
 import { createCapture as mountCapture, monitorConsumption } from "../app/capture.mjs";
 import { createViewer } from "../app/viewer.mjs";
 import { msg, setLocale, setText } from "../app/i18n.mjs";
-import { dom } from "./app-fixture.mjs";
+import { createGallery } from "../app/explorer.mjs";
+import { dom, fire } from "./app-fixture.mjs";
 import { makeConsumptionWatermark } from "./fixtures/app-protocol-fixtures.mjs";
 import { createSettings } from "../app/settings.mjs";
 import { setImmediate as tick } from "node:timers/promises";
@@ -35,11 +36,146 @@ test("toolbar: quiet actions retain hover and keyboard feedback without flatteni
   assert.match(css, /#gallery \{ container: gallery \/ inline-size/);
   assert.match(css, /#gallery-scroll \{ container: rows \/ inline-size/);
   assert.match(css, /body\.fixed\[data-page=gallery\] #gallery-scroll \{[^}]*container: results rows \/ size/);
-  for (const tier of ["width >= 780px", "500px <= width < 780px", "width < 500px", "width < 420px"]) {
+  for (const tier of ["width >= 780px", "440px <= width < 780px", "width < 780px", "width < 440px", "width < 420px"]) {
     assert.ok(css.includes("@container gallery (" + tier + ")"));
   }
+  assert.match(css, /@container gallery \(440px <= width < 780px\)\s*\{\s*\.tools \{ grid-template-columns:auto minmax\(0,1fr\) auto auto;/);
+  assert.match(css, /@container gallery \(width < 440px\)\s*\{\s*\.tools \{ grid-template-columns:minmax\(0,1fr\) auto auto auto;/);
+  assert.match(css, /#filter-toggle\[aria-expanded=true\] \+ #facets/);
+  const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="tools"[^]*id="scope"[^]*id="search-box"[^]*id="query"[^]*id="search-close"[^]*id="search-open"[^]*id="filter-toggle"[^]*?<\/button>\s*<div id="facets">\s*<div id="sorting">/);
   assert.match(css, /#sortBy, #groupBy \{ field-sizing: content/);
   assert.match(css, /#crumbs > button:first-child:not\(\[aria-current\]\) span \{[^}]*clip-path:inset\(50%\)/);
+});
+
+test("gallery search: container breakpoints, keyboard, IME, draft rollback and focusout stay in sync", async t => {
+  const observers = new Map(), calls = [];
+  const n = dom(t, undefined, { ResizeObserver: class {
+    constructor(callback) { observers.set(this, callback); }
+    observe(target) { if (target.id === "gallery") this.gallery = target; }
+    disconnect() { observers.delete(this); }
+  } });
+  const gallery = createGallery({ aux: true, call: async (_, args) => {
+    calls.push(args);
+    return { items: [], total: 0, nextOffset: null };
+  } });
+  await gallery.refresh();
+  const { tools, query } = n, open = n["search-open"], close = n["search-close"];
+  function resize(width) {
+    open.offsetWidth = width < 440 ? 34 : 0;
+    for (const [observer, callback] of observers) if (observer.gallery) {
+      callback([{ target: n.gallery, contentRect: { width } }]);
+    }
+  }
+  const expanded = value => {
+    assert.equal(tools.dataset.searchOpen, value ? "true" : undefined);
+    assert.equal(open.getAttribute("aria-expanded"), String(value));
+  };
+  const key = (node, key, init) => fire(node, "keydown", { key, ...init }).defaultPrevented;
+  resize(440);
+  query.focus();
+  assert.ok(!key(query, "Escape") && !key(query, "/") && !key(query, "f", { ctrlKey: true }));
+  resize(439);
+  expanded(true);
+  assert.equal(document.activeElement, query);
+  for (const button of [n["run-search"], close]) {
+    fire(query, "focusout", { relatedTarget: null });
+    button.focus();
+    await tick();
+    expanded(true);
+    query.focus();
+  }
+  fire(query, "focusout", { relatedTarget: null });
+  n.back.focus();
+  expanded(true);
+  await tick();
+  expanded(false);
+  n["filter-toggle"].click();
+  assert.ok(!n.filters.hidden);
+  assert.ok(!key(n.back, "/", { isComposing: true }));
+  expanded(false);
+  assert.ok(key(n.back, "/"));
+  expanded(true);
+  assert.ok(n.filters.hidden);
+  assert.equal(document.activeElement, query);
+  query.value = "committed";
+  await query.onkeydown({ key: "Enter" });
+  assert.ok(open.classList.contains("active"));
+  close.click();
+  expanded(false);
+  assert.equal(document.activeElement, open);
+  n.deep.checked = true;
+  await n.deep.onchange();
+  const reads = calls.length;
+  for (const mod of ["ctrlKey", "metaKey"]) {
+    assert.ok(key(open, "f", { [mod]: true }));
+    expanded(true);
+    assert.equal(query.selectionEnd, "committed".length);
+    query.value = "draft";
+    query.oninput();
+    for (const init of [{ isComposing: true }, { repeat: true }, { keyCode: 229 }]) {
+      assert.ok(!key(query, "Escape", init));
+      fire(close, "click", init);
+      expanded(true);
+    }
+    query.oncompositionstart();
+    close.click();
+    expanded(true);
+    query.oncompositionend();
+    resize(440);
+    expanded(false);
+    assert.equal(document.activeElement, query);
+    assert.equal(query.value, "draft");
+    assert.ok(!key(query, "Escape"));
+    resize(439);
+    expanded(true);
+    fire(query, "focusout", { relatedTarget: null });
+    n.back.focus();
+    await tick();
+    expanded(true);
+    query.focus();
+    if (mod === "ctrlKey") assert.ok(key(query, "Escape"));
+    else close.click();
+    expanded(false);
+    assert.equal(query.value, "committed");
+    assert.equal(document.activeElement, open);
+    assert.equal(calls.length, reads);
+    assert.ok(open.classList.contains("active"));
+  }
+  open.click();
+  expanded(true);
+  n.back.focus();
+  assert.ok(!key(n.back, "Escape", { ctrlKey: true }));
+  expanded(true);
+  assert.ok(key(n.back, "Escape"));
+  expanded(false);
+  open.click();
+  expanded(true);
+  await n.overview.click();
+  expanded(false);
+  open.click();
+  expanded(true);
+  query.value = "missing";
+  await query.onkeydown({ key: "Enter" });
+  await n.reset.click();
+  expanded(false);
+  assert.ok(!open.classList.contains("active"));
+  open.click();
+  expanded(true);
+  gallery.setHidden(true);
+  expanded(false);
+  gallery.setHidden(false);
+  gallery.openSearch();
+  expanded(true);
+  await gallery.hostChanged();
+  expanded(false);
+  assert.equal(query.value, "");
+  assert.ok(!open.classList.contains("active"));
+  gallery.openSearch();
+  expanded(true);
+  gallery.destroy();
+  expanded(false);
+  assert.equal(observers.size, 0);
 });
 
 test("visual feedback: dark shadows, selection bar clearance and quieter success indicators", () => {
@@ -1595,7 +1731,10 @@ test("P1-10: fallback viewers only pan, even on Shift-drag and observation click
     const nodes = descendants(root);
     const stage = nodes.find(n => n.className === "viewer-stage");
     assert.equal(stage.dataset.mode, "pan");
-    for (const title of ["框选", "加入选区", "1:1 局部"]) assert.ok(!nodes.some(n => n.title === title));
+    const [original, region, model] = nodes.find(n => n.className === "switch viewer-views").children;
+    assert.deepEqual([original.title, region.title, model.title], ["原图", "框选区域", "模型视角"]);
+    assert.ok(!original.disabled && region.hidden && !model.disabled);
+    for (const title of ["加入选区", "1:1 局部"]) assert.ok(!nodes.some(n => n.title === title));
     const pointer = { pointerId: 1, button: 0, target: stage, shiftKey: true, preventDefault() {} };
     stage.onpointerdown({ ...pointer, clientX: 40, clientY: 40 });
     assert.equal(stage.dataset.drag, "pan");

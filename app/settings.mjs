@@ -33,8 +33,8 @@ export function createSettings({
   aux = false, call, blocked, reload, hostLocale, notify, onBack, onHealth, onChange, onDisplayChange, onCopyPath,
 }) {
   const back = get("settings-back"), health = get("settings-health"), content = get("settings-content");
-  const categories = (aux ? ["display", "vault", "cache"] : ["vault", "cache", "display"]).map(name => ({
-    button: get((aux ? "settings-jump-" : "settings-nav-") + name), section: get("settings-" + name),
+  const categories = ["display", "vault", "cache"].map(name => ({
+    button: get("settings-nav-" + name), section: get("settings-" + name),
   }));
   const dir = get("vault-dir"), preview = get("vault-preview"), create = get("vault-create");
   const change = get("vault-switch"), result = get("vault-result"), status = get("settings-status");
@@ -47,61 +47,33 @@ export function createSettings({
   // A suspended edit owns both its draft and its original config revision.
   // Directory confirmation, unlike the draft, only lives while visible.
   let editing = false, visible = false, scrollTop = 0, loading, observed = 0, statusSeq = 0;
-  get("settings-nav").hidden = health.hidden = aux;
-  get("settings-aux-jump").hidden = !aux;
-  function mark(current) {
+  health.hidden = aux;
+  let current;
+  function select(tab) {
+    if (current === tab) return;
+    current = tab;
     for (const category of categories) {
-      if (category === current) category.button.setAttribute("aria-current", aux ? "location" : "page");
-      else category.button.removeAttribute("aria-current");
+      const active = category === tab;
+      category.section.hidden = !active;
+      category.button.tabIndex = active ? 0 : -1;
+      category.button.setAttribute("aria-selected", String(active));
     }
-  }
-  let jump, jumpSmooth = false, jumpTimer;
-  function clearJump() {
-    clearTimeout(jumpTimer);
-    jumpTimer = undefined;
-    jump = null;
-    jumpSmooth = false;
-  }
-  if (aux) {
-    // Move the real controls so reading and keyboard order match the jump bar.
-    content.append(...categories.map(category => category.section));
-    content.onscrollend = clearJump;
-    content.onwheel = content.onpointerdown = content.ontouchstart = content.onkeydown = clearJump;
-    content.onscroll = () => {
-      if (!visible) return;
-      if (jump) {
-        mark(jump);
-        if (jumpSmooth) {
-          clearTimeout(jumpTimer);
-          jumpTimer = setTimeout(clearJump, 150);
-        } else clearJump();
-        return;
-      }
-      const top = content.getBoundingClientRect().top + 49;
-      const bottom = content.scrollTop > 0 && content.scrollTop + content.clientHeight >= content.scrollHeight - 1;
-      if (bottom) mark(categories.at(-1));
-      else mark(categories.findLast(({ section }) => section.getBoundingClientRect().top <= top) ?? categories[0]);
-    };
-  }
-  function select(current) {
-    clearJump();
-    mark(current);
-    for (const category of categories) category.section.hidden = !aux && category !== current;
     content.scrollTop = 0;
   }
-  for (const category of categories) category.button.onclick = () => {
-    if (!visible || pending) return;
-    if (!aux) {
-      if (category.section.hidden) select(category);
-      return;
-    }
-    mark(category);
-    clearJump();
-    jump = category;
-    jumpSmooth = !!window.matchMedia?.("(prefers-reduced-motion: no-preference)")?.matches;
-    jumpTimer = setTimeout(clearJump, jumpSmooth ? 150 : 80);
-    category.section.scrollIntoView({ block: "start", behavior: jumpSmooth ? "smooth" : "instant" });
-  };
+  categories.forEach((category, index) => {
+    const { button } = category;
+    button.onclick = () => { if (visible && !pending) select(category); };
+    button.onkeydown = e => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || !visible || pending) return;
+      const next = e.key === "Home" ? categories[0] : e.key === "End" ? categories.at(-1)
+        : e.key === "ArrowLeft" ? categories.at(index - 1)
+        : e.key === "ArrowRight" ? categories[(index + 1) % categories.length] : null;
+      if (!next) return;
+      e.preventDefault();
+      select(next);
+      next.button.focus();
+    };
+  });
   copy.onclick = () => { if (!copy.disabled) return onCopyPath?.(saved.vaultDir, "vault"); };
   back.onclick = () => { if (visible && !pending) return onBack(); };
   health.onclick = () => { if (!aux && visible && enabled && !pending) return onHealth(); };
@@ -347,7 +319,6 @@ export function createSettings({
     if (visible && enabled && !disposed) back.focus({ preventScroll: true });
   }
   function hide({ exit = false } = {}) {
-    clearJump();
     if (visible) {
       scrollTop = content.scrollTop;
       visible = false;
@@ -356,6 +327,7 @@ export function createSettings({
     if (exit) {
       retireRequest();
       editing = false;
+      current = null;
       dir.value = "";
     }
   }
@@ -396,9 +368,7 @@ export function createSettings({
     destroy() {
       disposed = true;
       editing = visible = false;
-      clearJump();
-      content.onscroll = content.onscrollend = content.onwheel =
-        content.onpointerdown = content.ontouchstart = content.onkeydown = null;
+      for (const { button } of categories) button.onkeydown = button.onclick = null;
       copy.disabled = true;
       clearTimeout(timer);
       check?.abort();

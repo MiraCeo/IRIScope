@@ -45,6 +45,7 @@ export function createGallery(options) {
   const { aux, call, loadImage, notify } = options;
   const get = id => document.getElementById(id);
   const images = get("images"), empty = get("empty"), search = get("query"), deep = get("deep");
+  const tools = get("tools"), searchBox = get("search-box"), searchOpen = get("search-open");
   const previous = get("previous"), more = get("more"), pager = get("pages");
   const navRefresh = get("nav-refresh");
   const sort = get("sortBy"), order = get("order"), toggle = get("filter-toggle");
@@ -53,7 +54,7 @@ export function createGallery(options) {
   const cards = new Map();
   const editor = createAliasEditor(call, notify, refresh);
   let { aliases } = options;
-  const scroll = scrollState(get, cards, positionPanel);
+  const scroll = scrollState(get, cards, positionPanel, options.focusQuery ?? openSearch);
   const observer = new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
       const card = cards.get(target);
@@ -119,6 +120,53 @@ export function createGallery(options) {
     else if (focus) toggle.focus({ preventScroll: true });
   }
 
+  let narrow;
+  function openSearch(focus = true) {
+    if (hidden) return;
+    filterPanel(false);
+    if (narrow ?? (searchOpen.offsetWidth > 0 || !searchBox.offsetWidth)) {
+      tools.dataset.searchOpen = "true";
+      searchOpen.setAttribute("aria-expanded", "true");
+    }
+    if (focus) search.focus({ preventScroll: true });
+  }
+  function closeSearch({ restoreFocus = false, discardDraft = false } = {}) {
+    if (discardDraft && state.draft !== state.query) {
+      state.draft = search.value = state.query;
+      controls();
+    }
+    delete tools.dataset.searchOpen;
+    searchOpen.setAttribute("aria-expanded", "false");
+    if (searchOpen.offsetWidth > 0) {
+      if (restoreFocus) searchOpen.focus({ preventScroll: true });
+      else if (searchBox.contains(document.activeElement)) document.activeElement.blur();
+    }
+  }
+  function dismissSearch(event) {
+    if (composing || event?.repeat || event && isComposing(event)) return;
+    event?.preventDefault();
+    closeSearch({ restoreFocus: true, discardDraft: true });
+  }
+  function focusOut({ relatedTarget }) {
+    if (searchBox.contains(relatedTarget)) return;
+    // A null relatedTarget can still be a click inside the search box.
+    queueMicrotask(() => {
+      if (!hidden && !searchBox.contains(document.activeElement) && !search.value.trim() && !state.query) closeSearch();
+    });
+  }
+  const resize = new ResizeObserver(([entry]) => {
+    if (hidden || !entry.contentRect.width) return;
+    const next = entry.contentRect.width < 440;
+    if (next === narrow) return;
+    narrow = next;
+    if (!narrow) closeSearch();
+    else if (searchBox.contains(document.activeElement)) openSearch(false);
+  });
+  resize.observe(get("gallery"));
+  searchOpen.onclick = () => openSearch();
+  get("search-close").onclick = dismissSearch;
+  searchBox.addEventListener("focusout", focusOut);
+
   function updateNavRefresh() {
     // A stopped scan still blocks pagination (busy), but owns no pending
     // read. A local refresh must never retry a failed host identity check.
@@ -127,6 +175,7 @@ export function createGallery(options) {
   function controls() {
     updateNavRefresh();
     const { browseNode, world, query, groupBy } = state;
+    searchOpen.classList.toggle("active", Boolean(query));
     const count = Object.keys(state.filters).length;
     toggle.dataset.count = count + Number(state.deep);
     toggle.classList.toggle("active", state.deep || count > 0);
@@ -195,6 +244,7 @@ export function createGallery(options) {
     search.value = state.draft;
     for (const key of filters) get(key).value = state.filters[key] ?? "";
     filterPanel(false);
+    closeSearch();
     composing = false;
     return load({ position: state.position, jump });
   }
@@ -570,6 +620,7 @@ export function createGallery(options) {
     if (!album()) state.world = false;
     state.deep = false;
     state.filters = {};
+    closeSearch();
     return refresh();
   }
   function edited(event, keyword) {
@@ -703,13 +754,21 @@ export function createGallery(options) {
 
   function keyboard(event) {
     const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
-    if (paused || isComposing(event) || event.defaultPrevented || document.querySelector("dialog[open]") ||
+    if (paused || composing || isComposing(event) || event.defaultPrevented || document.querySelector("dialog[open]") ||
         (event.repeat && (altKey || ctrlKey || metaKey || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)))) return;
     const alt = altKey && !ctrlKey && !metaKey, cmd = metaKey && !ctrlKey && !altKey;
     if (!get("filters").hidden && (key === "Escape" || (alt && key === "ArrowLeft"))) {
       if (key === "Escape" && desktop.menuOpen) return desktop.keyboard(event, toggle);
       event.preventDefault();
       return filterPanel(false, true);
+    }
+    const active = document.activeElement;
+    const clearsSelection = desktop.pointer.getSelectedIds().size > 0 &&
+      (!active || active === document.body || get("gallery-scroll").contains(active));
+    if (key === "Escape" && !altKey && !ctrlKey && !metaKey && tools.dataset.searchOpen === "true" &&
+        (searchBox.contains(active) || (!desktop.menuOpen && !desktopOptions.gesture?.isActive() &&
+          !options.edits?.isEditing() && !clearsSelection))) {
+      return dismissSearch(event);
     }
     if (desktop.keyboard(event)) return;
     if (!album() && ((alt && ["ArrowLeft", "ArrowRight", "ArrowUp"].includes(key)) ||
@@ -721,7 +780,7 @@ export function createGallery(options) {
     const find = (ctrlKey || metaKey) && !altKey && !shiftKey && key.toLowerCase() === "f";
     if (find || (key === "/" && !altKey && !ctrlKey && !metaKey)) {
       event.preventDefault();
-      search.focus();
+      openSearch();
       if (find) search.select();
     }
   }
@@ -737,6 +796,7 @@ export function createGallery(options) {
   document.addEventListener("focusin", outside);
   window.addEventListener("scroll", positionPanel);
   return {
+    openSearch, closeSearch,
     pointer: desktop.pointer,
     setGesture(value) { desktopOptions.gesture = value; },
     get revision() { return revision; },
@@ -811,6 +871,7 @@ export function createGallery(options) {
       desktop.update();
     },
     hostChanged() {
+      closeSearch();
       editor.close();
       ({ folders, overview } = tabs(aux));
       linked = false;
@@ -825,7 +886,12 @@ export function createGallery(options) {
     },
     setHidden(value, previous) {
       get("gallery").hidden = hidden = value;
-      if (hidden) filterPanel(false);
+      if (hidden) {
+        composing = false;
+        narrow = undefined;
+        closeSearch();
+        filterPanel(false);
+      }
       if (previous) {
         if (resume) Object.assign(resume, { position: previous.position, focus: previous.focus });
         else scroll.restore(previous.position, previous.focus);
@@ -834,6 +900,11 @@ export function createGallery(options) {
     },
     destroy() {
       revision++;
+      hidden = true;
+      resize.disconnect();
+      searchBox.removeEventListener("focusout", focusOut);
+      searchOpen.onclick = get("search-close").onclick = null;
+      closeSearch();
       editor.close();
       dismissPreview();
       scroll.destroy();

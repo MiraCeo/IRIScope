@@ -881,7 +881,7 @@ test("quick delete is a localized sibling shortcut on both surfaces; revocation 
   }
 });
 
-test("both viewers default to pan; a queued ROI is centered after EXIF and reused unrotated without a region request", async t => {
+test("both viewers start in Original unless given a queued ROI; EXIF spotlight reuses the unrotated region", async t => {
   galleryDOM(t);
   for (const aux of [false, true]) {
     const root = document.createElement("div"), reads = [], sends = [];
@@ -898,9 +898,14 @@ test("both viewers default to pan; a queued ROI is centered after EXIF and reuse
     const control = label => nodes.find(el => el.title === label);
     const stage = nodes.find(el => el.className === "viewer-stage");
     const outline = nodes.find(el => el.className === "viewer-outline");
-    assert.equal(stage.dataset.mode, "pan");
-    assert.equal(control("平移").attributes["aria-pressed"], "true");
+    const mask = nodes.find(el => el.className === "viewer-mask");
+    assert.equal(stage.dataset.mode, aux ? "box" : "pan");
+    assert.equal(stage.dataset.view, aux ? "roi" : "original");
+    assert.equal(control(aux ? "框选区域" : "原图").attributes["aria-pressed"], "true");
     assert.equal(outline.hidden, !aux);
+    assert.equal(mask.hidden, !aux);
+    assert.deepEqual(stage.children.map(n => n.className),
+      ["viewer-image", "viewer-mask", "viewer-marks", "viewer-sent-marks", "viewer-outline"]);
     const img = nodes.find(el => el.className === "viewer-image");
     const matrix = img.style.transform;
     viewer.suspend();
@@ -912,6 +917,8 @@ test("both viewers default to pan; a queued ROI is centered after EXIF and reuse
     if (aux) {
       // Original 160x80 → sampled 80x40 → rotated 40x80 → centered 120x240.
       assert.deepEqual(outline.style, { width: "120px", height: "240px", transform: "translate(132px,32px)" });
+      assert.equal(mask.style.clipPath,
+        "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 132px 32px, 252px 32px, 252px 272px, 132px 272px, 132px 32px)");
       const add = control("加入选区");
       assert.equal(add.disabled, false);
       await add.onclick({ currentTarget: add });
@@ -933,12 +940,19 @@ test("both viewers default to pan; a queued ROI is centered after EXIF and reuse
       assert.equal(stage.dataset.drag, expected);
       stage.onpointerup(e);
     };
+    if (aux) control("原图").click();
     drag(0, false, "pan");
     drag(0, true, "box");
-    assert.equal(stage.dataset.mode, "pan");
-    control("框选").onclick();
+    assert.equal(stage.dataset.view, "roi");
+    assert.equal(stage.dataset.mode, "box");
+    control("框选区域").onclick();
     drag(0, false, "box");
     drag(1, true, "pan");
+    control("放大").click();
+    await tick(); // queueMicrotask(rAF) supplies no timestamp.
+    assert.notEqual(img.style.transform, matrix);
+    assert.doesNotMatch(img.style.transform, /NaN|Infinity/);
+    assert.equal(mask.hidden, !aux, "tiny drags preserve any previous ROI");
     assert.deepEqual(reads, [{ sha256: image.sha256, tier: "preview" }]);
     viewer.close();
   }

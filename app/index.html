@@ -34,16 +34,18 @@
     <section id="capture" aria-label="投递与待发送图片" hidden></section>
     <section id="viewer" aria-label="图片检验工作台" hidden></section>
     <section id="gallery" aria-label="图库" hidden>
-      <div class="tools">
+      <div class="tools" id="tools">
         <div class="switch" id="scope" role="group" aria-label="图库视图">
           <button id="folders" aria-pressed="true">文件夹</button>
           <button id="overview" aria-pressed="false">总览</button>
         </div>
-        <div class="search" data-icon="search">
+        <div class="search" id="search-box" data-icon="search">
           <input id="query" type="search" maxlength="4096" placeholder="搜索标题、文件名、标签或 SHA" aria-label="搜索图片" autocomplete="off">
           <button id="run-search" hidden>搜索</button>
           <kbd>/</kbd>
+          <button type="button" id="search-close" class="btn icon-only" aria-label="关闭搜索" title="关闭搜索">×</button>
         </div>
+        <button type="button" id="search-open" class="btn icon-only" data-icon="search" aria-label="打开搜索" title="打开搜索" aria-expanded="false" aria-controls="search-box"></button>
         <button id="filter-toggle" class="btn" aria-expanded="false" aria-controls="facets" title="排序与筛选">
           <span aria-hidden="true">⇅</span><span id="filter-label">筛选</span>
         </button>
@@ -111,47 +113,14 @@
         <h2 id="settings-heading">设置</h2>
       </header>
       <div class="settings-workspace">
-        <nav id="settings-nav" aria-labelledby="settings-heading">
-          <button id="settings-nav-vault" aria-controls="settings-vault">资料库</button>
-          <button id="settings-nav-cache" aria-controls="settings-cache">缓存与存储</button>
-          <button id="settings-nav-display" aria-controls="settings-display">界面与显示</button>
+        <nav id="settings-nav" role="tablist" aria-labelledby="settings-heading">
+          <button id="settings-nav-display" role="tab" aria-selected="true" aria-controls="settings-display" tabindex="0">显示</button>
+          <button id="settings-nav-vault" role="tab" aria-selected="false" aria-controls="settings-vault" tabindex="-1">资料库</button>
+          <button id="settings-nav-cache" role="tab" aria-selected="false" aria-controls="settings-cache" tabindex="-1">缓存</button>
         </nav>
         <div id="settings-content">
-          <nav id="settings-aux-jump" aria-labelledby="settings-heading" hidden>
-            <button type="button" id="settings-jump-display" aria-controls="settings-display">显示</button>
-            <button type="button" id="settings-jump-vault" aria-controls="settings-vault">资料库</button>
-            <button type="button" id="settings-jump-cache" aria-controls="settings-cache">缓存</button>
-          </nav>
           <p id="settings-status" role="alert"></p>
-          <section id="settings-vault">
-            <h3>资料库</h3>
-            <div class="vault-current-card">
-              <header><strong>当前资料库</strong><span id="vault-source"></span></header>
-              <div class="vault-path-box">
-                <p id="vault-active" dir="ltr"></p>
-                <button type="button" id="vault-copy" class="btn icon-only" data-icon="copy" aria-label="复制资料库路径" title="复制资料库路径" disabled></button>
-              </div>
-            </div>
-            <label for="vault-dir">资料库目录</label>
-            <div class="vault-input-row">
-              <input id="vault-dir" autocomplete="off" spellcheck="false" dir="ltr" placeholder="输入或粘贴绝对路径" aria-describedby="vault-result vault-canonical">
-              <button id="vault-preview" class="btn">预览</button>
-            </div>
-            <p id="vault-override" hidden>AGY_IRIS_VAULT 已指定资料库，目录只读。</p>
-            <p>切换资料库不会移动或复制文件。</p>
-            <p id="vault-result" role="status"></p>
-            <p id="vault-canonical" dir="ltr"></p>
-            <label id="create-option" hidden><input type="checkbox" id="vault-create">将新建此目录</label>
-            <p id="vault-blocked" hidden>先清空待发送队列并等待上传、发送和回执核对完成。</p>
-            <button class="btn primary" id="vault-switch" disabled>切换资料库</button>
-          </section>
-          <section id="settings-cache">
-            <h3>缓存与存储</h3>
-            <p class="settings-section-desc">缓存上限由服务端设置，不限制原件占用的空间。</p>
-            <div id="settings-budget" hidden></div>
-            <button id="settings-health" class="btn" aria-controls="health" hidden>前往健康与日志 →</button>
-          </section>
-          <section id="settings-display">
+          <section id="settings-display" role="tabpanel" aria-labelledby="settings-nav-display">
             <h3>界面与显示</h3>
             <label class="setting-row">
               <span class="setting-label"><span>语言</span><small class="setting-help">更改 IRIS 界面语言。</small></span>
@@ -197,6 +166,34 @@
             <div class="settings-footer-action">
               <button id="replay-guide" class="btn">重新查看使用引导</button>
             </div>
+          </section>
+          <section id="settings-vault" role="tabpanel" aria-labelledby="settings-nav-vault" hidden>
+            <h3>资料库</h3>
+            <div class="vault-current-card">
+              <header><strong>当前资料库</strong><span id="vault-source"></span></header>
+              <div class="vault-path-box">
+                <p id="vault-active" dir="ltr"></p>
+                <button type="button" id="vault-copy" class="btn icon-only" data-icon="copy" aria-label="复制资料库路径" title="复制资料库路径" disabled></button>
+              </div>
+            </div>
+            <label for="vault-dir">资料库目录</label>
+            <div class="vault-input-row">
+              <input id="vault-dir" autocomplete="off" spellcheck="false" dir="ltr" placeholder="输入或粘贴绝对路径" aria-describedby="vault-result vault-canonical">
+              <button id="vault-preview" class="btn">预览</button>
+            </div>
+            <p id="vault-override" hidden>AGY_IRIS_VAULT 已指定资料库，目录只读。</p>
+            <p>切换资料库不会移动或复制文件。</p>
+            <p id="vault-result" role="status"></p>
+            <p id="vault-canonical" dir="ltr"></p>
+            <label id="create-option" hidden><input type="checkbox" id="vault-create">将新建此目录</label>
+            <p id="vault-blocked" hidden>先清空待发送队列并等待上传、发送和回执核对完成。</p>
+            <button class="btn primary" id="vault-switch" disabled>切换资料库</button>
+          </section>
+          <section id="settings-cache" role="tabpanel" aria-labelledby="settings-nav-cache" hidden>
+            <h3>缓存与存储</h3>
+            <p class="settings-section-desc">缓存上限由服务端设置，不限制原件占用的空间。</p>
+            <div id="settings-budget" hidden></div>
+            <button id="settings-health" class="btn" aria-controls="health" hidden>前往健康与日志 →</button>
           </section>
         </div>
       </div>

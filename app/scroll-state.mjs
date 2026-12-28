@@ -1,6 +1,6 @@
 // Only navigation data survives a re-render. The same anchor works across
 // column changes, a switch to document scrolling, and a round trip to detail.
-export function scrollState(get, cards, positionPanel) {
+export function scrollState(get, cards, positionPanel, focusQuery) {
   const pane = get("gallery-scroll");
   let fixed = false, cramped = false, generation = 0, pending;
 
@@ -66,7 +66,10 @@ export function scrollState(get, cards, positionPanel) {
         const card = id && [...cards.keys()].find(tile => tile.dataset.id === id);
         target = card?.querySelector(focus.closest(".tile-actions") ? ".tile-actions button" : ".tile-open");
       }
-      target?.focus({ preventScroll: true });
+      // Returning after deletion or a resize can leave the search input
+      // hidden. Expand the narrow toolbar before attempting focus.
+      if (focus && (!target || get("search-box").contains(target))) focusQuery();
+      else target?.focus({ preventScroll: true });
     });
   }
   function cancel() { generation++; pending = null; }

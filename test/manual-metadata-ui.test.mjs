@@ -213,7 +213,47 @@ const reviews = n => find(n.viewer, "viewer-cards").children;
 const moreReviews = n => find(n.viewer, "viewer-info").children[1].children.at(-1);
 const moreClick = n => moreReviews(n).onclick({ currentTarget: moreReviews(n) });
 
-test("authoritative edits replace equal-count session controls and leave both SHA anchors usable", async t => {
+test("Info groups specs, exact bytes, summary, projects, digest and source actions", async t => {
+  const bytes = 132301;
+  const source = { ...review("z"), client: "App", via: "drop", originalName: "logo.bmp" };
+  const { n } = await mount(t, { fields: {
+    image: { ...image, bytes }, summary: "", noteStatus: "verified-1:1", sources: [source],
+  } });
+  await n.overview.onclick();
+  await open(n);
+  const info = find(n.viewer, "viewer-info"), specs = find(info, "viewer-specs");
+  assert.equal(specs.tagName, "DL");
+  assert.equal(specs.children.length, 5);
+  for (const item of specs.children) {
+    assert.equal(item.className, "viewer-spec-item");
+    assert.deepEqual(item.children.map(n => n.tagName), ["DT", "DD"]);
+  }
+  const [size, original, format, exif, status] = specs.children.map(item => item.lastChild);
+  assert.equal(size.textContent, "40 × 20 px");
+  assert.equal(original.textContent, "129.2 KiB");
+  assert.equal(original.title, "132,301 B");
+  assert.equal(original.getAttribute("aria-label"), original.title);
+  assert.match(format.textContent, /BMP/);
+  assert.match(exif.textContent, /^1/);
+  assert.equal(status.dataset.level, "verified-1:1");
+  assert.ok(find(info, "viewer-summary").classList.contains("is-empty"));
+  assert.deepEqual(info.querySelectorAll(".viewer-tag-project").map(tag => tag.textContent), [project.name]);
+  const digest = find(info, "viewer-digest");
+  assert.equal(find(digest, "viewer-digest-code").textContent, image.sha256);
+  assert.equal(digest.querySelectorAll(".primary").length, 0);
+  const [head, body] = find(info, "viewer-source").children;
+  assert.equal(head.className, "viewer-source-head");
+  assert.equal(head.firstChild.textContent, "App · drop");
+  assert.equal(body.className, "viewer-source-body");
+  assert.ok(find(body, "viewer-session") && find(body, "copy-id") && find(body, "viewer-folder"));
+  assert.equal(find(body, "viewer-name").textContent, "logo.bmp");
+  original.title = "stale";
+  setLocale("en");
+  assert.equal(original.title, "132,301 B");
+  assert.equal(find(digest, "btn copy-sha").textContent, "Copy SHA");
+});
+
+test("authoritative edits replace equal-count session controls and leave all SHA anchors usable", async t => {
   const { n, note, lists } = await mount(t, { fields: {
     aliasRevision: 1, sources: [review("s")], observations: [review("a")], obsTotal: 1,
   } });
@@ -228,10 +268,11 @@ test("authoritative edits replace equal-count session controls and leave both SH
   await save(n).onclick();
   assert.equal(sourceLink(n).children.at(-1).textContent, "x");
   assert.equal(find(reviews(n)[0], "viewer-folder").children.at(-1).textContent, "y");
-  await find(n.viewer, "btn primary copy-short-id").onclick();
+  await find(n.viewer, "btn copy-short-id").onclick();
   await find(n.viewer, "btn copy-ref").onclick();
+  await find(n.viewer, "btn copy-sha").onclick();
   await find(reviews(n)[0], "copy-id").onclick();
-  assert.deepEqual(copied, [image.sha256.slice(0, 12), "ref=" + image.sha256, "y"]);
+  assert.deepEqual(copied, [image.sha256.slice(0, 12), "ref=" + image.sha256, image.sha256, "y"]);
   await sourceLink(n).onclick();
   assert.equal(lists.at(-1).nodeId, "x".repeat(24));
   await n.back.onclick();

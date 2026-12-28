@@ -1,4 +1,4 @@
-# agy-iris v0.6.3 · Antigravity image routing
+# agy-iris v0.6.4 · Antigravity image routing
 1. One call per packed group (keep order, skip removals): `iris_sheet({refs,grid:"pack"})`, `iris_crop({ref,boxes})` or `iris_overview({ref,focusBoxes})` for `overview-focus`. Otherwise `iris_inspect` 1–20 paths/refs once; check each `ok` and `overviewError`. Read verified `notePath` first, then `read_file(blobPath)` if `fitsLosslessReadFile`. Single inspect and `iris_note` report `verifiedScope` (claims, not proof); batches may omit it. `verified-1:1` skips auto-preview; use `overview:true` or `iris_overview` for gaps.
 2. Reuse `overviewPath`; stop if legible. Fold ticks, `strips.src` and `readingBands[].region` use unrotated original coordinates, never mosaic `dst` or page `u`. Skip pixel operations if unsupported.
 3. For full reading, inspect with `overview:false` then `iris_overview({ref,layout:"pages"})`. Read `cropsDir/(filePrefix + suffix)` in order, `readRegion` for context, `coreRegion` once. Resolve relative paths from the vault.

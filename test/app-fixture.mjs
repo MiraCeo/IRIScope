@@ -167,7 +167,13 @@ function dom(t, visible = () => false, overrides = {}) {
   doc.documentElement.append(doc.body);
   nodes["gallery-scroll"].append(nodes.unresolved, nodes["all-in-thread"], nodes.images, nodes.empty, nodes.pages);
   nodes.pages.append(nodes.previous, nodes.range, nodes.more);
-  nodes.gallery.append(nodes["gallery-scroll"]);
+  nodes["search-open"].offsetWidth = 0; // Wide unless a test supplies a narrow layout.
+  nodes["search-box"].append(nodes.query, nodes["run-search"], nodes["search-close"]);
+  nodes.tools.append(nodes.scope, nodes["search-box"], nodes["search-open"], nodes["filter-toggle"], nodes.facets, nodes.layout);
+  nodes.gallery.append(nodes.tools, nodes.trail, nodes["gallery-scroll"]);
+  nodes["settings-nav"].append(nodes["settings-nav-display"], nodes["settings-nav-vault"], nodes["settings-nav-cache"]);
+  nodes["settings-content"].append(nodes["settings-status"], nodes["settings-display"], nodes["settings-vault"], nodes["settings-cache"]);
+  nodes.settings.append(nodes["settings-nav"], nodes["settings-content"]);
   doc.body.append(...Object.values(nodes).filter(node => !node.parentNode));
   class Observer { observe() {} disconnect() {} }
   class Intersections extends Observer {

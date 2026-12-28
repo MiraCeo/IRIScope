@@ -83,18 +83,249 @@ async function setup(t, strategy, loadModel, decode = async () => {}, {
   const stage = get(".viewer-stage"), strip = get(".viewer-model");
   assert.equal(stage.parentNode.children.at(-2), strip);
   assert.ok(strip.hidden);
-  const toggle = btn("模型视角");
+  const toggle = btn("模型视角"), viewOrig = btn("原图"), viewRoi = btn("框选区域");
+  const views = get(".viewer-views");
+  assert.ok(views.classList.contains("switch"));
+  assert.equal(views.getAttribute("role"), "group");
+  assert.equal(views.getAttribute("aria-label"), "查看视角");
+  assert.deepEqual(views.children.map(b => b.getAttribute("aria-label")), ["原图", "框选区域", "模型视角"]);
+  assert.equal(viewRoi.hidden, native);
+  assert.equal(views.children.filter(b => b.getAttribute("aria-pressed") === "true").length, 1);
+  assert.ok(!viewOrig.disabled && !toggle.disabled);
   assert.equal(toggle.getAttribute("aria-pressed"), "false");
   assert.deepEqual(calls, [native ? "original" : "preview"]);
-  return { detail, calls, requests, copied, added, revoked, urls, viewer, root, btn, get, stage, strip, toggle,
+  return { detail, calls, requests, copied, added, revoked, urls, viewer, root, btn, get, stage, strip, toggle, viewOrig, viewRoi,
     source: get(".viewer-image"), prompt: get("pre"), badges: () => strip.querySelectorAll(".viewer-tag").map(n => n.textContent) };
 }
+
+// Install after setup's synchronous first paint. dom() restores both globals.
+function animationFrames() {
+  let id = 0, now = 0;
+  const pending = new Map();
+  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true,
+    value(cb) { pending.set(++id, cb); return id; } });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: id => pending.delete(id) });
+  function step(ts = now += 16) {
+    assert.equal(pending.size, 1, "there must be a single draw loop");
+    const [id, cb] = pending.entries().next().value;
+    pending.delete(id);
+    cb(ts);
+  }
+  function finish() {
+    let count = 0;
+    while (pending.size && ++count <= 80) step();
+    assert.equal(pending.size, 0, "the animation must reach its clamped endpoint");
+  }
+  return { pending, step, finish };
+}
+const matrix = img => img.style.transform.slice(7, -1).split(",").map(Number);
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, actual + " != " + expected);
+
+test("Zoom: damped wheel accumulates targets, anchors to displayed pixels and latches the whole inertial tail", async t => {
+  const { stage, source, btn } = await setup(t, "direct");
+  const { step, finish, pending } = animationFrames();
+  const wheel = (deltaY, clientX, timeStamp, ctrlKey = false) =>
+    fire(stage, "wheel", { deltaMode: 0, deltaY, clientX, clientY: 180, timeStamp, ctrlKey });
+  const initial = matrix(source), [z0] = initial;
+  assert.equal(wheel(0, 240, 0).defaultPrevented, false);
+  assert.equal(pending.size, 0);
+  assert.ok(wheel(-65, 240, 10).defaultPrevented);
+  assert.deepEqual(matrix(source), initial);
+  step();
+  const [z, , , , x, y] = matrix(source);
+  near(z, z0 * (1 + (Math.exp(65 * .0022) - 1) * (1 - Math.exp(-16 / 65))));
+  near((240 - x) / z, (240 - initial[4]) / z0);
+  for (const [delta, time] of [[-42, 45], [-25, 90], [-8, 130]]) wheel(delta, 380, time);
+  step();
+  assert.equal(pending.size, 1);
+  finish();
+  const [end, , , , ex, ey] = matrix(source);
+  near(end, z0 * Math.exp(140 * .0022));
+  near((380 - ex) / end, (380 - x) / z);
+  near((180 - ey) / end, (180 - y) / z);
+  btn("适应窗口").click();
+  step();
+  assert.ok(matrix(source)[0] > z0 && matrix(source)[0] < end);
+  finish();
+  assert.deepEqual(matrix(source), initial);
+  wheel(10, 240, 291);
+  wheel(85, 240, 300);
+  step();
+  near(matrix(source)[0], z0 * Math.exp(-95 * .0022));
+  assert.equal(pending.size, 0);
+  wheel(120, 240, 600);
+  step();
+  const mid = matrix(source)[0];
+  wheel(-70, 240, 615, true);
+  step();
+  near(matrix(source)[0], mid * Math.exp(70 * .0022));
+  assert.equal(pending.size, 0);
+});
+
+test("Zoom: a clamped endpoint terminates; reduced motion and invalid timestamps snap in a single frame", async t => {
+  const { stage, source, btn } = await setup(t, "direct");
+  const pointer = { clientX: 200, clientY: 200, button: 0, pointerId: 1 };
+  fire(stage, "pointerdown", pointer);
+  fire(stage, "pointerup", { ...pointer, clientX: -1000 });
+  const [z0] = matrix(source);
+  const { step, finish, pending } = animationFrames();
+  fire(stage, "wheel", { deltaMode: 0, deltaY: -120, clientX: 640, clientY: 200 });
+  finish();
+  const [end, , , , x] = matrix(source);
+  near(end, z0 * Math.exp(.0022 * 120));
+  near(x, 40 - size.width * end);
+  window.matchMedia = q => ({ matches: q === "(prefers-reduced-motion: reduce)" });
+  btn("适应窗口").click();
+  step();
+  assert.equal(pending.size, 0);
+  assert.equal(matrix(source)[0], z0);
+  window.matchMedia = undefined;
+  for (const ts of [NaN, Infinity, null]) {
+    const before = matrix(source)[0];
+    btn("放大").click();
+    step(ts);
+    assert.equal(pending.size, 0);
+    near(matrix(source)[0], before * 1.25);
+  }
+});
+
+for (const [width, expected] of [[320, 2 * (320 - 24) / 720], [640, 1], [960, 2]]) {
+  test("Zoom: bare double-click progresses from fit at width " + width + ", respecting marks, movement and view", async t => {
+    const { stage, source, viewRoi, viewOrig, toggle, get } = await setup(t, "direct", null, undefined, { width });
+    const p = { button: 0, pointerId: 1, clientX: 180, clientY: 200 };
+    const before = matrix(source);
+    for (const key of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) fire(stage, "dblclick", { ...p, [key]: true });
+    fire(get(".viewer-mark"), "dblclick", p);
+    fire(stage, "dblclick", { ...p, button: 1 });
+    assert.deepEqual(matrix(source), before);
+    fire(source, "dblclick", p);
+    near(matrix(source)[0], expected);
+    fire(stage, "dblclick", p);
+    assert.deepEqual(matrix(source), before);
+    viewRoi.click();
+    fire(stage, "dblclick", p);
+    assert.deepEqual(matrix(source), before);
+    viewOrig.click();
+    await toggle.click();
+    fire(stage, "dblclick", p);
+    near(matrix(source)[0], expected);
+    for (const distance of [5, 4]) {
+      fire(stage, "pointerdown", p);
+      fire(stage, "pointerup", { ...p, clientX: p.clientX + distance });
+      fire(stage, "dblclick", p);
+      near(matrix(source)[0], distance > 4 ? expected : before[0]);
+    }
+  });
+}
+
+test("Zoom: pointer down, view change, suspension, visibility and disposal interrupt the current trajectory", async t => {
+  const { stage, source, btn, viewRoi, viewer } = await setup(t, "direct");
+  const { step, finish, pending } = animationFrames();
+  function interrupt(cancel) {
+    btn("放大").click();
+    step();
+    const before = source.style.transform;
+    assert.equal(pending.size, 1);
+    cancel();
+    finish();
+    assert.equal(source.style.transform, before);
+  }
+  const p = { pointerId: 1, button: 0, clientX: 180, clientY: 200 };
+  interrupt(() => fire(stage, "pointerdown", p));
+  fire(stage, "pointerup", p);
+  interrupt(() => viewRoi.click());
+  interrupt(() => { viewer.suspend(); viewer.resume(); });
+  interrupt(() => fire(document, "visibilitychange"));
+  interrupt(() => viewer.close());
+});
+
+test("Region: Shift preserves the previous selection on tiny drags; temporary pan is latched and always released", async t => {
+  const { stage, source, get, viewOrig, viewRoi, toggle, viewer, btn } = await setup(t, "single");
+  const mask = get(".viewer-mask"), outline = get(".viewer-outline");
+  const box = outline.style.transform;
+  assert.ok(!mask.hidden && mask.style.clipPath.startsWith("polygon(evenodd,"));
+  viewOrig.click();
+  assert.ok(mask.hidden);
+  const p = { pointerId: 1, button: 0, clientX: 300, clientY: 200 };
+  fire(get(".viewer-mark"), "pointerdown", { ...p, shiftKey: true });
+  fire(stage, "pointerup", { ...p, clientX: 301 });
+  assert.equal(stage.dataset.view, "roi");
+  assert.ok(!outline.hidden && outline.style.transform === box);
+  fire(get(".viewer-mark"), "pointerdown", { ...p, button: 1 });
+  fire(stage, "pointerup", { ...p, button: 1 });
+  assert.ok(!outline.hidden && outline.style.transform === box);
+  const press = (target = stage, init) => fire(target, "keydown", { key: " ", ...init }).defaultPrevented;
+  assert.equal(press(get(".viewer-mark")), false);
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  assert.equal(press(), false);
+  dialog.close();
+  assert.ok(press() && press(stage, { repeat: true }));
+  const before = source.style.transform;
+  fire(stage, "pointerdown", p);
+  assert.equal(stage.dataset.drag, "pan");
+  fire(stage, "keyup", { key: " " });
+  assert.equal(stage.dataset.panHold, undefined);
+  fire(stage, "pointerup", { ...p, clientX: -900 });
+  assert.notEqual(source.style.transform, before);
+  assert.equal(mask.style.clipPath, "none", "offstage ROI leaves a complete veil");
+  for (const reset of [() => fire(window, "blur"), () => fire(document, "visibilitychange"),
+    () => fire(stage, "lostpointercapture"), () => { viewer.suspend(); viewer.resume(); },
+    () => { viewOrig.click(); viewRoi.click(); }]) {
+    stage.focus();
+    assert.ok(press());
+    assert.equal(stage.dataset.panHold, "true");
+    reset();
+    assert.equal(stage.dataset.panHold, undefined);
+    fire(stage, "pointerdown", p);
+    assert.equal(stage.dataset.drag, "box");
+    fire(stage, "pointercancel", p);
+  }
+  await toggle.click();
+  assert.ok(mask.hidden);
+  assert.ok(viewer.clearRegion());
+  await btn("取消选区").click();
+  assert.equal(stage.dataset.view, "roi");
+  assert.ok(mask.hidden && outline.hidden);
+  assert.match(get(".viewer-status").textContent, /Space/);
+  stage.focus();
+  assert.ok(press());
+  viewer.close();
+  assert.equal(stage.dataset.panHold, undefined);
+});
+
+test("Model View: explicit override wins over the snapshot; a stale failure cannot dismiss a subsequent request", async t => {
+  const failures = [], notices = [];
+  const { viewOrig, toggle, stage, strip, get, viewer } = await setup(t, "single",
+    signal => new Promise((_, reject) => failures.push({ reject, signal })), undefined, { notify: msg => notices.push(msg) });
+  const first = toggle.click();
+  toggle.click();
+  assert.equal(failures.length, 1);
+  assert.ok(!failures[0].signal.aborted);
+  viewOrig.click();
+  assert.ok(failures[0].signal.aborted && get(".viewer-mask").hidden);
+  assert.equal(stage.dataset.view, "original");
+  const second = toggle.click();
+  failures[0].reject(new Error("stale"));
+  await first;
+  assert.equal(notices.length, 0);
+  assert.equal(stage.dataset.view, "model");
+  assert.equal(strip.getAttribute("aria-busy"), "true");
+  failures[1].reject(new Error("current"));
+  await second;
+  assert.equal(notices.length, 1);
+  assert.equal(stage.dataset.view, "original");
+  assert.ok(viewer.clearRegion() && get(".viewer-outline").hidden);
+  assert.equal(viewer.clearRegion(), false);
+});
 
 for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " uses PNG geometry and preserves original coordinates", async t => {
   const { detail, calls, copied, added, revoked, viewer, root, btn, get, stage, strip, toggle, source, prompt, badges } =
     await setup(t, strategy);
   const outline = get(".viewer-outline"), marks = get(".viewer-marks");
-  btn("框选").click();
+  assert.equal(stage.dataset.view, "roi");
+  btn("框选区域").click();
   btn("放大").click();
   const before = source.style.transform, box = outline.style.transform;
   assert.equal(outline.hidden, false);
@@ -104,7 +335,8 @@ for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " us
   assert.deepEqual(badges(), [strategy === "fold" ? "折叠概览 · 3段" : "单图概览", "940×310"]);
   assert.ok(get(".viewer-tag").title.endsWith(strategy === "fold" ? "已命中缓存" : "按需渲染"));
   assert.equal(prompt.hidden, false);
-  assert.ok(marks.hidden && outline.hidden && source.hidden && btn("框选").disabled);
+  assert.ok(marks.hidden && outline.hidden && source.hidden);
+  assert.ok(!btn("框选区域").disabled && !btn("原图").disabled);
   const preview = get(".viewer-image");
   assert.notEqual(preview, source);
   const z = (640 - 24) / 940, fitted = "matrix(" + [z, 0, 0, z, 12, (400 - 310 * z) / 2] + ")";
@@ -134,14 +366,15 @@ for (const strategy of ["fold", "single"]) test("Model View: " + strategy + " us
   assert.ok(prompt.hidden && !strip.hidden);
   collapse.click();
   assert.equal(prompt.hidden, false);
-  await toggle.click();
+  btn("框选区域").click();
   assert.ok(strip.hidden && preview.hidden && !marks.hidden && !source.hidden && !outline.hidden);
   assert.equal(stage.dataset.mode, "box");
   assert.equal(source.style.transform, before);
   assert.equal(outline.style.transform, box);
   await toggle.click();
   assert.equal(preview.style.transform, moved);
-  assert.ok(viewer.clearRegion());
+  await btn("取消选区").click();
+  assert.equal(stage.dataset.view, "model");
   const [region, full] = root.querySelectorAll(".viewer-card");
   assert.ok(prompt.textContent.endsWith(makePill(detail).text));
   window.innerWidth = 360;
@@ -186,7 +419,7 @@ test("Model View: atomic focus change replaces exactly one Blob and recenters th
   assert.deepEqual(badges(), ["Overview + 1 at 1:1", "1972×1200"]);
   assert.match(get(".viewer-tag").title, /Rendered on demand/);
   setLocale("zh");
-  await toggle.click();
+  btn("框选区域").click();
   const before = source.style.transform;
   await toggle.click();
   assert.equal(get(".viewer-image"), first);
@@ -206,7 +439,7 @@ test("Model View: atomic focus change replaces exactly one Blob and recenters th
   assert.deepEqual(revoked, ["blob:2"]);
   assert.equal(root.querySelectorAll(".viewer-image").length, 2);
   assert.equal(badges().length, 2);
-  await toggle.click();
+  assert.ok(viewer.clearRegion());
   assert.ok(strip.hidden && !source.hidden);
   assert.notEqual(source.style.transform, before);
   assert.equal(requests.length, 2);
@@ -223,7 +456,7 @@ test("Model View: atomic focus change replaces exactly one Blob and recenters th
 test("Model View: A → B → A cancels B without blanking A, re-fetching or accepting a late completion", async t => {
   const signals = [];
   let finish;
-  const { root, source, requests, toggle, stage, get, revoked, prompt, strip } =
+  const { root, source, requests, toggle, stage, get, revoked, prompt, strip, viewRoi } =
     await setup(t, "overview-focus", (signal, args) => {
       signals.push(signal);
       if (signals.length === 1) return focusView(args);
@@ -249,20 +482,20 @@ test("Model View: A → B → A cancels B without blanking A, re-fetching or acc
   assert.equal(get(".viewer-image"), live);
   assert.deepEqual(revoked, []);
   assert.equal(prompt.textContent, text);
-  await toggle.click();
+  viewRoi.click();
   assert.equal(source.style.transform, original);
   assert.equal(get(".viewer-sent-marks").hidden, false);
 });
 
 test("Model View: invalidation during decode releases only the loser and preserves newer busy state", async t => {
   const decodes = [];
-  const { toggle, requests, strip, viewer, root, revoked, get } = await setup(t, "overview-focus",
+  const { toggle, requests, strip, viewer, root, revoked, get, btn } = await setup(t, "overview-focus",
     (_, args) => focusView(args), function () {
       if (this.src !== "blob:1") return new Promise(resolve => decodes.push(resolve));
     }, { sent: sentContext });
   const first = toggle.click();
   await tick();
-  viewer.clearRegion();
+  btn("取消选区").click();
   await tick();
   assert.ok(!Object.hasOwn(requests[1], "focusBoxes"));
   decodes[0]();
@@ -287,7 +520,7 @@ test("Model View: invalidation during decode releases only the loser and preserv
 test("Model View: exiting mid-replacement restores the new selection; a failed retry clears busy", async t => {
   const notices = [];
   let finish, fetchSignal, count = 0;
-  const { strip, stage, root, toggle, source, get, revoked } =
+  const { strip, stage, root, toggle, source, get, revoked, viewer } =
     await setup(t, "overview-focus", (signal, args) => {
       if (++count === 1) return focusView(args);
       if (count === 3) throw new Error("retry failed");
@@ -298,21 +531,23 @@ test("Model View: exiting mid-replacement restores the new selection; a failed r
   await toggle.click();
   const before = source.style.transform;
   const read = b.click();
-  await toggle.click();
+  assert.ok(viewer.clearRegion());
   assert.ok(strip.hidden && !source.hidden && fetchSignal.aborted);
+  assert.equal(stage.dataset.view, "roi");
   assert.notEqual(source.style.transform, before);
   assert.equal(stage.getAttribute("aria-busy"), null);
   finish();
   await read;
   await toggle.click();
   assert.equal(notices.length, 1);
+  assert.equal(stage.dataset.view, "roi");
   assert.equal(strip.getAttribute("aria-busy"), null);
   assert.ok(strip.hidden && !source.hidden && !get(".viewer-outline").hidden);
   assert.deepEqual(revoked, []);
 });
 
 for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy + " reuses the existing image", async t => {
-  const { requests, btn, detail, get, stage, toggle, source, prompt, badges, urls } = await setup(t, strategy);
+  const { requests, btn, detail, get, stage, toggle, source, prompt, badges, urls, viewOrig } = await setup(t, strategy);
   await toggle.click();
   assert.equal(get(".viewer-image"), source);
   assert.equal(urls.length, 1);
@@ -331,18 +566,18 @@ for (const strategy of ["direct", "unsupported"]) test("Model View: " + strategy
     assert.equal(toggle.title, "Model view");
     assert.ok(btn("Copy text"));
   }
-  await toggle.click();
+  viewOrig.click();
   await toggle.click();
   assert.deepEqual(requests, [{ sha256: image.sha256, tier: "model" }]);
 });
 
 for (const [strategy, originalSize] of [["direct", { width: 2000, height: 1100 }], ["unsupported", large]]) {
   test("Model View: " + strategy + " never sends or keys by the selected observation", async t => {
-    const { requests, toggle, root } = await setup(t, strategy, null, undefined, { originalSize });
+    const { requests, toggle, root, viewOrig } = await setup(t, strategy, null, undefined, { originalSize });
     const [region, full] = root.querySelectorAll(".viewer-card");
     region.click();
     await toggle.click();
-    await toggle.click();
+    viewOrig.click();
     full.click();
     await toggle.click();
     assert.deepEqual(requests, [{ sha256: image.sha256, tier: "model" }]);
@@ -369,7 +604,7 @@ test("Model View: short screens collapse the prompt and keep a clipped direct RO
   assert.equal(outline.style.transform, "translate(175px,40px)");
   assert.equal(outline.style.width, "50px");
   collapse.click();
-  await toggle.click();
+  btn("框选区域").click();
   assert.equal(outline.style.transform, "translate(175px,40px)", "a visible ROI must not jump");
   stage.clientWidth = 170;
   await toggle.click();
@@ -420,11 +655,18 @@ test("Viewer: sent marks follow EXIF and pointer capture; dragging never activat
   assert.equal(source.style.transform, fitted);
   assert.ok(outline.hidden);
   assert.deepEqual(added, []);
+  root.querySelectorAll(".viewer-views button")[0].click();
   await toggle.click();
   await a.click();
   assert.ok(get(".viewer-sent-marks").hidden && viewer.clearRegion());
+  assert.equal(stage.dataset.view, "roi");
+  assert.equal(picker.selectedIndex, 1);
+  assert.ok(!outline.hidden && get(".viewer-model").hidden);
+  assert.ok(viewer.clearRegion() && outline.hidden);
   assert.equal(picker.selectedIndex, 0);
-  assert.ok(viewer.clearRegion() && get(".viewer-model").hidden);
+  assert.equal(stage.dataset.view, "roi");
+  assert.ok(viewer.clearRegion());
+  assert.equal(stage.dataset.view, "original");
   assert.equal(viewer.clearRegion(), false);
 });
 
@@ -493,13 +735,15 @@ test("Viewer: a detail retry and a late response both honor sent history invalid
 });
 
 test("Model View: exiting without selection changes preserves a deliberately panned original", async t => {
-  const { stage, toggle, source } = await setup(t, "single");
-  const p = { button: 0, pointerId: 1, clientX: 300, clientY: 200 };
+  const { stage, toggle, source, viewer } = await setup(t, "single");
+  const initial = source.style.transform;
+  const p = { button: 1, pointerId: 1, clientX: 300, clientY: 200 };
   fire(stage, "pointerdown", p);
   fire(stage, "pointerup", { ...p, clientX: -500 });
   const before = source.style.transform;
+  assert.notEqual(before, initial);
   await toggle.click();
-  await toggle.click();
+  assert.ok(viewer.clearRegion());
   assert.equal(source.style.transform, before);
 });
 
@@ -615,6 +859,22 @@ test("Model View: native decode failure leaves the hint and metadata route avail
   assert.equal(badges()[0], "不支持像素裁切 · 仅提供路径与元数据");
 });
 
+test("Model View: a failed preview can still show a rendered model and return to the hint", async t => {
+  const { get, stage, btn, viewOrig, viewRoi, toggle } = await setup(t, "single", null, async function () {
+    if (this.src === "blob:1") throw new Error("bad preview");
+  }, { initialRegion: null });
+  const hint = get(".viewer-hint");
+  assert.match(hint.textContent, /预览失败/);
+  await toggle.click();
+  assert.ok(hint.hidden && !get(".viewer-image").hidden);
+  assert.ok(!viewOrig.disabled && viewRoi.disabled);
+  viewOrig.click();
+  assert.equal(stage.dataset.view, "original");
+  assert.ok(!hint.hidden && get(".viewer-image").hidden);
+  assert.ok(btn("1:1 局部").disabled);
+  assert.equal(get(".viewer-reading").textContent, "");
+});
+
 test("Model View: a zero-size or metadata-only preview never shows orphan observation badges", async t => {
   const { viewer, detail, get, toggle } = await setup(t, "unsupported", null, undefined, { previewSize: { width: 0, height: 0 } });
   assert.ok(get(".viewer-marks").hidden);
@@ -624,6 +884,12 @@ test("Model View: a zero-size or metadata-only preview never shows orphan observ
   await viewer.open(detail.sha256);
   assert.ok(!get(".viewer-image") && get(".viewer-card"));
   assert.ok(get(".viewer-marks").hidden);
+  const [orig, region, model] = get(".viewer-views").children;
+  assert.ok(!orig.disabled && !model.disabled && region.hidden);
+  await model.click();
+  assert.equal(get(".viewer-model").hidden, false);
+  orig.click();
+  assert.ok(get(".viewer-model").hidden && get(".viewer-hint"));
 });
 
 test("Onboarding: Tab and Shift+Tab wrap within the dialog without intercepting Escape", async t => {

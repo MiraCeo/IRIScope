@@ -1,16 +1,16 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.6.3 — User Guide, CLI & Recovery
+# agy-iris v0.6.4 — User Guide, CLI & Recovery
 
 This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
 
 ## Using IRIS Vault
 
-**First-run guide.** The welcome dialog introduces uploading, attaching whole images or regions in the side pane, and browsing the gallery. Tab and Shift+Tab cycle within the dialog. It opens automatically only when the vault is empty and you haven’t dismissed it. An empty conversation in a populated vault doesn’t trigger it. Choose **Get started** or close the dialog to save `onboardingDismissed: true`. **Settings → Interface & Display → Show welcome guide again** reopens it without changing that preference.
+**First-run guide.** The welcome dialog introduces uploading, attaching whole images or regions in the side pane, and browsing the gallery. Tab and Shift+Tab cycle within the dialog. It opens automatically only when the vault is empty and you haven’t dismissed it. An empty conversation in a populated vault doesn’t trigger it. Choose **Get started** or close the dialog to save `onboardingDismissed: true`. **Settings → Display → Show welcome guide again** reopens it without changing that preference.
 
-- **Side pane (`updateModelContext` available):** drop, paste (`Ctrl+V`), or pick images (up to 100 MiB each, streamed in 512 KiB chunks with SHA-256 verification). With a conversation connected, click the **＋** on an image to queue it, or click its number to remove the whole image without removing regions. For images that support pixel operations, open **Details**. Shift-drag or use **Select** to draw a region, then click **Queue area** to queue it. Other images can be queued whole only. Up to 8 whole images or regions can be queued per conversation; clearing the queue never deletes originals. After the model reads a queued item in the same conversation, the side pane silently clears delivered items without rewriting the composer input.
+- **Side pane (`updateModelContext` available):** drop, paste (`Ctrl+V`), or pick images (up to 100 MiB each, streamed in 512 KiB chunks with SHA-256 verification). With a conversation connected, click the **＋** on an image to queue it, or click its number to remove the whole image without removing regions. For images that support pixel operations, open **Details**. Shift-drag or use **Region** to draw a region, then click **Queue area** to queue it. Other images can be queued whole only. Up to 8 whole images or regions can be queued per conversation; clearing the queue never deletes originals. After the model reads a queued item in the same conversation, the side pane silently clears delivered items without rewriting the composer input.
 - **Full page:** opens **Folders** at the vault root, or switch to **Overview** to browse the whole collection grouped by date, project, or size (or ungrouped). Search metadata first, then enable observation-text search when needed. Open **Health & Log** to inspect storage, `crops/` slot occupancy (`used / limit`) and 5-second protection counts, warnings, and recent operations (annotated with zero-privacy `ref`, `source`, `cached`, `strategy` tags); both Health summary and on-demand App verification are strictly zero-write.
-- **Viewer:** defaults to pan mode. At 800px wide or less, use **Canvas** and **Info & Notes**. Selecting an observation returns to the canvas. Scroll to zoom around the pointer, drag to pan, or hold `Shift` to draw a region. Use [Model view](#model-view-in-details) to preview what the model sees and copy the selection prompt. Compare overview (`overview`) and verified (`verified-1:1`) bounding boxes against observations. Reveal originals in the OS file manager on Windows (`explorer.exe`) and macOS (`open -R`), or open the containing directory on Linux (`xdg-open`). Copy the raw path from Details if no launcher is available.
+- **Viewer:** opens on **Original** unless you opened a region. At 800px wide or less, use **Canvas** and **Info & Notes**. Selecting an observation returns to the canvas. Scroll to zoom around the pointer. Double-click the image in Original or Model view to zoom in or fit. Shift-drag on the original to enter **Region**. The area outside the selection dims. With the canvas focused, hold Space and drag to pan, or drag with the middle button. Use [Model view](#model-view-in-details) to preview what the model sees and copy the selection prompt. Compare overview (`overview`) and verified (`verified-1:1`) bounding boxes against observations. Reveal originals in the OS file manager on Windows (`explorer.exe`) and macOS (`open -R`), or open the containing directory on Linux (`xdg-open`). Copy the raw path from Details if no launcher is available.
 
 **Grouping happens when you attach items.** For images that support pixel operations, the first attachment in each group suggests one call. Every item keeps its own `ref` and, for regions, `box`. Include only items still attached.
 
@@ -44,7 +44,7 @@ The header shows the rendering method and size. Hover over the method for cache 
 | --- | --- |
 | `direct` | The original image, with selection still available. |
 | `overview-focus` | A scaled overview with the selected area at 1:1 below it or to its right. |
-| `single` / `fold` | A single overview or a canvas of folded strips. Toggle Model view off to draw a box on the original; the viewer restores its previous controls and selection. |
+| `single` / `fold` | A single overview or a canvas of folded strips. Choose **Region** to draw a new box on the original. |
 | `unsupported` | Path and metadata only for the model. A browser preview does not imply pixel operations are supported. |
 
 The App calls `iris_app_image` with `tier: "model"`. It reuses a valid overview cache entry read-only or renders the overview in worker memory on a miss. Model view never writes to `crops/`, unlike [background pre-warming](#background-pre-warming).
@@ -73,9 +73,9 @@ Switching Grid ↔ List or opening an image and returning keeps the selection. S
 
 ### Moving between pages
 
-Use **Back** to retrace your steps. For example, open Settings from an image, then choose **Cache & Storage → Open Health & Log →**. Back once restores your settings category and directory draft; Back again restores the viewer's zoom, pan, selected region or observation, scroll position and unsaved metadata. Back from the viewer restores the gallery page without reloading it. Selecting an earlier page in the top bar returns directly to it, without creating a loop.
+Use **Back** to retrace your steps. For example, on the full page, open Settings from an image, then choose **Cache → Open Health & Log →**. Back once restores your settings category and directory draft; Back again restores the viewer's zoom, pan, selected region or observation, scroll position and unsaved metadata. Back from the viewer restores the gallery page without reloading it. Selecting an earlier page in the top bar returns directly to it, without creating a loop.
 
-- **Esc / Alt+←:** dismiss a hover preview first. An open dialog handles its own keys. Otherwise clear the viewer selection or close gallery filters before going back a page. Esc also dismisses a gallery menu, cancels a drag or inline rename, or clears the selection, one step at a time. In Folders, Alt+← then goes back through folder history.
+- **Esc / Alt+←:** dismiss a hover preview first. An open dialog handles its own keys. In Details, each press takes one step: leave Model view, clear the selection, leave Region, then return to the gallery. The **×** beside a selection clears it without changing views. In the gallery, close filters before going back. Esc also dismisses a gallery menu, cancels a drag or inline rename, or clears the selection, one step at a time. In Folders, Alt+← then goes back through folder history.
 - **Refresh current view** beside the address bar reloads the active folder or search from its first page. It does not recheck the host, read settings, poll consumption or resubmit attachments. The top-bar refresh also checks the host and is available only in the gallery and viewer.
 - **Rename:** hover the address bar or a conversation folder in Grid view, or tab into either, to reveal the pencil. On touch devices and in folder list rows it stays visible.
 
@@ -85,11 +85,11 @@ Use **Back** to retrace your steps. For example, open Settings from an image, th
 - The folder opens without your old search, filters or page number. Use the address bar’s **Back** button or **Alt+←** to restore the previous results and scroll position, even if you started in **Overview**. If you were already on the first page of that folder without a search or filters, no duplicate history entry is added.
 - **Unlinked local images** opens the corresponding folder under the vault root or a project. This link appears only if no source or observation links the image to a conversation. It works even with no sources. If another record is linked, a row without a conversation simply says **Unbound**.
 - **Copy conversation ID** copies the exact ID, not an alias. Older servers may show a copyable ID without a folder link. Neither copying nor opening a folder selects the observation.
-- Under the full SHA-256, **Copy short ID** copies its first 12 characters (`shortId`). For an unambiguous image reference, **Copy ref=** copies `ref=` followed by all 64 characters. If clipboard access is blocked, use **Ctrl+C** in the dialog.
+- In **Info & Notes**, hover over the file size for exact bytes. **Copy SHA** copies the full SHA-256; **Copy short ID** copies its first 12 characters (`shortId`). For an unambiguous image reference, **Copy ref=** copies `ref=` followed by all 64 characters. If clipboard access is blocked, use **Ctrl+C** in the dialog.
 
 ### Reading the gallery
 
-In **Folders**, **Grid** and **List** are always on the toolbar. The controls split into two rows below 780px. Below 500px, **Sort and filter** sits next to Search and contains the sort controls.
+The gallery uses two rows: controls above the address bar. Below 780px, **Sort and filter** (⇅) includes sorting. Below 440px, click the magnifier, press `/` or use **Ctrl/Cmd+F** to expand Search. Esc or **×** discards unsubmitted text and keeps the last search. A dot on the magnifier indicates an active query.
 
 The App and `iris_index` split a query on whitespace, require **every term** (AND), and rank matches by relevance tier. For example, `invoice April` finds only results matching both terms. Search metadata first. To include observation text, turn on deep search and press Enter after editing the query.
 
@@ -140,7 +140,7 @@ Pre-warming uses only available slots and bytes in `crops/`; it never evicts exi
 
 ## Settings and vault path resolution
 
-Open **⚙ Settings**. On the full page, choose **Vault**, **Cache & Storage** or **Interface & Display**. The navigation moves above the content when space is tight. In the side pane, scroll through **Display → Vault → Cache** or use the pinned shortcuts. Settings reads the effective cache limits without requesting health statistics or logs.
+Open **⚙ Settings**. Both the full page and side pane start on **Display**. With a tab focused, press ←, →, Home or End to switch between **Display**, **Vault** and **Cache**. Settings reads the effective cache limits without requesting health statistics or logs.
 
 Use **Copy vault path** to copy the active path, not a directory you are previewing. If clipboard access is unavailable, copy the selected text from the dialog. A launch argument or environment override locks the path. A pending transfer or draft temporarily blocks a switch without discarding the typed path. While away from the gallery, paste, drop and file selection cannot start new uploads; existing transfers continue.
 
@@ -150,13 +150,13 @@ The activity log sits beside the overview in wide windows. When the page has at 
 
 Leaving Settings cancels directory checks and clears creation confirmation. After a detour to Health, preview the preserved path again before switching. Leaving Settings via Back ends the edit: reopening reads current preferences. Wait for a save to finish before navigating. A successful vault switch starts in the new gallery with no previous viewer or draft.
 
-**Vault directory:** enter an absolute path and preview it. Choose an existing Vault v1 directory, an empty directory, or explicitly confirm creating a missing one. Use a local filesystem supporting hard links. Finish uploads, resolve pending receipts, and send or clear drafts before switching. Switching reloads the gallery and **never moves or copies archived files**.
+**Display:** change language, hover delay, **Full-page card size**, **Side panel card size** or **Time & naming precision**. Display changes apply immediately without switching vaults or resending attachments. After saving, focus returns to the dropdown unless you’ve moved it elsewhere.
 
-**Interface & Display:** change language, hover delay, **Full-page card size**, **Side panel card size** or **Time & naming precision**. Display changes apply immediately without switching vaults or resending attachments. After saving, focus returns to the dropdown unless you’ve moved it elsewhere.
+**Vault directory:** enter an absolute path and preview it. Choose an existing Vault v1 directory, an empty directory, or explicitly confirm creating a missing one. Use a local filesystem supporting hard links. Finish uploads, resolve pending receipts, and send or clear drafts before switching. Switching reloads the gallery and **never moves or copies archived files**.
 
 ### `config.json` v1
 
-v0.6.3 reads v0.4.6 through v0.6.2 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
+v0.6.4 reads v0.4.6 through v0.6.3 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
 
 | Field | Values and defaults |
 | --- | --- |
@@ -345,7 +345,7 @@ After `npm ci`, choose a command from the repository root:
 | --- | --- |
 | `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
 | `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
-| `npm run test:upgrade` | Four parallel suites: 32 installer versions and 21 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (97 cases). |
+| `npm run test:upgrade` | Four parallel suites: 33 installer versions and 22 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (101 cases). |
 | `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
 
 Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
@@ -382,7 +382,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.2`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.3`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 

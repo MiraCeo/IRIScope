@@ -147,6 +147,7 @@ function mount(aux, postNotice = null) {
       conversation: [key("会话 ID 已复制"), key("请按 Ctrl+C 复制会话 ID")],
       shortId: [key("短 ID 已复制"), key("请按 Ctrl+C 复制短 ID")],
       ref: [key("ref= 已复制"), key("请按 Ctrl+C 复制 ref=")],
+      sha: [key("SHA-256 已复制"), key("请按 Ctrl+C 复制 SHA-256")],
       modelText: [key("模型提示文本已复制"), key("请按 Ctrl+C 复制模型提示文本")],
     }[kind === true ? "conversation" : kind || "path"];
     const origin = page, revision = pageRevision;
@@ -217,7 +218,7 @@ function mount(aux, postNotice = null) {
     if (fresh) capture?.refreshTitle(fresh);
     return gallery.metadataChanged();
   }
-  const focusQuery = () => { if (!disposed && page === "gallery") get("query").focus({ preventScroll: true }); };
+  const focusQuery = () => { if (!disposed && page === "gallery") gallery?.openSearch(); };
   const deletion = createDeleteCoordinator({ call, paneId: paneKey(), canDelete, onDeleted, notify,
     fallbackFocus: focusQuery,
     onRecordDeleted: sha256 => capture?.deleteRecord(sha256),
@@ -238,7 +239,7 @@ function mount(aux, postNotice = null) {
     retirePages(sha256);
     // Card DOM is gone; use the stable search field even if a second
     // generation invalidation overtakes the replacement list.
-    if (page === "gallery") get("query").focus({ preventScroll: true });
+    focusQuery();
     // A queued context replacement samples open itself. Without one,
     // advance the pane before its next selection or visibility check.
     if (!replacement) syncConversation().catch(() => {});
@@ -584,6 +585,9 @@ function mount(aux, postNotice = null) {
     settings.destroy();
     for (const dialog of document.querySelectorAll(".copy-dialog, .onboarding-dialog")) dialog.remove();
     for (const id of ["query", "project", "client", "tag", "noteStatus"]) get(id).value = "";
+    delete get("tools").dataset.searchOpen;
+    get("search-open").setAttribute("aria-expanded", "false");
+    get("search-open").classList.remove("active");
     get("filters").hidden = true;
     get("filter-toggle").setAttribute("aria-expanded", "false");
     get("gallery-scroll").scrollTop = 0;
@@ -658,7 +662,7 @@ function mount(aux, postNotice = null) {
       if (!disposed && pageRevision === revision && page === "viewer") view.scrollIntoView({ block: "start" });
     }
     let hasItems;
-    gallery = createGallery({ aux, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, confirmedHost: confirmBrowseHost,
+    gallery = createGallery({ aux, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
       onHasItems(has, { filtered, root, stopped, error }) {
         hasItems = has;
         everPopulated ||= has;

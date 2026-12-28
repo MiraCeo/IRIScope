@@ -191,6 +191,7 @@ test("only leaving Gallery clears its toast; Back preserves maintenance receipts
 test("Settings copies the active vault, never its draft, with a selected manual fallback", async t => {
   const { n, settings, calls } = await workspace(t);
   await settings();
+  n["settings-nav-vault"].click();
   n["vault-dir"].value = "/unsaved";
   const writes = [];
   clipboard(t, async value => {
@@ -208,6 +209,49 @@ test("Settings copies the active vault, never its draft, with a selected manual 
   assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ["/fixture", 0, 8]);
   dialog.close();
   assert.ok(!calls.some(name => name === "iris_app_health" || name === "iris_app_logs"));
+});
+
+for (const aux of [false, true]) {
+  test("Settings tabs pass Alt+Left to Back and restore narrow search without Health reads, aux=" + aux, async t => {
+    const { n, settings, calls } = await workspace(t, { aux });
+    n["search-open"].offsetWidth = 34;
+    assert.ok(press("/"));
+    assert.equal(document.activeElement, n.query);
+    assert.equal(n.tools.dataset.searchOpen, "true");
+    await settings();
+    page(n, "settings");
+    assert.equal(n.tools.dataset.searchOpen, undefined);
+    const [display, vault, cache] = n["settings-nav"].children;
+    assert.deepEqual([display.id, vault.id, cache.id], ["settings-nav-display", "settings-nav-vault", "settings-nav-cache"]);
+    assert.equal(display.getAttribute("aria-selected"), "true");
+    assert.ok(fire(display, "keydown", { key: "ArrowRight" }).defaultPrevented);
+    assert.equal(document.activeElement, vault);
+    assert.ok(fire(vault, "keydown", { key: "End" }).defaultPrevented);
+    assert.equal(document.activeElement, cache);
+    assert.equal(cache.getAttribute("aria-selected"), "true");
+    assert.equal(n["settings-health"].hidden, aux);
+    assert.ok(fire(cache, "keydown", { key: "ArrowLeft", altKey: true }).defaultPrevented);
+    page(n, "gallery");
+    assert.equal(n.tools.dataset.searchOpen, "true");
+    assert.equal(document.activeElement, n.query);
+    assert.ok(!calls.some(name => name === "iris_app_health" || name === "iris_app_logs"));
+    window.dispatchEvent(new Event("pagehide"));
+    assert.equal(n.tools.dataset.searchOpen, undefined);
+    assert.equal(n["search-open"].getAttribute("aria-expanded"), "false");
+  });
+}
+
+test("Gallery deletion invalidating a Viewer restores focus to an expanded narrow query", async t => {
+  const { n, viewer, server, change } = await workspace(t);
+  n["search-open"].offsetWidth = 34;
+  await viewer();
+  server.gen++;
+  change("A");
+  await tick();
+  page(n, "gallery");
+  assert.equal(document.activeElement, n.query);
+  assert.equal(n.tools.dataset.searchOpen, "true");
+  assert.equal(n["search-open"].getAttribute("aria-expanded"), "true");
 });
 
 function onboarding(t, reason, aux = false) {
@@ -427,6 +471,7 @@ test("opening Settings while a stale background get is in flight catches up to o
 test("Settings → Health → Back retains the draft and revision; stale updates conflict until reopened", async t => {
   const { n, settings, barriers, server, change, calls } = await workspace(t);
   await settings();
+  n["settings-nav-vault"].click();
   n["vault-dir"].value = "/draft";
   await n["vault-preview"].onclick();
   n["vault-create"].checked = true;
@@ -447,7 +492,7 @@ test("Settings → Health → Back retains the draft and revision; stale updates
   find(n.health, "health-back").onclick();
   page(n, "settings");
   assert.equal(n["settings-content"].scrollTop, 98);
-  assert.equal(n["settings-nav-cache"].attributes["aria-current"], "page");
+  assert.equal(n["settings-nav-cache"].attributes["aria-selected"], "true");
   assert.equal(document.activeElement, n["settings-health"]);
   assert.equal(n["vault-dir"].value, "/draft");
   assert.equal(n["vault-canonical"].textContent, "");
@@ -530,7 +575,9 @@ test("Model View: metadata-only hint keeps the model prompt copyable with a manu
   const hint = find(n.viewer, "viewer-hint");
   const toolbar = find(n.viewer, "viewer-toolbar");
   assert.match(hint.textContent, /超出预览范围/);
-  await toolbar.querySelector("button").click();
+  const [original, region, model] = toolbar.querySelector(".viewer-views").children;
+  assert.ok(!original.disabled && region.hidden && !model.disabled);
+  await model.click();
   assert.equal(find(n.viewer, "viewer-hint"), hint);
   const copy = find(n.viewer, "viewer-model").querySelector("button"), text = makePill(detail).text;
   const writes = [];
@@ -548,7 +595,7 @@ test("Model View: metadata-only hint keeps the model prompt copyable with a manu
   assert.deepEqual(updates, []);
 });
 
-test("path, conversation and both SHA anchors have distinct copy receipts and selected manual fallbacks", async t => {
+test("path, conversation and all three SHA anchors have distinct copy receipts and selected manual fallbacks", async t => {
   const id = "Raw-ID-Case", writes = [];
   const { n, viewer, updates } = await workspace(t, { detail: { sources: [{ conversationId: id }] } });
   await viewer();
@@ -557,12 +604,13 @@ test("path, conversation and both SHA anchors have distinct copy receipts and se
     if (denied) throw new Error("denied");
     writes.push(value);
   });
-  assert.equal(find(n.viewer, "viewer-specs").children.at(-1).textContent, image.sha256);
+  assert.equal(find(n.viewer, "viewer-digest-code").textContent, image.sha256);
   const actions = [
     [find(n.viewer, "viewer-header").children.at(-1), detail.blobPath, "原图路径"],
     [find(n.viewer, "copy-id"), id, "会话 ID"],
-    [find(n.viewer, "btn primary copy-short-id"), image.sha256.slice(0, 12), "短 ID"],
+    [find(n.viewer, "btn copy-short-id"), image.sha256.slice(0, 12), "短 ID"],
     [find(n.viewer, "btn copy-ref"), "ref=" + image.sha256, "ref="],
+    [find(n.viewer, "btn copy-sha"), image.sha256, "SHA-256"],
   ];
   for (const [button, value, label] of actions) {
     denied = false;
@@ -573,7 +621,7 @@ test("path, conversation and both SHA anchors have distinct copy receipts and se
     await button.onclick({ currentTarget: button });
     const dialog = document.body.children.at(-1), [prompt, close] = dialog.children;
     assert.ok(dialog.open && dialog.className === "copy-dialog");
-    assert.equal(prompt.textContent, "请按 Ctrl+C 复制" + (label === "ref=" ? " " : "") + label);
+    assert.equal(prompt.textContent, "请按 Ctrl+C 复制" + (["ref=", "SHA-256"].includes(label) ? " " : "") + label);
     const input = prompt.children[0];
     assert.deepEqual([input.readOnly, input.value, input.selectionStart, input.selectionEnd], [true, value, 0, value.length]);
     close.onclick();
@@ -687,6 +735,7 @@ test("vault switch locks Back, shortcuts and page entries and remounts at fresh 
   await viewer();
   health();
   await settings();
+  n["settings-nav-vault"].click();
   n["vault-dir"].value = "/new";
   await n["vault-preview"].onclick();
   n["vault-create"].checked = true;
@@ -764,6 +813,9 @@ test("Viewer clears ROI before Back even when the canvas does not own focus", as
     n.refresh.focus();
     assert.ok(press(key));
     assert.equal(outline.hidden, true);
+    assert.equal(stage.dataset.view, "roi");
+    assert.ok(press(key));
+    assert.equal(stage.dataset.view, "original");
     page(n, "viewer");
   }
   press();
