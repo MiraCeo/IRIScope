@@ -47,7 +47,8 @@ function host({ html, aux, locale, sha256, other, scratch, conversationIds, rev,
   const survivor = { ...item, sha256: other, recordId: "d".repeat(64), title: "Kelp", userTitle: "Kelp" };
   const discard = { ...item, sha256: scratch, recordId: "a".repeat(64), title: "Scratch", userTitle: "", noteStatus: "none",
     aiTitle: "AI only", originalNames: ["scratch.png"], projects: ["Ocean"], seenCount: 42 };
-  const folder = { kind: "conversation", group: "conversations", nodeId: "a".repeat(24), name: alias,
+  const hostNode = { kind: "client", group: "clients", client: "agy", nodeId: "h".repeat(24), nameKey: "client", current: true, activity: date };
+  const folder = { kind: "conversation", group: "conversations", client: "agy", nodeId: "a".repeat(24), name: alias,
     conversationId: conversationIds[0], shortId: "source-a", activity: date };
   const audit = window.audit = { updates: [], requests: [], errors: [], gen: 0, lists: 0, canDelete: true };
   const deleted = new Set();
@@ -70,8 +71,8 @@ function host({ html, aux, locale, sha256, other, scratch, conversationIds, rev,
     }
     const a = params.arguments;
     switch (params.name) {
-      case "iris_app_open": return ok({ conversationId: "A", version, appProtocol: 1,
-        capabilities: { settings: true }, vaultEpoch: 3, settingsRevision: 1 }, {
+      case "iris_app_open": return ok({ conversationId: "A", hostClient: "agy", version, appProtocol: 1,
+        capabilities: { settings: true, fileView: true }, vaultEpoch: 3, settingsRevision: 1 }, {
         "agy-iris/governance": { aliases: 1, metadata: 1, delete: Number(audit.canDelete), cacheClear: 1 },
         "agy-iris/delete-gen": audit.gen,
       });
@@ -84,10 +85,11 @@ function host({ html, aux, locale, sha256, other, scratch, conversationIds, rev,
       case "iris_app_list": {
         audit.lists++;
         const live = rows.filter(row => !deleted.has(row.sha256));
-        const items = a.view === "folders" ? [{ ...folder, covers: live, count: live.length }] : live;
+        const scoped = a.scope === "conversation", atRoot = !scoped && !a.nodeId;
+        const items = a.view === "folders" ? [{ ...(atRoot ? hostNode : folder), covers: live, count: live.length }] : live;
         return ok({ items, total: items.length, nextOffset: null, aliasRevision: 1,
-          groupCounts: { projects: 0, conversations: 1, unlinked: 0 }, conversationScoped: a.scope === "conversation",
-          breadcrumbs: [{ kind: "root", nodeId: "root" }, ...(a.nodeId ? [folder] : [])] });
+          groupCounts: { clients: +atRoot, conversations: +!atRoot, unlinked: 0 }, conversationScoped: scoped,
+          breadcrumbs: [{ kind: "root", nodeId: "root" }, ...(atRoot ? [] : [hostNode]), ...(a.nodeId === folder.nodeId ? [folder] : [])] });
       }
       case "iris_app_image": return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true,
         mimeType: "image/png", renderedSize: { width: 320, height: 180 }, scale: { p: 1, q: 1 }, exifOrientation: 1 });
@@ -204,7 +206,10 @@ async function check(width, height, aux, locale) {
       await quick(other).waitFor({ state: value ? "attached" : "detached" });
     };
     const updates = n => page.waitForFunction(n => window.audit.updates.length >= n, n);
-    if (!aux) await openCard(f.locator(".folder .tile-open"));
+    if (!aux) {
+      await openCard(f.locator(".folder .tile-open"));
+      await openCard(f.locator(".folder:has(.folder-thread) .tile-open"));
+    }
     await tile(scratch).locator("img").waitFor();
     assert.equal(await f.locator("html").getAttribute("lang"), zh ? "zh-CN" : "en");
     // An AI title and repeated sightings do not require a second confirmation.

@@ -45,6 +45,9 @@ function connectionFailed(error) {
     el("span", "", () => errorLabel(error?.code, "请在支持 MCP Apps 的宿主中重新打开。")), retry);
 }
 
+const normalizeSurface = value => value === "aux_pane" || value === "thread" ? true : value === "global" ? false : null;
+const normalizeClient = value => typeof value === "string" && value.trim().toLowerCase() || "agy";
+
 async function start() {
   translateTemplate(document.body);
   app.onhostcontextchanged = ctx => {
@@ -61,7 +64,7 @@ async function start() {
   applyTheme(host);
   locale = host?.locale;
   setLocale(resolveLocale("auto", locale));
-  const aux = Boolean(app.getHostCapabilities()?.updateModelContext);
+  const aux = normalizeSurface(host?.surface) ?? Boolean(app.getHostCapabilities()?.updateModelContext);
   document.body.dataset.surface = aux ? "aux_pane" : "global";
   for (const n of document.querySelectorAll("[data-icon]")) n.prepend(icon(n.dataset.icon, 17));
   window.addEventListener("pagehide", event => { if (!event.persisted) session?.dispose(); });
@@ -71,7 +74,9 @@ async function start() {
 // A vault, unlike a conversation, owns every draft, cursor and URL. Reuse
 // only the SDK connection and the static shell. An old closure cannot call
 // the new session's bridge or deliver an old ticket to its composer.
-function mount(aux, postNotice = null) {
+function mount(initialAux, postNotice = null) {
+  let aux = initialAux, hostClient = "agy", fileViewSupported = true;
+  let cacheClearable, historyClearable, warmResults, cropGeneration;
   const scope = new AbortController();
   let vaultEpoch, initialSettings, aliases = false, metadata = false, canDelete = false;
   let observedDeleteGen, appliedDeleteGen, firstListEmpty, everPopulated = false;
@@ -272,6 +277,18 @@ function mount(aux, postNotice = null) {
     if (hostUnconfirmed && serial !== issued) return;
     const recovering = hostUnconfirmed;
     hostUnconfirmed = false;
+    // Reconcile the shell before creating any surface-specific controller.
+    // The presentation mode (e.g. fullscreen) does not describe a surface.
+    if (!observed) {
+      aux = normalizeSurface(app.getHostContext()?.surface)
+        ?? normalizeSurface(data.surface)
+        ?? Boolean(app.getHostCapabilities()?.updateModelContext);
+      hostClient = normalizeClient(data.hostClient);
+      fileViewSupported = data.capabilities?.fileView ?? (hostClient === "agy");
+      document.body.dataset.surface = aux ? "aux_pane" : "global";
+      settings.syncSurface();
+      renderTop();
+    }
     observed = serial;
     showVersionNotice(data);
     const epoch = data.capabilities?.settings === true ? data.vaultEpoch : undefined;
@@ -307,8 +324,9 @@ function mount(aux, postNotice = null) {
         retirePages();
       }
     }
-    health?.setCacheClear(bound && meta?.["agy-iris/governance"]?.cacheClear === 1);
-    const historyClearable = bound && meta?.["agy-iris/governance"]?.historyClear === 1;
+    cacheClearable = bound && meta?.["agy-iris/governance"]?.cacheClear === 1;
+    historyClearable = bound && meta?.["agy-iris/governance"]?.historyClear === 1;
+    health?.setCacheClear(cacheClearable);
     health?.setHistoryClear(historyClearable);
     capture?.setHistoryClear(historyClearable);
     if (editable !== metadata) {
@@ -318,7 +336,9 @@ function mount(aux, postNotice = null) {
     }
     if (canPrewarm && serial >= prewarmSerial) {
       prewarmControl ??= new AbortController();
-      capture.setPrewarm(sendPrewarm, meta?.["agy-iris/prewarm-result"] === 1, meta?.["agy-iris/crop-gen"]);
+      warmResults = meta?.["agy-iris/prewarm-result"] === 1;
+      cropGeneration = meta?.["agy-iris/crop-gen"];
+      capture?.setPrewarm(sendPrewarm, warmResults, cropGeneration);
     }
     const loading = settings.observe(data);
     if (hostConversationId === undefined) initialSettings = loading;
@@ -398,7 +418,7 @@ function mount(aux, postNotice = null) {
     syncTail = Promise.allSettled([syncTail, read]).then(([, latest]) => latest);
     return confirmedHost();
   }
-  const settings = createSettings({ aux, call, blocked: () => !!capture?.busy, reload, hostLocale: () => locale, notify,
+  const settings = createSettings({ isAux: () => aux, call, blocked: () => !!capture?.busy, reload, hostLocale: () => locale, notify,
     onCopyPath: copyPath,
     onDisplayChange: () => { refreshBindings(); gallery?.refreshDisplay?.(); },
     onBack: back, onHealth: () => navigate("health", { cache: true }), onChange: settingsChanged });
@@ -597,6 +617,11 @@ function mount(aux, postNotice = null) {
   session = { dispose, checkHost, hostChanged: settings.hostChanged };
   ready().catch(error => { if (!disposed) connectionFailed(error); });
   async function ready() {
+    // Register before the explorer so a visibility resume also fences old cursors.
+    document.addEventListener("visibilitychange", checkHost);
+    window.addEventListener("focus", checkHost);
+    await syncConversation();
+    if (disposed) return;
     if (aux) {
       capture = createCapture({
         root: get("capture"), call, loadImage, open, sendQueue: hostSendQueue,
@@ -621,13 +646,15 @@ function mount(aux, postNotice = null) {
           viewer?.refreshSelection();
         },
       });
+      capture.setHistoryClear(historyClearable);
+      if (prewarmControl) capture.setPrewarm(sendPrewarm, warmResults, cropGeneration);
+      capture.setDeleteGen(observedDeleteGen, false);
+      capture.setConversation(hostConversationId);
     } else {
       health = createHealth({ root: get("health"), call, onBack: back, notify });
+      health.setCacheClear(cacheClearable);
+      health.setHistoryClear(historyClearable);
     }
-    // Register before the explorer so a visibility resume also fences old cursors.
-    document.addEventListener("visibilitychange", checkHost);
-    window.addEventListener("focus", checkHost);
-    await syncConversation();
     if (initialSettings) await initialSettings;
     if (disposed) return;
     viewer = createViewer({
@@ -645,10 +672,10 @@ function mount(aux, postNotice = null) {
         }
         if (stale()) return;
         const current = aux && target.kind === "conversation" && hostConversationId != null &&
-          target.conversationId === hostConversationId;
+          target.conversationId === hostConversationId && normalizeClient(target.client) === hostClient;
         return navigate("gallery", { folder: current ? { kind: "current" } : target });
       },
-      fileView: detail => openFileView(app, detail),
+      fileView: detail => openFileView(app, detail, { supported: fileViewSupported }),
       attach: capture?.attach, metadata, canDelete, deletion, onMetadataSaved,
     });
 
@@ -662,7 +689,7 @@ function mount(aux, postNotice = null) {
       if (!disposed && pageRevision === revision && page === "viewer") view.scrollIntoView({ block: "start" });
     }
     let hasItems;
-    gallery = createGallery({ aux, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
+    gallery = createGallery({ aux, hostClient, call, loadImage, open, notify, aliases, metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
       onHasItems(has, { filtered, root, stopped, error }) {
         hasItems = has;
         everPopulated ||= has;

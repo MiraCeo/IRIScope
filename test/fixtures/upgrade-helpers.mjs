@@ -9,7 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../../scripts/deployment.mjs";
 import { RELEASE_VERSION } from "./app-protocol-fixtures.mjs";
-import { release012Rev, release057Modules, release063Files, release063Modules, releaseAtLeast, upgradeModules } from "../upgrade-vault.mjs";
+import { release012Rev, release057Modules, release063Modules, release070Files, release070Modules,
+  releaseAtLeast, upgradeModules } from "../upgrade-vault.mjs";
 import { extractHistoricalFiles, hasHistoricalObject, historicalGit, historicalInstaller } from "./historical-deployment.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -42,9 +43,9 @@ export async function assertLegacy012ManifestUpgrade(t) {
   const { tmp, vault } = layout(t);
   const legacy = await historicalInstaller(t, tmp, vault, release012Rev);
   if (!legacy) return;
-  const { source, hiddenLock, old } = legacy;
+  const { hiddenLock } = legacy;
   const target = path.join(tmp, "plugins", "legacy");
-  old.deployRuntime(source, target, vault);
+  legacy.install(target);
   assert.equal(fs.existsSync(path.join(target, manifest)), false);
   const original = read(target, hiddenLock);
   const rename = fs.renameSync;
@@ -81,16 +82,16 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
   const { tmp, vault } = layout(t);
   const history = await historicalInstaller(t, tmp, vault, rev, extras);
   if (!history) return;
-  const { source, old, hiddenLock } = history;
+  const { hiddenLock } = history;
   const htmlSha = sha(fs.readFileSync(path.join(root, "assets/app.html")));
   for (const mode of ["atomic", "in-place"]) {
     const target = path.join(tmp, mode);
-    old.deployRuntime(source, target, vault);
+    history.install(target);
     const previous = json(target, manifest);
     assert.equal(previous.version, version);
     assert.equal(Boolean(previous.files[hiddenLock]), version === "0.1.3");
     assert.equal(fs.existsSync(path.join(target, "assets/app.html")), version !== "0.1.3");
-    for (const file of release063Files) {
+    for (const file of release070Files) {
       assert.equal(Boolean(previous.files[file]), extras.includes(file), file);
     }
     const hasSheet = extras.includes("src/sheet.mjs");
@@ -100,7 +101,7 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
     assert.equal(extras.includes("src/pack-grouping.mjs"), hasPackGrouping);
     assert.equal(Boolean(previous.files["src/pack-grouping.mjs"]), hasPackGrouping);
     assert.equal(fs.existsSync(path.join(target, "src/pack-grouping.mjs")), hasPackGrouping);
-    for (const [since, modules] of [["0.5.7", release057Modules], ["0.6.3", release063Modules]]) {
+    for (const [since, modules] of [["0.5.7", release057Modules], ["0.6.3", release063Modules], ["0.7.0", release070Modules]]) {
       const expected = releaseAtLeast(version, since);
       for (const mod of modules) {
         const file = "src/" + mod + ".mjs";
@@ -123,7 +124,7 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
     const { files, version: installed } = json(target, manifest);
     assert.equal(installed, result.version);
     assert.deepEqual(json(target, "mcp_config.json").mcpServers.iris.tools.iris_sheet, { eager: true });
-    for (const file of release063Files) {
+    for (const file of release070Files) {
       const bytes = fs.readFileSync(path.join(root, file));
       assert.equal(files[file], sha(bytes), file);
       assert.deepEqual(fs.readFileSync(path.join(target, file)), bytes, file);
@@ -138,8 +139,8 @@ export function runInterrupted({ tmp, target }, at) {
   try {
     const proc = spawnSync(process.execPath, [worker, target, at], {
       stdio: ["ignore", fd, fd], cwd: tmp, windowsHide: true, timeout: 30_000,
-      env: { ...process.env, HOME: tmp, USERPROFILE: tmp, AGY_IRIS_VAULT: path.join(tmp, "vault"),
-        AGY_IRIS_CONFIG: path.join(tmp, "config", "config.json") },
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp, IRIS_VAULT: path.join(tmp, "vault"),
+        IRIS_CONFIG: path.join(tmp, "config", "config.json") },
     });
     assert.ifError(proc.error);
     assert.equal(proc.status, at === "finalization" ? 1 : 86, fs.readFileSync(log, "utf8"));
@@ -182,7 +183,7 @@ export async function interruptedUpgrade(t, version, load) {
   if (!history) return;
   for (const [phase, state] of [["partial", first], ["committed", layout(t)]]) {
     const { target, lock, tx, vault } = state;
-    history.old.deployRuntime(history.source, target, vault);
+    history.install(target, vault);
     const before = snapshotTree(target);
     assert.equal(json(target, manifest).version, version);
     assert.equal(Boolean(before.src["governance.mjs"]), version !== "0.3.2");
@@ -194,6 +195,9 @@ export async function interruptedUpgrade(t, version, load) {
       assert.equal(Boolean(before.src[mod + ".mjs"]), releaseAtLeast(version, "0.5.7"), mod);
     }
     assert.equal(Boolean(before.src["clipboard.mjs"]), releaseAtLeast(version, "0.6.3"));
+    for (const mod of release070Modules) {
+      assert.equal(Boolean(before.src[mod + ".mjs"]), releaseAtLeast(version, "0.7.0"), mod);
+    }
     runInterrupted(state, phase);
     const record = json(tx);
     assert.equal(record.oldManifestDigest, before[manifest]);
@@ -264,7 +268,7 @@ export async function rollbackUpgrade(t, version, load) {
   if (!history) return;
   for (const mode of ["atomic", "in-place"]) {
     const target = path.join(tmp, mode, "plugin");
-    history.old.deployRuntime(history.source, target, vault);
+    history.install(target);
     const before = snapshotTree(target);
     assert.equal(json(target, manifest).version, version);
     for (const mod of upgradeModules) {
@@ -282,7 +286,7 @@ export function legacyTarget(tmp, { caret = false } = {}) {
   const target = path.join(tmp, "plugins", "agy-iris");
   deployRuntime(root, target);
   fs.unlinkSync(path.join(target, manifest));
-  for (const file of release063Files) fs.unlinkSync(path.join(target, file));
+  for (const file of release070Files) fs.unlinkSync(path.join(target, file));
   const config = path.join(target, "mcp_config.json");
   const legacyConfig = json(config);
   delete legacyConfig.mcpServers.iris.tools.iris_sheet;
@@ -300,7 +304,7 @@ export function legacyTarget(tmp, { caret = false } = {}) {
 export function assertLegacy012Rollback(t) {
   const { tmp, vault } = layout(t);
   const base = legacyTarget(tmp, { caret: true });
-  const git = historicalGit(vault);
+  const git = historicalGit();
   if (hasHistoricalObject(git, release012Rev + ":package.json")) {
     extractHistoricalFiles(git, release012Rev, ["package.json", "plugin.json", "mcp_config.json", "assets/logo.svg",
       "rules/AGENTS.md", "src/cli.mjs", "src/headers.mjs", "src/imaging.mjs", "src/mcp-entry.mjs", "src/mcp-server.mjs",

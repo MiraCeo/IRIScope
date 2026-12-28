@@ -21,8 +21,7 @@ function diffSession(t, vault) {
   const home = path.dirname(vault.root);
   const tracker = new CropEvidenceTracker();
   const records = t.mock.method(tracker, "record");
-  const configOptions = { home, vaultDir: vault.root, configPath: path.join(home, "prefs", "config.json"),
-    legacyDir: path.join(home, "legacy"), env: {} };
+  const configOptions = { home, vaultDir: vault.root, configPath: path.join(home, "prefs", "config.json"), env: {} };
   const { handlePayload: run, close } = createMcpHandler({ configOptions, evidenceTracker: tracker });
   t.after(close);
   let id = 0;
@@ -188,7 +187,7 @@ test("CLI mirrors the diff allowlist, integer bounds, duplicate ordering and zer
     { grid: "diff", refs: ["DEADBEEF", "DEADBEEF"], threshold: 255 });
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const result = JSON.parse(await runNode(dir, [cli, "sheet", "--vault", vault.root, "--grid", "diff", refs, "--threshold", "0"],
-    undefined, { ...process.env, HOME: dir, USERPROFILE: dir, AGY_IRIS_CONFIG: path.join(dir, "config.json"), AGY_IRIS_VAULT: vault.root }));
+    undefined, { ...process.env, HOME: dir, USERPROFILE: dir, IRIS_CONFIG: path.join(dir, "config.json"), IRIS_VAULT: vault.root }));
   assert.deepEqual([result.grid, result.count, result.sheets[0].threshold, result.sheets[0].changedPixels], ["diff", 2, 0, 1]);
 });
 

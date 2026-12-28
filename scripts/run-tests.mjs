@@ -36,17 +36,16 @@ function filesFor(tier) {
   return files;
 }
 
-// Even an unconfigured CLI/stdio subprocess must never discover a real
-// legacy archive or a developer's preferences. Adoption tests inject probes.
+// Isolate CLI/stdio subprocesses, including historical releases. Keep browser tool paths.
 function environment(tier, sandbox) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(?:AGY_IRIS_|IRIS_UPGRADE_MATRIX$|IRIS_APP_HTML$|HOME$|USERPROFILE$)/i.test(key)) delete env[key];
+    if (/^(?:AGY_IRIS_|IRIS_(?:VAULT|CONFIG|MAX_CROPS|MAX_CROP_BYTES|MAX_THUMBS|MAX_THUMB_BYTES|OVERVIEW_MAX_SIDE|PREWARM|UPGRADE_MATRIX|APP_HTML)$|HOME$|USERPROFILE$)/i.test(key)) delete env[key];
   }
   return Object.assign(env, { HOME: sandbox, USERPROFILE: sandbox,
     IRIS_UPGRADE_MATRIX: tier === "upgrade" ? "full" : "core",
-    AGY_IRIS_CONFIG: join(sandbox, "settings", "config.json"),
-    AGY_IRIS_VAULT: join(sandbox, "vault") });
+    IRIS_CONFIG: join(sandbox, "settings", "config.json"),
+    IRIS_VAULT: join(sandbox, "vault") });
 }
 
 for (const tier of plan) {

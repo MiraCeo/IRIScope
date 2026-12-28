@@ -5,7 +5,7 @@ import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { resolveConfig } from "../src/config.mjs";
 import { consumption } from "../src/consumption.mjs";
-import { clearConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
+import { getHistoryConversation, clearConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
 import { PrewarmSession } from "../src/prewarm.mjs";
 import { IrisVault } from "../src/vault.mjs";
 import { host, filter, body, fixture } from "./fixtures/mcp-sheet-fixtures.mjs";
@@ -122,7 +122,7 @@ test("a clear during a pack join or after review fences history but preserves qu
   assert.equal(read().conversations.size, 0);
   assert.ok(consumption.query(vault.physicalKey, host, items).consumed.every(seq => seq > 0));
   await deliver(args, host);
-  assert.equal(read().conversations.get(host).entries.length, 2);
+  assert.equal(getHistoryConversation(read(), host).entries.length, 2);
   const earlier = stage(args, host);
   body(earlier.finish());
   const local = clear();

@@ -2,8 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteFile, InvalidParamsError, managedPath, physicalKey, requireVaultLock } from "./shared.mjs";
+import { isPlainObject, normalizeClient, sessionKey, validClientId } from "./vault-schema.mjs";
 
 export const ALIASES_FILE = "conversation-aliases.json";
+export const aliasKey = sessionKey;
+export const getAlias = (doc, conversationId, client = "agy") => doc.entries.get(aliasKey(client, conversationId));
 const maxBytes = 4 * 1024 * 1024, maxEntries = 8192;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const error = (code, details = {}) => Object.assign(new Error(code), { code, details: { code, ...details } });
@@ -47,8 +50,8 @@ export function aliasIdentity(vaultDir) {
   return inspect(vaultDir).identity;
 }
 
-// JSON.parse silently collapses duplicate keys. In this closed schema every
-// row must account for exactly two property separators, plus three at top level.
+// JSON.parse silently collapses duplicate keys. Count separators as well as
+// checking keys so a repeated property cannot masquerade as the optional client.
 function fieldCount(text) {
   let quoted = false, count = 0;
   for (let i = 0; i < text.length; i++) {
@@ -66,15 +69,22 @@ function invalid(identity) {
 function parse(bytes, identity) {
   try {
     const text = decoder.decode(bytes), doc = JSON.parse(text);
-    if (doc?.schemaVersion !== 1 || !revisionOk(doc.revision) || !Array.isArray(doc.entries) ||
-        doc.entries.length > maxEntries || fieldCount(text) !== 3 + 2 * doc.entries.length) return invalid(identity);
+    if (!isPlainObject(doc) || doc.schemaVersion !== 1 || !revisionOk(doc.revision) || !Array.isArray(doc.entries) ||
+        doc.entries.length > maxEntries || Object.keys(doc).length !== 3) return invalid(identity);
     const entries = new Map();
+    let fields = 3;
     for (const row of doc.entries) {
-      if (!idOk(row?.conversationId) || entries.has(row.conversationId)) return invalid(identity);
+      if (!isPlainObject(row) || !idOk(row.conversationId) ||
+          Object.keys(row).some(k => !["conversationId", "label", "client"].includes(k))) return invalid(identity);
+      const hasClient = Object.hasOwn(row, "client");
+      if (hasClient && !validClientId(row.client)) return invalid(identity);
+      fields += hasClient ? 3 : 2;
+      const key = aliasKey(row.client ?? "agy", row.conversationId);
       const label = normalizeAliasLabel(row.label);
-      if (!label) return invalid(identity);
-      entries.set(row.conversationId, label);
+      if (!label || entries.has(key)) return invalid(identity);
+      entries.set(key, label);
     }
+    if (fieldCount(text) !== fields) return invalid(identity);
     return { ok: true, exists: true, revision: doc.revision, entries, identity };
   } catch {
     return invalid(identity);
@@ -110,22 +120,28 @@ export function readAliases(vaultDir) {
   }
 }
 
-export function setConversationAliasLocked(vaultDir, { conversationId, expectedAliasRevision, label }) {
+export function setConversationAliasLocked(vaultDir, { client = "agy", conversationId, expectedAliasRevision, label }) {
   const root = path.resolve(vaultDir);
   requireVaultLock(root);
-  if (!idOk(conversationId) || !revisionOk(expectedAliasRevision)) throw new InvalidParamsError("Invalid alias parameters");
+  if (!validClientId(normalizeClient(client)) || !idOk(conversationId) || !revisionOk(expectedAliasRevision)) {
+    throw new InvalidParamsError("Invalid alias parameters");
+  }
+  const key = aliasKey(client, conversationId);
   label = normalizeAliasLabel(label);
   const current = readAliases(root);
   if (!current.ok) throw error("ALIASES_INVALID");
   const { entries, revision } = current;
   if (expectedAliasRevision !== revision) throw error("ALIAS_CONFLICT", { aliasRevision: revision });
-  if ((entries.get(conversationId) ?? "") === label) return { changed: false, aliasRevision: revision, label };
+  if ((entries.get(key) ?? "") === label) return { changed: false, aliasRevision: revision, label };
   if (revision === Number.MAX_SAFE_INTEGER) throw error("ALIASES_INVALID");
-  if (label) entries.set(conversationId, label);
-  else entries.delete(conversationId);
+  if (label) entries.set(key, label);
+  else entries.delete(key);
   if (entries.size > maxEntries) throw error("ALIASES_LIMIT");
   const aliasRevision = revision + 1;
-  const rows = Array.from(entries, ([conversationId, label]) => ({ conversationId, label }));
+  const rows = Array.from(entries, ([key, label]) => {
+    const [client, conversationId] = JSON.parse(key);
+    return { ...(client !== "agy" && { client }), conversationId, label };
+  });
   const raw = JSON.stringify({ schemaVersion: 1, revision: aliasRevision, entries: rows }) + "\n";
   if (Buffer.byteLength(raw) > maxBytes) throw error("ALIASES_LIMIT");
   // Editors outside the vault lock must not silently lose a replacement file.

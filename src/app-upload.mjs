@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeClient, validClientId } from "./vault-schema.mjs";
 import { atomicWriteFile, checkNode, InvalidVaultEntryError, sha256Buffer, sleepSync } from "./shared.mjs";
 
 const MiB = 1024 * 1024;
@@ -151,7 +152,9 @@ function readSessionMetadata(vault, id) {
   if (!session || typeof session !== "object" || Array.isArray(session)) fail("INVALID_UPLOAD_SESSION");
   validateBegin(session);
   validateDigest(session.sha256);
-  if (session.uploadId !== id || !["active", "committing", "completed"].includes(session.state) ||
+  if ((Object.hasOwn(session, "beginClient") && !validClientId(session.beginClient)) ||
+      (session.vaultEpoch !== undefined && (!Number.isSafeInteger(session.vaultEpoch) || session.vaultEpoch < 1)) ||
+      session.uploadId !== id || !["active", "committing", "completed"].includes(session.state) ||
       (session.operationId !== undefined && (typeof session.operationId !== "string" || !ID.test(session.operationId))) ||
       !Number.isSafeInteger(session.createdAt) || !Number.isSafeInteger(session.updatedAt) ||
       !Number.isSafeInteger(session.received) || session.received < 0 || session.received > session.bytes ||
@@ -363,8 +366,10 @@ export function cleanupUploads(vault) {
   return withUploadLock(vault, () => scan(vault, true));
 }
 
-export function beginUpload(vault, { originalName, bytes, via, expectedSha256, lastModified }, conversationId) {
+export function beginUpload(vault, { originalName, bytes, via, expectedSha256, lastModified }, conversationId, client = "agy", vaultEpoch) {
   validateBegin({ originalName, bytes, via, expectedSha256, lastModified });
+  const beginClient = normalizeClient(client);
+  if (!validClientId(beginClient)) fail("INVALID_UPLOAD_SESSION");
   const beginConversationId = conversation(conversationId);
   if (beginConversationId && Buffer.byteLength(beginConversationId) > 4096) fail("INVALID_UPLOAD_SESSION");
   recoverInterrupted(vault);
@@ -379,7 +384,7 @@ export function beginUpload(vault, { originalName, bytes, via, expectedSha256, l
     try {
       fs.closeSync(fs.openSync(files(vault, uploadId).payload, "wx"));
       save(vault, {
-        uploadId, originalName, bytes, via, expectedSha256, lastModified, beginConversationId,
+        uploadId, originalName, bytes, via, expectedSha256, lastModified, beginConversationId, beginClient, vaultEpoch,
         createdAt: now, updatedAt: now, state: "active", received: 0, chunks: {},
       });
     } catch (err) {
@@ -442,9 +447,9 @@ export function writeChunk(vault, { uploadId, offset, chunkSha256, base64 }) {
   });
 }
 
-function delivery(session, currentId) {
+function delivery(session, currentId, client) {
   const begin = session.beginConversationId, now = conversation(currentId);
-  const attachAllowed = !!begin && begin === now;
+  const attachAllowed = !!begin && begin === now && (session.beginClient ?? "agy") === normalizeClient(client);
   return {
     ...session.receipt, beginConversationId: begin, attachAllowed,
     ...(!attachAllowed && { reason: begin && now ? "CONVERSATION_CHANGED" : "NO_CONVERSATION" }),
@@ -654,7 +659,7 @@ function recoverInterrupted(vault, target) {
 // The completed ledger outlives a deletion. A retry is read-only with
 // respect to the archive: never replay the upload or complete a draft.
 // Even an intact pair for a re-imported SHA needs this operation's witness.
-function retryDelivery(vault, session, conversationId) {
+function retryDelivery(vault, session, conversationId, client) {
   const { sha256, operationId, receipt } = session;
   if (!sha256 || !operationId || receipt?.sha256 !== sha256 || receipt.bytes !== session.bytes) {
     fail("INVALID_UPLOAD_SESSION");
@@ -667,7 +672,7 @@ function retryDelivery(vault, session, conversationId) {
       ? { interruptedLock: true } : { witnessOnly: true });
     if (!witness || witness.seenCount !== receipt.seenCount || witness.blobPath !== receipt.blobPath ||
         (!witness.noteCommitted && receipt.noteCommitted !== false)) fail("UPLOAD_RECEIPT_STALE");
-    const result = delivery(session, conversationId);
+    const result = delivery(session, conversationId, client);
     if (!witness.noteCommitted) result.attachAllowed = false;
     return result;
   };
@@ -678,7 +683,7 @@ function retryDelivery(vault, session, conversationId) {
   return vault.withLock(check, { createRoot: false, uploadOperation: operationId });
 }
 
-export function commitUpload(vault, { uploadId, expectedSha256 }, conversationId) {
+export function commitUpload(vault, { uploadId, expectedSha256 }, conversationId, client = "agy", vaultEpoch) {
   validateDigest(expectedSha256);
   recoverInterrupted(vault, uploadId);
   let state, snapshot, handedOff = false, committed;
@@ -686,6 +691,7 @@ export function commitUpload(vault, { uploadId, expectedSha256 }, conversationId
     withUploadLock(vault, () => {
       state = current(vault, uploadId);
       const { session, paths } = state;
+      if (session.vaultEpoch !== undefined && vaultEpoch !== undefined && session.vaultEpoch !== vaultEpoch) fail("VAULT_CHANGED");
       if (session.state === "completed") {
         if (expectedSha256 && expectedSha256 !== session.receipt?.sha256) fail("SHA256_MISMATCH");
         return;
@@ -695,7 +701,7 @@ export function commitUpload(vault, { uploadId, expectedSha256 }, conversationId
       claim(vault, state);
     });
     const { session, paths } = state;
-    if (session.state === "completed") return retryDelivery(vault, session, conversationId);
+    if (session.state === "completed") return retryDelivery(vault, session, conversationId, client);
 
     // Only a new immutable staging copy, never payload.part, can become CAS.
     try {
@@ -716,10 +722,10 @@ export function commitUpload(vault, { uploadId, expectedSha256 }, conversationId
     save(vault, session); // durable operationId → SHA before the CAS transition
     handedOff = true;
     committed = vault.edit(snapshot.sha256, {
-      client: "agy", via: session.via, conversationId: session.beginConversationId,
+      client: session.beginClient ?? "agy", via: session.via, conversationId: session.beginConversationId,
     }, { snapshot });
     settle(vault, state, receipt(vault, committed.item, committed));
-    return delivery(session, conversationId);
+    return delivery(session, conversationId, client);
   } catch (err) {
     if (committed) {
       receiptFailure(err, committed);

@@ -22,12 +22,16 @@ test("package, installed lock graph, plugin and server agree on the release and 
   const pkg = json(root, "package.json");
   const lock = json(root, "package-lock.json");
   const { SERVER_INFO } = await import("../src/mcp-server.mjs");
-  for (const descriptor of [pkg, lock, lock.packages[""], json(root, "plugin.json"), SERVER_INFO]) {
+  const plugin = json(root, "plugin.json");
+  for (const descriptor of [pkg, lock, lock.packages[""], plugin, SERVER_INFO]) {
     assert.equal(descriptor.version, RELEASE_VERSION);
+    assert.equal(descriptor.name, "agy-iris");
   }
-  assert.ok(read(root, "rules/AGENTS.md").startsWith(`# agy-iris v${pkg.version} · `));
-  const homepage = "https://github.com/MiraCeo/agy-iris";
-  for (const descriptor of [pkg, json(root, "plugin.json")]) {
+  assert.equal(pkg.bin["agy-iris"], "./src/cli.mjs");
+  assert.equal(plugin.displayName, "IRIScope");
+  assert.ok(read(root, "rules/AGENTS.md").startsWith(`# IRIScope v${pkg.version} · `));
+  const homepage = "https://github.com/MiraCeo/IRIScope";
+  for (const descriptor of [pkg, plugin]) {
     assert.equal(descriptor.repository, homepage);
     assert.equal(descriptor.homepage, homepage);
     assert.equal(descriptor.license, "MIT");
@@ -78,13 +82,17 @@ test("self-contained app opens Folders at the current conversation in aux and th
   assert.match(logo, /viewBox="0 0 24 24"[^>]+fill="none" stroke="#525866" stroke-width="1\.6"/);
   assert.match(html, /class="iris"[^>]+fill="none" stroke="currentColor" stroke-width="1\.6"/);
   assert.doesNotMatch(html.split("<script>")[0], /url\s*\(|\b(?:href|src|download)\s*=/i);
-  for (const [surface, capabilities, scope, settings = false] of [
+  for (const [surface, capabilities, scope, settings = false, codex = false] of [
     ["global", { message: {} }, "all"], // messaging alone cannot mount a pill
     ["aux_pane", { updateModelContext: {} }, "conversation"],
     ["global", {}, "all", true],
     ["aux_pane", { updateModelContext: {} }, "conversation", true],
+    ["aux_pane", {}, "conversation", true, true], // explicit thread wins over missing updateModelContext
+    ["global", { updateModelContext: {} }, "all", true, true], // explicit global wins over updateModelContext
   ]) {
     const aux = surface === "aux_pane";
+    const hostClient = codex ? "codex" : "agy";
+    const hostNode = { nodeId: "h", kind: "client", nameKey: "client", client: hostClient };
     const calls = [];
     const cover = { sha256: "a".repeat(64), width: 4, height: 2, bytes: 108, format: "png", pixelOpsSupported: true };
     let listener;
@@ -95,10 +103,11 @@ test("self-contained app opens Folders at the current conversation in aux and th
         if (id === undefined) return;
         const result = method === "ui/initialize" ? {
           protocolVersion: params.protocolVersion, hostInfo: { name: "test", version: "1" },
-          hostCapabilities: { serverTools: {}, ...capabilities }, hostContext: { locale: "en-US" },
+          hostCapabilities: { serverTools: {}, ...capabilities }, hostContext: { locale: "en-US", displayMode: "fullscreen" },
         } : params.name === "iris_app_open" ? {
           content: [], structuredContent: { ok: true, data: settings
-            ? makeCurrentOpenReply({ vaultEpoch: 3, settingsRevision: 4 })
+            ? makeCurrentOpenReply({ vaultEpoch: 3, settingsRevision: 4, hostClient, capabilities: { settings: true, fileView: !codex },
+              ...(codex && { surface: aux ? "thread" : "global" }) })
             : makeLegacyOpenReply("0.2.5") },
         } : params.name === "iris_app_settings" ? {
           content: [], structuredContent: { ok: true, data: {
@@ -107,15 +116,16 @@ test("self-contained app opens Folders at the current conversation in aux and th
           } },
         } : params.name === "iris_app_consumption" ? (settings ? {
           content: [], structuredContent: { ok: true, data: makeConsumptionReply({ epoch: "fixture", seq: 0, history: [] }) },
-          _meta: { "antigravity.google/conversation_id": "A" },
+          _meta: { "antigravity.google/conversation_id": "A", "iris/client": hostClient },
         } : { content: [], isError: true }) : {
           content: [], structuredContent: { ok: true, data: {
             total: 1, conversationScoped: scope === "conversation", nextOffset: null,
-            ...(!aux && { groupCounts: { projects: 1, conversations: 0, unlinked: 0 } }),
-            breadcrumbs: [{ nodeId: "root", name: "图片资料库", kind: "root" }],
+            ...(!aux && { groupCounts: { clients: 1, conversations: 0, unlinked: 0 } }),
+            breadcrumbs: [{ nodeId: "root", name: "图片资料库", kind: "root" }, ...(aux ? [hostNode] : [])],
             items: [aux
               ? { ...cover, title: "<unsafe>", noteStatus: "none" }
-              : { nodeId: "p", kind: "project", group: "projects", name: "<unsafe>", count: 1, covers: [cover] }],
+              : { nodeId: "p", kind: "client", group: "clients", nameKey: "client", client: "<unsafe>",
+                name: "<unsafe>", count: 1, covers: [cover] }],
           } },
         };
         // postMessage creates records in the receiver's realm, not the host's.
@@ -141,7 +151,7 @@ test("self-contained app opens Folders at the current conversation in aux and th
     class Observer { observe() {} disconnect() {} }
     const context = createContext({
       window: { parent, addEventListener(name, fn) { if (name === "message") listener = fn; }, removeEventListener() {} },
-      document, IntersectionObserver: Observer, ResizeObserver: Observer, requestAnimationFrame() {},
+      document, IntersectionObserver: Observer, ResizeObserver: Observer, MutationObserver: Observer, requestAnimationFrame() {},
       URL, AbortController, AbortSignal, TextEncoder, TextDecoder, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
     }, { codeGeneration: { strings: false, wasm: false } });
     const parseFrame = runInContext("JSON.parse", context);
@@ -265,7 +275,7 @@ test("production staging copies only explicitly listed packages, modules and the
   assert.equal(fs.existsSync(vault), false);
 });
 
-test("dual handshake rejects broken ordinary and App replies before publication", t => {
+test("staging rejects broken ordinary, Antigravity and Codex replies before publication", t => {
   const { tmp, target, vault } = fixture(t);
   deployRuntime(root, target, vault);
   const source = path.join(tmp, "source");
@@ -284,6 +294,10 @@ test("dual handshake rejects broken ordinary and App replies before publication"
     ["if (r.id === 2 && r.result.tools.length > 6) r.result.tools.find(t => t.name === 'iris_app_open').inputSchema = {}", /app entrypoints/],
     ["if (r.id === 5 && r.result) r.result.structuredContent.extra = 'x'.repeat(512)", /iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result.structuredContent.data.capabilities", /iris_app_open/],
+    ["if (r.id === 5 && r.result) delete r.result.structuredContent.data.hostClient", /2025-11-25: iris_app_open/],
+    ["if (r.id === 5 && r.result) r.result.structuredContent.data.capabilities.fileView = false", /2025-11-25: iris_app_open/],
+    ["if (r.id === 5 && r.result) r.result.structuredContent.data.capabilities.fileView = true", /2026-07-28: iris_app_open/],
+    ["if (r.id === 5 && r.result) r.result.structuredContent.data.hostClient = 'agy'", /2026-07-28: iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/prewarm']", /iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/prewarm-result']", /iris_app_open/],
     ["if (r.id === 5 && r.result) delete r.result._meta['agy-iris/governance']", /iris_app_open/],

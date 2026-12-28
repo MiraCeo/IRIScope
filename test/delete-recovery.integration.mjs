@@ -27,8 +27,8 @@ const steps = ["Intent", "Thumbs", "Crops", "Index", "Generation", "Blob", "Note
 function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-delete-")));
   const vaultDir = path.join(home, "vault"), configPath = path.join(home, "prefs", "config.json");
-  const configOptions = { home, env: {}, legacyDir: path.join(home, "legacy"), vaultDir, configPath };
-  const env = { HOME: home, USERPROFILE: home, AGY_IRIS_CONFIG: configPath, AGY_IRIS_VAULT: vaultDir, IRIS_APP_HTML: "" };
+  const configOptions = { home, env: {}, vaultDir, configPath };
+  const env = { HOME: home, USERPROFILE: home, IRIS_CONFIG: configPath, IRIS_VAULT: vaultDir, IRIS_APP_HTML: "" };
   const old = Object.entries(env).map(([key]) => [key, process.env[key]]);
   Object.assign(process.env, env);
   t.after(() => {

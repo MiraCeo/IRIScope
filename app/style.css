@@ -143,8 +143,8 @@ option { color:var(--fg); background:var(--panel); }
 }
 #facets[data-above=true], #facets[data-above=true] #filters { top:auto; bottom:44px; }
 #filter-toggle[aria-expanded=true], #filter-toggle.active, #search-open.active { color:var(--accent); background: var(--tint); }
-#trail, #scan, #unresolved, #all-in-thread { font-size:13px; color:var(--muted); }
-#unresolved, #all-in-thread { margin-bottom:8px; text-align:left; }
+#trail, #scan, #unresolved { font-size:13px; color:var(--muted); }
+#unresolved { margin-bottom:8px; text-align:left; }
 #trail > * { margin-top:8px; }
 #search-scope { margin-left:auto; flex:none; }
 #stop, #search-scope button { min-height:24px; font-size:12px; padding:2px 7px; }
@@ -160,9 +160,8 @@ option { color:var(--fg); background:var(--panel); }
 #crumbs { min-width:0; gap:2px; }
 #crumbs button { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--fg); padding:3px 6px; }
 #crumbs [aria-current] { font-weight:550; }
+#crumbs button:nth-child(2):not([aria-current]) { flex-shrink:4; }
 #crumbs button:hover { background:var(--hover); }
-#all-in-thread { color:var(--accent); }
-#all-in-thread:hover { text-decoration:underline; }
 #scan { height:28px; margin-top:5px; font-size:12px; white-space:nowrap; }
 #checked { overflow:hidden; text-overflow:ellipsis; }
 #stop { flex:none; }
@@ -301,6 +300,21 @@ body[data-surface=aux_pane] #capture { margin-bottom:10px; }
   #nav { gap:0; }
   #crumbs:lang(en) { font-size:11px; }
   #crumbs button { padding-inline:2px; }
+}
+@container gallery (width < 420px) {
+  /* Two compact lines keep the host and session legible beside the root
+     icon without taking another row from the photo grid. */
+  #crumbs:has(> button:nth-child(3)) {
+    position:relative; flex:1; flex-direction:column; align-items:stretch;
+    gap:0; font-size:0; line-height:0;
+    & > button:first-child { position:absolute; top:0; left:0; }
+    & > button:not(:first-child,.alias-rename) {
+      font-size:11px; line-height:14px; padding:0 1px; text-align:left;
+    }
+    & > button:nth-child(2) { color:var(--muted); }
+    &:has(.alias-rename) { padding-right:24px; }
+    & > .alias-rename { position:absolute; top:0; right:0; width:24px; }
+  }
 }
 @media(width < 640px) {
   :root { --work-height:calc(100dvh - 82px); --r:10px; }

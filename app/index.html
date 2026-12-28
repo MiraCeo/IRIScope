@@ -26,7 +26,7 @@
       </div>
     </div>
     <div id="update-notice" class="wrap" role="status" hidden>
-      <span>IRIS Vault 已更新，请重启 Antigravity 以加载匹配的 MCP 服务。</span>
+      <span>IRIS Vault 已更新，请重启宿主以加载匹配的 MCP 服务。</span>
       <button class="btn icon-only" id="dismiss-update" aria-label="关闭通知" title="关闭通知">×</button>
     </div>
   </header>
@@ -87,7 +87,7 @@
           <div id="address" data-icon="folder"><div id="crumbs"></div></div>
         </nav>
         <div class="switch" id="search-scope" role="group" aria-label="搜索范围" hidden>
-          <button id="local">此项目</button><button id="world">全部图片</button>
+          <button id="local">此宿主</button><button id="world">全部图片</button>
         </div>
       </div>
       <div id="scan" role="status" hidden>
@@ -96,7 +96,6 @@
       </div>
       <div id="gallery-scroll">
         <div id="unresolved" hidden></div>
-        <button class="link" id="all-in-thread" hidden></button>
         <div id="images" data-layout="grid"></div>
         <div id="empty" hidden></div>
         <nav id="pages" aria-label="图库翻页" hidden>
@@ -176,7 +175,7 @@
                 <button type="button" id="vault-copy" class="btn icon-only" data-icon="copy" aria-label="复制资料库路径" title="复制资料库路径" disabled></button>
               </div>
             </div>
-            <p id="vault-override" hidden>AGY_IRIS_VAULT 已指定资料库，目录只读。</p>
+            <p id="vault-override" hidden>IRIS_VAULT 已指定资料库，目录只读。</p>
             <div id="vault-switch-form">
               <label for="vault-dir">资料库目录</label>
               <div class="vault-input-row">

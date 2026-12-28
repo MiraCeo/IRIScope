@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { tryThumbLock } from "../src/cache-maintenance.mjs";
 import { consumption, conversationField } from "../src/consumption.mjs";
-import { MAX_HISTORY_BYTES, effectiveClearEpoch, historyIdentity } from "../src/conversation-history.mjs";
+import { getHistoryConversation, historySessionKey, MAX_HISTORY_BYTES, effectiveClearEpoch, historyIdentity } from "../src/conversation-history.mjs";
 import { createMcpHandler } from "../src/mcp-server.mjs";
 import { IrisVault } from "../src/vault.mjs";
 import { runNode } from "./run-node.mjs";
@@ -49,7 +49,7 @@ function session(t) {
   const peer = async message => {
     const input = [init, ready, message].map(row => JSON.stringify(row)).join("\n") + "\n";
     const entry = fileURLToPath(new URL("../src/mcp-entry.mjs", import.meta.url));
-    const output = await runNode(home, [entry], input, { ...process.env, AGY_IRIS_VAULT: root, AGY_IRIS_CONFIG: configPath });
+    const output = await runNode(home, [entry], input, { ...process.env, IRIS_VAULT: root, IRIS_CONFIG: configPath });
     const result = content(JSON.parse(output.trim().split("\n").at(-1)));
     assert.equal(result.ok, true, JSON.stringify(result.error));
     return result.data;
@@ -68,7 +68,7 @@ test("only confirmed pointers survive a stdio restart; epoch and pending queue c
   await (await staged("A", "iris_crop", { ref: sha256, boxes: [{ ...roi, label: "private" }] })).confirmDelivery();
   const disk = read();
   assert.equal(disk.revision, 3);
-  assert.equal(disk.conversations.get("A").entries.length, 2);
+  assert.equal(getHistoryConversation(disk, "A").entries.length, 2);
   assert.doesNotMatch(fs.readFileSync(file, "utf8"), /private|\.png|blobPath|label|startedSeq|persisted/);
   assert.ok(local("A").every(entry => entry.persisted));
   const here = (await app(poll("A"))).data;
@@ -78,7 +78,7 @@ test("only confirmed pointers survive a stdio restart; epoch and pending queue c
   assert.deepEqual(fresh.consumed, [null, null]);
   assert.deepEqual(fresh.history, here.history);
   assert.deepEqual(fresh.history.map(({ sha256, region, consumedAt }) => ({ sha256, region, consumedAt })),
-    disk.conversations.get("A").entries);
+    getHistoryConversation(disk, "A").entries);
 });
 
 test("peer clears fence in-flight confirms, including empty history, but never cancel pending queue credits", async t => {
@@ -123,7 +123,7 @@ test("current clear hides only its host; corrupt storage falls back locally and 
   });
   assert.deepEqual((await app(poll("A"))).data, { ...before, history: [] });
   assert.deepEqual(local("A"), []);
-  assert.deepEqual([...read().conversations.keys()], ["B"]);
+  assert.deepEqual([...read().conversations.values()].map(row => row.conversationId), ["B"]);
   fs.writeFileSync(file, "{");
   assert.equal((await app(poll("B"))).data.history.length, 1);
   assert.deepEqual((await app(poll("A"))).data.history, []);
@@ -274,7 +274,7 @@ test("4 MiB publication cap evicts whole oldest rows and never reports them pers
   const { persisted } = append(batches);
   const bytes = fs.statSync(file).size;
   assert.ok(bytes <= MAX_HISTORY_BYTES && bytes > MAX_HISTORY_BYTES - 20000);
-  const kept = [...read().conversations.keys()];
+  const kept = [...read().conversations.values()].map(row => row.conversationId);
   assert.ok(kept.length > 0 && kept.length < batches.length);
   assert.deepEqual(kept, batches.reverse().slice(0, kept.length).map(b => b.conversationId));
   assert.deepEqual(persisted.map(b => b.conversationId), kept);
@@ -289,7 +289,7 @@ test("escaped conversation IDs can exhaust the byte budget before the marker cou
   assert.equal(clear("current", id(509)).revision, 2);
   const disk = read();
   assert.ok(fs.statSync(file).size <= MAX_HISTORY_BYTES);
-  assert.equal(disk.clearedConversations.has(id(0)), false);
+  assert.equal(disk.clearedConversations.has(historySessionKey("agy", id(0))), false);
   assert.equal(effectiveClearEpoch(disk, id(0)), 1);
   assert.equal(effectiveClearEpoch(disk, id(509)), 510);
 });
@@ -325,7 +325,7 @@ for (const [step, committed] of [
     assert.equal(ingest(), sha256);
     const current = read();
     assert.equal(current.revision, committed ? 2 : 1);
-    assert.equal(current.conversations.has("b"), !committed);
-    assert.deepEqual(current.conversations.get("a").entries, committed ? [item(1)] : [{ ...pointer, region: null }, item(1)]);
+    assert.equal(!!getHistoryConversation(current, "b"), !committed);
+    assert.deepEqual(getHistoryConversation(current, "a").entries, committed ? [item(1)] : [{ ...pointer, region: null }, item(1)]);
   });
 }

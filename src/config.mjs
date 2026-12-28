@@ -11,14 +11,13 @@ import { HISTORY_FILE, historyIdentity } from "./conversation-history.mjs";
 import { GENERATIONS_FILE } from "./governance.mjs";
 import { diagnoseLogs } from "./operation-log.mjs";
 import {
-  TRANSIENT_FS_CODES, atomicWriteFile, captureOwnedLockId, captureParentId, checkNode, dirIdentityState, physicalKey,
+  TRANSIENT_FS_CODES, atomicWriteFile, captureOwnedLockId, captureParentId, dirIdentityState, physicalKey,
   physicalRoot, retryTransient, scheduleUnlockRetry, sleepSync, syncDirectory, verifyOwnedLockDir,
 } from "./shared.mjs";
 import { IrisVault } from "./vault.mjs";
 
-const defaultVault = home => path.join(home, ".agy-iris-vault");
+const defaultVault = home => path.join(home, ".iris-vault");
 export const DEFAULT_VAULT_DIR = defaultVault(os.homedir());
-const LEGACY_DIR = "D:\\agy-iris-vault";
 const PLUGIN_DIR = fileURLToPath(new URL("../", import.meta.url));
 const MAX_BYTES = 64 * 1024;
 const initial = { schemaVersion: 1, revision: 0, locale: "auto", hoverDwellMs: 400 };
@@ -33,7 +32,7 @@ const MANAGED_ENTRIES = new Set(["index.json", GENERATIONS_FILE, ALIASES_FILE, H
 const lstat = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const error = (code, message, cause) => Object.assign(new Error(message, { cause }), { code });
-const invalid = cause => error("CONFIG_INVALID", "Invalid or unavailable IRIS configuration; check AGY_IRIS_CONFIG.", cause);
+const invalid = cause => error("CONFIG_INVALID", "Invalid or unavailable IRIS configuration; check IRIS_CONFIG.", cause);
 
 function absolute(value) {
   if (typeof value !== "string" || !path.isAbsolute(value) || /[\x00-\x1f\ud800-\udfff]/u.test(value)) return false;
@@ -59,8 +58,7 @@ function safeDirectory(dir) {
   return physicalRoot(dir);
 }
 
-function context({ env = process.env, home = os.homedir(), platform = process.platform, legacyDir = LEGACY_DIR,
-  vaultDir, configPath = env.AGY_IRIS_CONFIG ?? path.join(home, ".agy-iris", "config.json"),
+function context({ env = process.env, home = os.homedir(), vaultDir, configPath = env.IRIS_CONFIG ?? path.join(home, ".iris", "config.json"),
   pluginDir = PLUGIN_DIR, lockTimeoutMs = 2000, recover = false } = {}) {
   try {
     if (!absolute(configPath) || !path.basename(configPath) || /[\\/]$/.test(configPath) ||
@@ -68,9 +66,9 @@ function context({ env = process.env, home = os.homedir(), platform = process.pl
     configPath = path.join(safeDirectory(path.dirname(configPath)), path.basename(configPath));
   } catch (e) { throw invalid(e); }
   return {
-    configPath, legacyDir: platform === "win32" ? legacyDir : null, pluginDir, lockTimeoutMs, recover,
-    defaultDir: defaultVault(home), override: vaultDir || env.AGY_IRIS_VAULT,
-    overrideSource: vaultDir ? "explicit" : env.AGY_IRIS_VAULT ? "env" : null,
+    configPath, pluginDir, lockTimeoutMs, recover,
+    defaultDir: defaultVault(home), override: vaultDir || env.IRIS_VAULT,
+    overrideSource: vaultDir ? "explicit" : env.IRIS_VAULT ? "env" : null,
   };
 }
 
@@ -119,13 +117,12 @@ function preferences({ configPath }) {
   return doc === initial ? initial : validate(doc);
 }
 
-// Installer protection is read-only. In particular, never probe D: or make a
-// first-run decision while staging or replacing a plugin.
+// Installer protection is read-only.
 export function deploymentPaths(options) {
   const ctx = context(options), { vaultDir } = preferences(ctx);
   return {
     configPath: ctx.configPath, root: path.resolve(ctx.override || vaultDir || ctx.defaultDir),
-    configuredRoot: vaultDir, legacyRoot: vaultDir ? undefined : ctx.legacyDir ?? undefined,
+    configuredRoot: vaultDir,
   };
 }
 
@@ -194,26 +191,10 @@ function assertConfigBoundary(ctx, ...roots) {
 
 function precheckBoundaries(ctx, extra = []) {
   const roots = [ctx.override, ctx.defaultDir, ...extra];
-  let doc;
   try {
-    doc = preferences(ctx);
-    if (doc.vaultDir) roots.push(doc.vaultDir);
+    const { vaultDir } = preferences(ctx);
+    if (vaultDir) roots.push(vaultDir);
   } catch { /* broken config will be reported by snapshot() */ }
-  if (doc && shouldAdopt(ctx, doc)) {
-    let candidate;
-    try {
-      if (lstat(ctx.legacyDir)) {
-        candidate = safeDirectory(ctx.legacyDir);
-        if (inspect(candidate, true) === "existing") roots.push(candidate);
-      }
-    } catch (e) {
-      // Even a damaged archive must be protected before mkdir. Never treat
-      // a rejected junction as a candidate (or follow it to the config).
-      if (candidate) roots.push(candidate);
-      else if (!ctx.recover) throw legacyError(ctx.legacyDir, e);
-      // In recovery mode resolveState reports the unsafe legacy directory.
-    }
-  }
   assertConfigBoundary(ctx, ...roots);
 }
 
@@ -374,7 +355,7 @@ function hasUploadEvidence(dir) {
   return false;
 }
 
-function inspect(root, legacy = false) {
+function inspect(root) {
   if (!lstat(root)) return "missing";
   const names = new Set(fs.readdirSync(root).map(physicalKey));
   if (!names.size) return "empty";
@@ -398,7 +379,6 @@ function inspect(root, legacy = false) {
       Boolean(lstat(path.join(vault.logsDir, "iris.1.jsonl"))) ||
       Boolean(lstat(path.join(vault.logsDir, ".writer.lock")));
     if (hasIrisEvidence) throw new Error("Unrecognized files alongside IRIS archive data");
-    if (legacy) return "unrelated";
     throw new Error("Not an IRIS vault");
   }
   checkVaultStructure(root);
@@ -409,12 +389,6 @@ function inspect(root, legacy = false) {
   const pendingFiles = vault.pendingFiles();
   for (const file of pendingFiles) vault.readIntent(file);
   if (pendingFiles.length) return "existing";
-  if (legacy && names.size === 1 && names.has("logs")) {
-    const reserved = new Set(["iris.jsonl", "iris.1.jsonl", ".writer.lock"]);
-    const entries = fs.readdirSync(vault.logsDir, { withFileTypes: true });
-    if (entries.every(entry => entry.isFile() && !reserved.has(physicalKey(entry.name)) &&
-        checkNode(vault.absPath(path.join(vault.logsDir, entry.name)))?.nlink === 1)) return "unrelated";
-  }
   if (names.has(".uploads") || names.has("logs")) {
     const warnings = [];
     const validEvents = diagnoseLogs(vault, warnings);
@@ -427,13 +401,7 @@ function inspect(root, legacy = false) {
       (stats.activeUploads + stats.expiredUploads + stats.completedUploads) > 0;
     if (hasPositiveEvidence) return "existing";
   }
-  if (legacy) return "unrelated";
   throw new Error("Not an IRIS vault");
-}
-
-function legacyError(dir, cause) {
-  return Object.assign(error("VAULT_INVALID", "Legacy IRIS vault requires recovery: " + dir, cause),
-    { details: { recoveryRequired: true } });
 }
 
 function metadata(ctx, { doc, epoch }, root, source, vaultError) {
@@ -447,32 +415,16 @@ function metadata(ctx, { doc, epoch }, root, source, vaultError) {
   };
 }
 
-const shouldAdopt = (ctx, doc) => ctx.legacyDir && !ctx.override && !doc.vaultDir;
-function resolveState(ctx, state, adopt, forVerify = false) {
-  let { doc } = state;
-  let selected = ctx.override || doc.vaultDir || ctx.defaultDir;
-  let source = ctx.overrideSource || (doc.vaultDir ? "config" : "default");
+function resolveState(ctx, state, forVerify = false) {
+  const { doc } = state;
+  const selected = ctx.override || doc.vaultDir || ctx.defaultDir;
+  const source = ctx.overrideSource || (doc.vaultDir ? "config" : "default");
   let root;
   try {
-    if (shouldAdopt(ctx, doc)) {
-      let candidate;
-      try {
-        if (lstat(ctx.legacyDir)) {
-          candidate = safeDirectory(ctx.legacyDir);
-          if (inspect(candidate, true) === "existing") {
-            selected = candidate;
-            source = "legacy";
-          }
-        }
-      } catch (e) {
-        if (candidate) assertConfigBoundary(ctx, candidate);
-        throw legacyError(ctx.legacyDir, e);
-      }
-    }
     try {
       root = ctx.override ? physicalRoot(selected) : safeDirectory(selected);
     } catch (e) {
-      if (source !== "legacy") assertConfigBoundary(ctx, path.resolve(selected));
+      assertConfigBoundary(ctx, path.resolve(selected));
       throw e;
     }
     assertConfigBoundary(ctx, root);
@@ -487,17 +439,11 @@ function resolveState(ctx, state, adopt, forVerify = false) {
     if (!ctx.override) checkVaultStructure(root);
   } catch (e) {
     if (e.code === "CONFIG_INVALID") throw e;
-    const vaultError = e.code === "VAULT_INVALID" ? e : error("VAULT_INVALID", "IRIS vault unavailable: " + selected, e);
+    const vaultError = e.code === "VAULT_INVALID" ? e : error("VAULT_INVALID", "IRIS vault unavailable; check IRIS_VAULT or the configured path: " + selected, e);
     if (!ctx.recover) throw vaultError;
-    if (e.details?.recoveryRequired) { source = "legacy"; selected = ctx.legacyDir; }
     return metadata(ctx, state, path.resolve(selected), source, vaultError);
   }
-  let dirSyncFailed = false;
-  if (adopt && shouldAdopt(ctx, doc)) {
-    doc = { ...doc, revision: doc.revision + 1, vaultDir: root };
-    ({ dirSyncFailed } = persist(ctx, state, doc));
-  }
-  return { ...metadata(ctx, { ...state, doc }, root, source), ...(dirSyncFailed && { dirSyncFailed: true }) };
+  return metadata(ctx, state, root, source);
 }
 
 export function readVaultEpoch(configPath, options) {
@@ -508,32 +454,23 @@ export function readVaultEpoch(configPath, options) {
 
 export function resolveConfig(options) {
   const ctx = context(options), state = snapshot(ctx);
-  if (!options?.forVerify && options?.adopt !== false && shouldAdopt(ctx, state.doc)) {
-    return locked(ctx, fresh => resolveState(ctx, fresh, true));
-  }
-  return resolveState(ctx, state, false, options?.forVerify);
+  return resolveState(ctx, state, options?.forVerify);
 }
 
 export const configPathOf = options => context(options).configPath;
 
-export function needsAdoption(options) {
-  const ctx = context(options), state = snapshot(ctx);
-  return Boolean(shouldAdopt(ctx, state.doc));
-}
-
 export function withConfigLock(callback, options) {
   const ctx = context(options);
-  return locked(ctx, state => callback(resolveState(ctx, state, options?.adopt ?? true)));
+  return locked(ctx, state => callback(resolveState(ctx, state)));
 }
 
-// A speculative cache write is never an occasion for first-run adoption,
-// journal repair or waiting for Settings. Fence even a completed A→B→A.
+// A speculative cache write is never an occasion for journal repair or waiting for Settings. Fence even a completed A→B→A.
 export function tryPrewarmPublish(bound, options, publish) {
   const ctx = context({ ...options, lockTimeoutMs: 0, recover: false });
   if (physicalKey(ctx.configPath) !== physicalKey(bound.configPath)) return { published: false };
   return locked(ctx, state => {
     if (state.pending || state.epoch !== bound.vaultEpoch) return { published: false };
-    const current = resolveState(ctx, state, false);
+    const current = resolveState(ctx, state);
     if (current.physicalKey === bound.physicalKey && current.overridden === bound.overridden) {
       const out = publish();
       return out && typeof out === "object" ? out : { published: false };
@@ -563,7 +500,7 @@ function preview(dir, ctx, active) {
 
 export function previewVault(vaultDir, options) {
   const ctx = context({ ...options, recover: true });
-  return preview(vaultDir, ctx, resolveState(ctx, snapshot(ctx), false).root);
+  return preview(vaultDir, ctx, resolveState(ctx, snapshot(ctx)).root);
 }
 
 function checkWritable(target, createIfMissing) {
@@ -592,7 +529,7 @@ export function updateConfig(patch, options = {}) {
     const { expectedRevision, vaultDir, createIfMissing } = patch;
     if (expectedRevision !== state.doc.revision) throw error("CONFIG_CONFLICT", "IRIS settings have changed.");
     if (vaultDir !== undefined && ctx.override) throw error("VAULT_OVERRIDDEN", "The vault is overridden.");
-    const current = resolveState(ctx, state, false);
+    const current = resolveState(ctx, state);
     options.beforeUpdate?.(current);
     const doc = { ...state.doc, revision: state.doc.revision + 1 };
     for (const key of preferenceKeys) {

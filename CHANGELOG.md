@@ -1,6 +1,24 @@
 # Changelog
 
-Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Notable changes to [IRIScope](https://github.com/MiraCeo/IRIScope).
+
+## [0.7.0] - 2026-12-28
+
+### Changed
+
+- The product is **IRIScope**. The package, command, Antigravity plugin ID and server name stay `agy-iris`. The store and menu remain **IRIS Vault**.
+- **Breaking configuration change:** defaults are `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` environment variables are recognized. No previous directories are probed or migrated. [Choose the existing vault](docs/guide.md#settings-and-vault-path-resolution) or set `IRIS_VAULT` and `IRIS_CONFIG` explicitly.
+- **IRIScope UI** now opens **Library → Host → Session**, including single-host libraries. Projects remain filters and album groups. Folder navigation, search and Details distinguish sessions with identical IDs across hosts.
+- Aliases, Sent history, watermarks, uploads and crop evidence use `(client, conversationId)`. Vault v1 originals and notes remain shared. Antigravity-only companion files stay readable by older versions; mixed-host rows need a multi-host reader.
+
+### Added
+
+- A Host Adapter for Antigravity and Codex, MCP `2026-07-28` negotiation and shared model profiles. IRIS Core stays independent of host APIs. All 6 model and 15 App-only tool input schemas and both runtime dependencies are unchanged.
+- Upgrade coverage through v0.6.5: 35 manifest releases, 24 vault writers and 109 cases including pre-manifest migration and rollback.
+
+### Fixed
+
+- The UI resolves the host surface before starting the gallery. Fullscreen alone no longer implies a view. A hidden or initially zero-size viewer waits for usable dimensions and preserves manual zoom and pan when it returns.
 
 ## [0.6.5] - 2026-12-28
 
@@ -9,7 +27,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 - Zoom and drag through observation boxes; click a badge or a tiny box to select its note. **Delete record** now sits at the bottom of **Info & Notes**. Narrow gallery search separates Back from Clear.
 - **Health & Logs** filters loaded activity by keyword, shows cache cleanup totals and requires a separate confirmation to clear all sent history.
 - Settings hides the switch form for externally selected vaults. A busy queue leaves the path visible with a **Back to gallery** shortcut.
-- The App regression budget is 320 KiB. Upgrade tests cover 34 managed releases through v0.6.4 and 23 vault writers (105 cases). No changes to tool schemas, runtime dependencies or storage formats.
 
 ## [0.6.4] - 2026-12-28
 
@@ -17,7 +34,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 - Settings opens on **Display** in both the side pane and full page. The gallery keeps controls and navigation on two rows; below 440px, open Search with the magnifier or `/`.
 - Switch between **Original**, **Region** and **Model view**. Zoom with the wheel or double-click, and hold Space to pan while selecting. **Info & Notes** groups image specs and source records, with a new **Copy SHA** action.
-- Historical upgrade tests cover 33 managed releases through v0.6.3 and 22 vault writers (101 cases). Tool schemas, dependencies and storage formats are unchanged.
 
 ## [0.6.3] - 2026-12-28
 
@@ -26,10 +42,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 - [`agy-iris clip`](docs/guide.md#clipboard-shortcuts) archives a bitmap or 1–20 local image files on demand. UNC paths and remote URIs count as failures. It skips previews by default; `--overview` accepts up to 3 items.
 - `--format json|ref|path|markdown` prints a report, short IDs, original paths or Inline Verification Cards. Bind `agy-iris clip --format markdown --copy` to a Windows shortcut, macOS Shortcuts action or Linux window manager key. A card displays the local original without counting as a new read.
 - `--copy` writes only after full success (paths for JSON). Windows and macOS check for `CLIPBOARD_CHANGED`; Linux uses the capture backend. Exit `0` means success; partial results and copy failures exit `1` without undoing commits. Health & Log now filters clipboard operations without logging clipboard contents or paths.
-
-### Changed
-
-- The upgrade matrix covers 32 managed releases through v0.6.2 and 21 vault writers (97 cases). Runtime dependencies, tool schemas, Vault v1 and `config.json` v1 are unchanged.
 
 ### Fixed
 
@@ -41,8 +53,7 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 - Full-page Health & Log shows warnings first, with live cache meters, protected crop slots and upload diagnostics. Narrow or short windows use keyboard-accessible tabs. Verification opens errors and leaves warnings collapsed, with counts for both.
 - Side-pane Settings opens with Display and keeps Vault and Cache one jump away. Copy the active vault path even when a launch override locks it. Settings reads cache limits without fetching health statistics or logs.
-- The new side-pane **Clarity first (4L)** grid keeps large cards once two fit. **Balanced (5M)** remains the default. Only the App settings tool accepts the new `gridSizeAux: "auto-4l"` value. Before downgrading to v0.6.1 or earlier, switch it back to `"medium"`, `"small"` or `"large"`.
-- The single-file App limit is 295 KiB. The upgrade matrix includes v0.6.1 (93 cases). Tool counts remain at six model tools and 15 App tools. Runtime dependencies, Vault v1 and `config.json` v1 are unchanged.
+- The new side-pane **Clarity first** grid keeps large cards once two fit. **Balanced** remains the default. Only the App settings tool accepts the new `gridSizeAux: "auto-4l"` value. Before downgrading to v0.6.1 or earlier, switch it back to `"medium"`, `"small"` or `"large"`.
 
 ### Fixed
 
@@ -56,7 +67,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 - Sent cards distinguish full images, individual regions and mixed reads. Re-adding keeps Sent open; numbered outlines let you revisit regions without queuing them.
 - Empty searches keep the upload strip compact. Queue and Sent share one height. The gallery adapts its toolbar, list columns and default side-pane grid to the space available.
 - Details switches between Canvas and Info & Notes in narrow panes. Model view updates the preview and prompt together, even when you switch back before a request finishes.
-- The single-file App limit is 275 KiB. The upgrade matrix now includes v0.6.0 (89 cases). Tool schemas, runtime dependencies, Vault v1 and settings are unchanged.
 
 ## [0.6.0] - 2026-12-27
 
@@ -64,7 +74,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 - The single-file App now uses a dependency-free MCP Apps client. The browser build excludes the SDK, Zod and all other vendor code instead of rewriting dependencies. The release size limit drops from 436 KiB to **270 KiB**.
 - Fast tests compare JSON-RPC messages with the pinned official SDK and cover reconnection, progress, cancellation and asynchronous result validation.
-- The 85 historical upgrade cases now include v0.5.9. The UI, Vault v1, settings, runtime dependencies and all 6 model and 15 App tools are unchanged.
 
 ## [0.5.9] - 2026-12-27
 
@@ -76,7 +85,7 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 ### Changed
 
-- Run `npm test` for fast checks, `npm run test:integration` for integration, `npm run test:upgrade` for historical upgrades or `npm run test:all` for all three. Each of six CI jobs runs the suites separately. The 81 upgrade cases cover 28 installer releases, 17 releases each for governance, recovery and rollback, and two v0.1.2 cases.
+- Run `npm test` for fast checks, `npm run test:integration` for integration, `npm run test:upgrade` for historical upgrades or `npm run test:all` for all three. Each of six CI jobs runs the suites separately.
 - Staged packages keep only the `test`, `mcp` and `cli` scripts. Vault v1, settings, runtime dependencies and all 21 tools remain compatible.
 
 ## [0.5.8] - 2026-12-27
@@ -95,9 +104,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 ### Changed
 
 - **Memory use:** Local files over 4 MiB now stream through SHA-256. The App limits catalog and browsing snapshot caches by count and estimated size.
-- **Whole-image packing:** `grid:"pack"` now rejects images that do not support pixel operations instead of returning them as standalone paths.
-- **Compatibility:** Upgrades from v0.5.6 (`ee336bd`) preserve Vault v1, settings, runtime dependencies and all 6 model and 15 App tools.
-- **App bundle:** Only the embedded version changed. `assets/app.html` is **445,495 B (435.05 KiB)** with `Other vendor: 0 B`.
 
 ## [0.5.6] - 2026-12-27
 
@@ -109,8 +115,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 ### Changed
 
 - **Wide images and long strips:** Automatic folding now considers canvas fill and scale gain, with up to six strips. Equal-cell sheets can also fold wide previews. Folds remain navigation only.
-- **Compatibility:** Upgrades from v0.5.5 (`5815971`) keep Vault v1, settings, dependencies and all 6 model and 15 App tools. Only `iris_overview` and `iris_app_image` gain an optional `focusBoxes` field.
-- **App bundle:** `assets/app.html` is **445,495 B (435.05 KiB)** with `Other vendor: 0 B`.
 
 ## [0.5.5] - 2026-12-27
 
@@ -121,8 +125,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 ### Changed
 
 - **Sent history:** With a valid host conversation, confirmed lossless `iris_sheet` reads using explicit `refs` and `grid:"pack"` count once per image, including eligible standalone originals. Browsing and equal-cell previews never clear queued items or add to Sent.
-- **Deployment:** The runtime includes `src/pack-grouping.mjs`. Upgrades from v0.5.4 (`043594b`) preserve Vault v1, runtime dependencies and all 6 model and 15 App tool input schemas.
-- **App bundle:** `assets/app.html` is **442,499 B (432.13 KiB)** with `Other vendor: 0 B`.
 
 ### Fixed
 
@@ -138,21 +140,17 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 ### Changed
 
 - **Cache and logs:** Sheets share the crop budget. Deleting any image clears all managed multi-image sheets and their checksums. Sheet diagnostics omit image references, paths and titles.
-- **Compatibility:** Six model tools and 15 App-only tools (21 total). All 20 existing input schemas, Vault v1 and runtime dependencies are unchanged. Managed upgrade coverage includes v0.5.3 (`1dcc75d`).
-- **App bundle:** Only the embedded version changed. `assets/app.html` is **438,608 B (428.33 KiB)** with `Other vendor: 0 B`.
 
 ## [0.5.3] - 2026-12-27
 
 ### Added
 
 - **Request-based crop IDs:** `iris_crop` returns `idMode: "request-v1"` and a `readId` for every packed or standalone tile. Box or grid cell `#i` becomes `#i.1`, `#i.2`, … when split. Headers print the request ID at twice the size when space permits. `slot` still restarts on each sheet. Compact replies prioritize `dst` for tiles too narrow to print an ID.
-- **Note coverage (`verifiedScope` V1):** Single-image `iris_inspect` and `iris_note` reads and write receipts report `none`, `partial`, `full` or `unknown` for the note’s 1:1 claims. An exact rectangle union counts overlaps once. This is independent of `cropEvidence`. Batch inspection omits scope for verified items. The three `noteStatus` values and automatic preview rules are unchanged.
+- **Note coverage (`verifiedScope` v1):** Single-image `iris_inspect` and `iris_note` reads and write receipts report `none`, `partial`, `full` or `unknown` for the note’s 1:1 claims. An exact rectangle union counts overlaps once. This is independent of `cropEvidence`. Batch inspection omits scope for verified items. The three `noteStatus` values and automatic preview rules are unchanged.
 
 ### Changed
 
 - **Reading-Order Packing 2.0:** Crop sheets prefer request order, balance page breaks and use the widest fitting spacing tier. The compact MaxRects layout remains the fallback if ordered packing would increase the number of outputs or distinct files. Packed cache keys use `pk2`; native crops retain their existing keys.
-- **Deployment and compatibility:** The runtime includes `src/verified-scope.mjs`. Upgrade coverage now includes v0.5.2 (`c702ec2`) with its history module. Vault v1 and all input schemas for the five model tools and 15 App-only tools are unchanged.
-- **App bundle:** Only the embedded version changed. `assets/app.html` is **438,608 bytes (428.328125 KiB)**, below the **436 KiB** cap, with `Other vendor: 0 B`.
 
 ## [0.5.2] - 2026-12-26
 
@@ -163,7 +161,6 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 ### Changed
 
-- **Smaller App bundle (Tier 2):** Build-time pruning of unused MCP SDK and Zod code reduced the single-file App from **471.97 KiB to 427.6 KiB**. The integrated bundle with shared receipt validation, focus recovery and bilingual recovery messages is **428.33 KiB**, below the **436 KiB** regression cap. Runtime validation and dependency versions are unchanged.
 - **Verification and upgrades:** Read-only `verify` warns on malformed history (`HISTORY_INVALID`) without rewriting it. Only an explicit vault-wide clear can reset a malformed regular file. Deployment includes the new history module, checks all five governance capabilities and protects the history file. Upgrade tests now include v0.5.1 without a Vault v1 migration.
 
 ## [0.5.1] - 2026-12-26
@@ -183,8 +180,8 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 ### Added
 
-- **1:1 crop sheets:** By default, `iris_crop` packs two or more boxes or tiles onto PNG sheets up to 2000 × 2000 px using 2D MaxRects-BSSF. External `#1`, `#2`, … headers leave source pixels untouched. Each sheet’s `packedRegions` maps slots to original rectangles, which count separately toward `cropEvidence`. Set `pack: false` for individual PNGs. The CLI accepts `--pack` and `--no-pack`.
-- **Crop byte budget:** `AGY_IRIS_MAX_CROP_BYTES` defaults to 256 MiB for managed PNGs and checksums, alongside the 120-file limit. Settings and Health & Log show the effective limits and their sources read-only.
+- **1:1 crop sheets:** By default, `iris_crop` packs two or more boxes or tiles onto PNG sheets up to 2000 × 2000 px using MaxRects-BSSF. External `#1`, `#2`, … headers leave source pixels untouched. Each sheet’s `packedRegions` maps slots to original rectangles, which count separately toward `cropEvidence`. Set `pack: false` for individual PNGs. The CLI accepts `--pack` and `--no-pack`.
+- **Crop byte budget:** The byte limit defaults to 256 MiB for managed PNGs and checksums, alongside the 120-file limit. Settings and Health & Log show the effective limits and their sources read-only.
 
 ### Changed
 
@@ -338,7 +335,7 @@ Notable changes to [agy-iris](README.md), following [Keep a Changelog](https://k
 
 ### Added
 
-- Background pre-warming of overviews and 1:1 selections after the host accepts an attachment. It uses only free cache slots and can be disabled with `AGY_IRIS_PREWARM=0`.
+- Background pre-warming of overviews and 1:1 selections after the host accepts an attachment. It uses only free cache slots and can be disabled in the server environment.
 - CI on Windows, macOS and Linux to run the test suite, simulate installation and compare App builds byte for byte.
 
 ### Changed
@@ -358,7 +355,7 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 ### Changed
 
-- Adopted `~/.agy-iris-vault` as the cross-platform default, with a one-time check for an existing legacy vault on Windows.
+- Introduced a cross-platform default directory with a Windows discovery step, removed in v0.7.0.
 
 ## [0.2.5] - 2026-12-24
 
@@ -469,41 +466,42 @@ First public open-source release, licensed under [MIT](LICENSE).
 
 - Serialized vault writes with a lock and provided `verify` and `rebuild-index` for non-destructive checks and recovery.
 
-[0.6.5]: https://github.com/MiraCeo/agy-iris/compare/v0.6.4...v0.6.5
-[0.6.4]: https://github.com/MiraCeo/agy-iris/compare/v0.6.3...v0.6.4
-[0.6.3]: https://github.com/MiraCeo/agy-iris/compare/v0.6.2...v0.6.3
-[0.6.2]: https://github.com/MiraCeo/agy-iris/compare/v0.6.1...v0.6.2
-[0.6.1]: https://github.com/MiraCeo/agy-iris/compare/v0.6.0...v0.6.1
-[0.6.0]: https://github.com/MiraCeo/agy-iris/compare/v0.5.9...v0.6.0
-[0.5.9]: https://github.com/MiraCeo/agy-iris/compare/v0.5.8...v0.5.9
-[0.5.8]: https://github.com/MiraCeo/agy-iris/compare/v0.5.7...v0.5.8
-[0.5.7]: https://github.com/MiraCeo/agy-iris/compare/v0.5.6...v0.5.7
-[0.5.6]: https://github.com/MiraCeo/agy-iris/compare/v0.5.5...v0.5.6
-[0.5.5]: https://github.com/MiraCeo/agy-iris/compare/v0.5.4...v0.5.5
-[0.5.4]: https://github.com/MiraCeo/agy-iris/compare/v0.5.3...v0.5.4
-[0.5.3]: https://github.com/MiraCeo/agy-iris/compare/v0.5.2...v0.5.3
-[0.5.2]: https://github.com/MiraCeo/agy-iris/compare/v0.5.1...v0.5.2
-[0.5.1]: https://github.com/MiraCeo/agy-iris/compare/v0.5.0...v0.5.1
-[0.5.0]: https://github.com/MiraCeo/agy-iris/compare/v0.4.8...v0.5.0
-[0.4.8]: https://github.com/MiraCeo/agy-iris/compare/v0.4.7...v0.4.8
-[0.4.7]: https://github.com/MiraCeo/agy-iris/compare/v0.4.6...v0.4.7
-[0.4.6]: https://github.com/MiraCeo/agy-iris/compare/v0.4.5...v0.4.6
-[0.4.5]: https://github.com/MiraCeo/agy-iris/compare/v0.4.4...v0.4.5
-[0.4.4]: https://github.com/MiraCeo/agy-iris/compare/v0.4.3...v0.4.4
-[0.4.3]: https://github.com/MiraCeo/agy-iris/compare/v0.4.2...v0.4.3
-[0.4.2]: https://github.com/MiraCeo/agy-iris/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/MiraCeo/agy-iris/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/MiraCeo/agy-iris/compare/v0.3.2...v0.4.0
-[0.3.2]: https://github.com/MiraCeo/agy-iris/compare/v0.3.1...v0.3.2
-[0.3.1]: https://github.com/MiraCeo/agy-iris/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/MiraCeo/agy-iris/compare/v0.2.5...v0.3.0
-[0.2.5]: https://github.com/MiraCeo/agy-iris/compare/v0.2.4...v0.2.5
-[0.2.4]: https://github.com/MiraCeo/agy-iris/compare/v0.2.3...v0.2.4
-[0.2.3]: https://github.com/MiraCeo/agy-iris/compare/v0.2.2...v0.2.3
-[0.2.2]: https://github.com/MiraCeo/agy-iris/compare/v0.2.1...v0.2.2
-[0.2.1]: https://github.com/MiraCeo/agy-iris/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/MiraCeo/agy-iris/compare/v0.1.3...v0.2.0
-[0.1.3]: https://github.com/MiraCeo/agy-iris/compare/v0.1.2...v0.1.3
-[0.1.2]: https://github.com/MiraCeo/agy-iris/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/MiraCeo/agy-iris/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/MiraCeo/agy-iris/tree/v0.1.0
+[0.7.0]: https://github.com/MiraCeo/IRIScope/compare/v0.6.5...v0.7.0
+[0.6.5]: https://github.com/MiraCeo/IRIScope/compare/v0.6.4...v0.6.5
+[0.6.4]: https://github.com/MiraCeo/IRIScope/compare/v0.6.3...v0.6.4
+[0.6.3]: https://github.com/MiraCeo/IRIScope/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/MiraCeo/IRIScope/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/MiraCeo/IRIScope/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/MiraCeo/IRIScope/compare/v0.5.9...v0.6.0
+[0.5.9]: https://github.com/MiraCeo/IRIScope/compare/v0.5.8...v0.5.9
+[0.5.8]: https://github.com/MiraCeo/IRIScope/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/MiraCeo/IRIScope/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/MiraCeo/IRIScope/compare/v0.5.5...v0.5.6
+[0.5.5]: https://github.com/MiraCeo/IRIScope/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/MiraCeo/IRIScope/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/MiraCeo/IRIScope/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/MiraCeo/IRIScope/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/MiraCeo/IRIScope/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/MiraCeo/IRIScope/compare/v0.4.8...v0.5.0
+[0.4.8]: https://github.com/MiraCeo/IRIScope/compare/v0.4.7...v0.4.8
+[0.4.7]: https://github.com/MiraCeo/IRIScope/compare/v0.4.6...v0.4.7
+[0.4.6]: https://github.com/MiraCeo/IRIScope/compare/v0.4.5...v0.4.6
+[0.4.5]: https://github.com/MiraCeo/IRIScope/compare/v0.4.4...v0.4.5
+[0.4.4]: https://github.com/MiraCeo/IRIScope/compare/v0.4.3...v0.4.4
+[0.4.3]: https://github.com/MiraCeo/IRIScope/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/MiraCeo/IRIScope/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/MiraCeo/IRIScope/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/MiraCeo/IRIScope/compare/v0.3.2...v0.4.0
+[0.3.2]: https://github.com/MiraCeo/IRIScope/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/MiraCeo/IRIScope/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/MiraCeo/IRIScope/compare/v0.2.5...v0.3.0
+[0.2.5]: https://github.com/MiraCeo/IRIScope/compare/v0.2.4...v0.2.5
+[0.2.4]: https://github.com/MiraCeo/IRIScope/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/MiraCeo/IRIScope/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/MiraCeo/IRIScope/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/MiraCeo/IRIScope/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/MiraCeo/IRIScope/compare/v0.1.3...v0.2.0
+[0.1.3]: https://github.com/MiraCeo/IRIScope/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/MiraCeo/IRIScope/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/MiraCeo/IRIScope/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/MiraCeo/IRIScope/tree/v0.1.0

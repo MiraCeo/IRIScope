@@ -17,7 +17,7 @@ const legacyModules = ["cli", "headers", "imaging", "mcp-entry", "mcp-server", "
 const modules = [...legacyModules, "config", "app-router", "app-catalog", "app-upload", "app-images", "image-worker",
   "prewarm", "operation-log", "index-query", "timestamp", "pill-source", "consumption", "governance", "conversation-aliases",
   "conversation-history", "crop-evidence", "verified-scope", "cache-maintenance", "canvas-pack", "sheet", "pack-grouping",
-  "diff", "mcp-serializers", "vault-schema", "clipboard"];
+  "diff", "mcp-serializers", "vault-schema", "clipboard", "host-adapter", "model-profiles"];
 const dependencies = ["jpeg-js", "pngjs"]; // Neither package has runtime transitive dependencies.
 const legacyTools = ["iris_crop", "iris_index", "iris_inspect", "iris_note", "iris_overview"];
 const tools = [...legacyTools, "iris_sheet"].sort();
@@ -68,17 +68,16 @@ function destination(source, requested, options) {
   if (contains(source, target) || contains(target, source) || path.dirname(target) === target) {
     throw new Error("Target must be a dedicated plugin directory outside the source tree");
   }
-  // Read preferences, but never probe/adopt a legacy archive or create config
-  // during deployment. Protect the saved path even under a temporary override.
-  const { root, configuredRoot, configPath, legacyRoot } = deploymentPaths(options);
-  function protect(dir, label, physical = canonical(dir)) {
+  // Protect the saved path even under a temporary override, without writing preferences.
+  const { root, configuredRoot, configPath } = deploymentPaths(options);
+  function protect(dir, label) {
+    const physical = canonical(dir);
     if (contains(requested, dir) || contains(dir, requested) || contains(target, physical) || contains(physical, target)) {
       throw new Error("Refusing to install over " + label);
     }
   }
-  protect(path.dirname(configPath), "AGY_IRIS_CONFIG directory");
-  for (const dir of new Set([root, configuredRoot])) if (dir) protect(dir, "AGY_IRIS_VAULT or configured vault");
-  if (legacyRoot) protect(legacyRoot, "legacy vault", legacyRoot);
+  protect(path.dirname(configPath), "IRIS_CONFIG directory");
+  for (const dir of new Set([root, configuredRoot])) if (dir) protect(dir, "IRIS_VAULT or configured vault");
   return target;
 }
 
@@ -358,8 +357,8 @@ function smokeTest(next, tmp, version) {
         cwd: next, stdio: fds, windowsHide: true, timeout: 15_000,
         env: {
           SystemRoot: process.env.SystemRoot, HOME: tmp, USERPROFILE: tmp, TMP: tmp, TEMP: tmp,
-          AGY_IRIS_VAULT: path.join(tmp, "smoke-vault"),
-          AGY_IRIS_CONFIG: path.join(tmp, "smoke-config", "config.json"),
+          IRIS_VAULT: path.join(tmp, "smoke-vault"),
+          IRIS_CONFIG: path.join(tmp, "smoke-config", "config.json"),
         },
       });
       if (result.error) throw result.error;
@@ -375,22 +374,23 @@ function smokeTest(next, tmp, version) {
   }
   const help = run(["src/cli.mjs", "--help"]);
   if (!help.includes("agy-iris v" + version) || !help.includes("Usage:")) throw new Error("Invalid staging CLI help");
-  for (const ui of [false, true]) {
-    checkHandshake(input => run(["src/mcp-entry.mjs"], input), next, version, ui);
+  for (const [protocol, host] of [["2025-03-26", null], ["2025-11-25", "agy"], ["2026-07-28", "codex"]]) {
+    checkHandshake(input => run(["src/mcp-entry.mjs"], input), next, version, protocol, host);
   }
 }
 
-function checkHandshake(run, next, version, ui) {
-  const protocolVersion = ui ? "2025-11-25" : "2025-03-26";
+function checkHandshake(run, next, version, protocolVersion, host) {
+  const ui = host !== null;
   const uri = "ui://iris/app.html";
   const mimeType = "text/html;profile=mcp-app";
   const agy = "com.google.antigravity/ui";
   const capabilities = ui ? { extensions: {
-    "io.modelcontextprotocol/ui": { mimeTypes: [mimeType] }, [agy]: { entrypoints: ["aux_pane", "global"] },
+    "io.modelcontextprotocol/ui": { mimeTypes: [mimeType] },
+    ...(host === "agy" ? { [agy]: { entrypoints: ["aux_pane", "global"] } } : { "openai/ui": {} }),
   } } : {};
   const rpc = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
   const requests = [
-    rpc(1, "initialize", { protocolVersion, capabilities, clientInfo: { name: "install", version } }),
+    rpc(1, "initialize", { protocolVersion, capabilities, clientInfo: { name: host ?? "install", version } }),
     rpc(undefined, "notifications/initialized"),
     rpc(2, "tools/list"),
     rpc(3, "resources/list"),
@@ -448,9 +448,10 @@ function checkHandshake(run, next, version, ui) {
   const points = entry._meta[agy]?.entrypoints;
   check(entry._meta.ui.resourceUri === uri && entry.annotations?.readOnlyHint === true &&
     entry.inputSchema?.type === "object" && JSON.stringify(entry.inputSchema.properties) === "{}" &&
-    !(entry.inputSchema.required?.length) &&
-    Array.isArray(points) && points.length === 2 && points.every(p => p.title === "IRIS Vault") &&
-    points.some(p => p.type === "aux_pane" && p.hideFloatingComposer === true) && points.some(p => p.type === "global"),
+    !(entry.inputSchema.required?.length) && (host === "agy" ?
+      Array.isArray(points) && points.length === 2 && points.every(p => p.title === "IRIS Vault") &&
+      points.some(p => p.type === "aux_pane" && p.hideFloatingComposer === true) && points.some(p => p.type === "global")
+      : !Object.hasOwn(entry._meta, agy)),
     "app entrypoints");
   const resources = replies.get(3).result?.resources;
   const contents = replies.get(4).result?.contents;
@@ -467,6 +468,8 @@ function checkHandshake(run, next, version, ui) {
     open._meta?.["agy-iris/delete-gen"] === 0 &&
     isDeepStrictEqual(governance, { aliases: 1, metadata: 1, delete: 1, cacheClear: 1, historyClear: 1 }) &&
     Buffer.byteLength(JSON.stringify(open.structuredContent)) <= 512 && data?.version === version && data.appProtocol === 1 &&
+    data.hostClient === host && data.capabilities?.fileView === (host === "agy") &&
+    !Object.hasOwn(data, "hostLabel") && !Object.hasOwn(data, "surface") &&
     data.capabilities?.settings === true && Number.isSafeInteger(data.vaultEpoch) && data.vaultEpoch > 0 &&
     Number.isSafeInteger(data.settingsRevision) && data.settingsRevision >= 0 && !Object.hasOwn(data, "vaultDir") &&
     data.conversationId === null && Array.isArray(data.surfaceHints) &&

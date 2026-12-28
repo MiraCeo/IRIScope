@@ -189,7 +189,7 @@ test("Settings rejects invalid display parameters and never repairs corrupt pref
 test("preview never creates, and update revalidates content and hard-link capability", async t => {
   const { opts, home, a, b, ingest, call, expect } = fixture(t);
   const preview = vaultDir => ({ action: "preview", vaultDir });
-  const first = connect({ ...opts, env: { AGY_IRIS_CONFIG: path.join(home, "first", "config.json") } });
+  const first = connect({ ...opts, env: { IRIS_CONFIG: path.join(home, "first", "config.json") } });
   assert.deepEqual(await first.call("settings", preview(b)), { vaultDir: b, kind: "missing", needsCreate: true });
   assert.equal(fs.existsSync(path.join(home, "first")), false);
   await expect("settings", { ...change(b), createIfMissing: false }, "VAULT_INVALID");
@@ -250,10 +250,10 @@ test("queue admission captures both list and image before a slot: never read the
   queue();
   // Change the path source while both reads wait, without notifying the
   // router. Looking up a vault at execution would now read B.
-  opts.env.AGY_IRIS_VAULT = b;
+  opts.env.IRIS_VAULT = b;
   assert.equal((await deliver()).data.items[0].sha256, sha256);
   assert.equal((await deliver()).data.sha256, sha256);
-  delete opts.env.AGY_IRIS_VAULT;
+  delete opts.env.IRIS_VAULT;
   queue();
   await call("settings", change(b));
   assert.equal((await deliver()).error.code, "VAULT_CHANGED");
@@ -334,7 +334,7 @@ async function assertZeroWrites(t, run) {
   }
 }
 
-test("Health summary, logs and verify never adopt, lock, repair a torn log or replay an intent", async t => {
+test("Health summary, logs and verify never write config, lock, repair a torn log or replay an intent", async t => {
   const { home, a, opts, ingest } = fixture(t);
   const { sha256 } = ingest(3);
   const vault = new IrisVault(a);
@@ -342,8 +342,8 @@ test("Health summary, logs and verify never adopt, lock, repair a torn log or re
   fs.writeFileSync(log, "torn");
   fs.writeFileSync(path.join(vault.cropsDir, sha256 + "_c_v4_active.png"), "invalid");
   fs.writeFileSync(path.join(vault.cropsDir, sha256 + "_ov_v3_orphan.png.sha256"), "orphan");
-  const configPath = path.join(home, "unadopted", "config.json");
-  const { call, expect } = connect({ ...opts, configPath, legacyDir: a, platform: "win32" });
+  const configPath = path.join(home, "unset", "config.json");
+  const { call, expect } = connect({ ...opts, configPath, vaultDir: a });
   const check = async pending => {
     const report = await call("health", { mode: "summary" });
     assert.equal(report.totalItems, 1);
@@ -384,7 +384,7 @@ test("Health on first run leaves the default vault and preferences absent, even 
     assert.equal((await call("logs", {})).total, 0);
     assert.equal((await call("health", { mode: "verify" })).code, "VAULT_NOT_FOUND");
   });
-  assert.equal(fs.existsSync(path.join(home, ".agy-iris-vault")), false);
+  assert.equal(fs.existsSync(path.join(home, ".iris-vault")), false);
   assert.equal(fs.existsSync(configPath), false);
 });
 
@@ -422,7 +422,7 @@ test("Settings repairs an unavailable configured path but preserves malformed co
 
 test("env/explicit overrides cannot be switched or saved as preferences", async t => {
   const { opts, file, a, b, home } = fixture(t);
-  opts.env.AGY_IRIS_VAULT = b;
+  opts.env.IRIS_VAULT = b;
   const explicit = path.join(home, "explicit");
   for (const [source, vaultDir] of [["env", b], ["explicit", explicit]]) {
     const { call, expect } = connect(source === "env" ? opts : { ...opts, vaultDir });
@@ -444,11 +444,11 @@ test("model cursor and non-batched operation log remain bound to the archive use
   assert.ok(page.nextCursor);
   const original = IrisVault.prototype.readNote;
   t.mock.method(IrisVault.prototype, "readNote", function(...args) {
-    opts.env.AGY_IRIS_VAULT = b;
+    opts.env.IRIS_VAULT = b;
     return original.apply(this, args);
   });
   assert.equal(rpc("iris_note", { action: "read", ref: first.sha256 }).result.isError, false);
-  delete opts.env.AGY_IRIS_VAULT;
+  delete opts.env.IRIS_VAULT;
   assert.equal(readOperations(new IrisVault(a)).items[0].event, "note");
   assert.equal(fs.existsSync(b), false);
   await call("settings", change(b));
@@ -549,16 +549,16 @@ test("P2-01 & P2-07: corrupt .uploads recovers via Settings; explicit consumptio
   assert.equal(switched.reloadRequired, true);
 });
 
-test("P1-R01: production default configOptions honors process.env.AGY_IRIS_CONFIG for cross-process epoch checks", async t => {
+test("P1-R01: production default configOptions honors process.env.IRIS_CONFIG for cross-process epoch checks", async t => {
   const { opts, a, b, file, ingest } = fixture(t);
   ingest(3);
-  const prevConfig = process.env.AGY_IRIS_CONFIG;
-  const prevVault = process.env.AGY_IRIS_VAULT;
-  process.env.AGY_IRIS_CONFIG = file;
-  delete process.env.AGY_IRIS_VAULT;
+  const prevConfig = process.env.IRIS_CONFIG;
+  const prevVault = process.env.IRIS_VAULT;
+  process.env.IRIS_CONFIG = file;
+  delete process.env.IRIS_VAULT;
   t.after(() => {
-    if (prevConfig === undefined) delete process.env.AGY_IRIS_CONFIG; else process.env.AGY_IRIS_CONFIG = prevConfig;
-    if (prevVault === undefined) delete process.env.AGY_IRIS_VAULT; else process.env.AGY_IRIS_VAULT = prevVault;
+    if (prevConfig === undefined) delete process.env.IRIS_CONFIG; else process.env.IRIS_CONFIG = prevConfig;
+    if (prevVault === undefined) delete process.env.IRIS_VAULT; else process.env.IRIS_VAULT = prevVault;
   });
   const jobs = [];
   const prod = connect(undefined, run => jobs.push(run));

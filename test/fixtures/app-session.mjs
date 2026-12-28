@@ -23,7 +23,8 @@ const app = (name, args, conversationId) => tool("app:" + name, "iris_app_" + na
 const size = obj => Buffer.byteLength(JSON.stringify(obj));
 
 function session(...args) {
-  const run = createMcpHandler({ launcher: { platform: "win32" } }).handlePayload;
+  const appResource = {};
+  const run = createMcpHandler({ appResource, launcher: { platform: "win32" } }).handlePayload;
   const handshake = run(init(...args)).result;
   assert.equal(run(ready), null);
   const call = async (...a) => {
@@ -36,13 +37,12 @@ function session(...args) {
     assert.ok(size(result) <= max);
     return result.result.structuredContent.data;
   };
-  return { run, handshake, call, tools: run(rpc(2, "tools/list")).result.tools };
+  return { appResource, run, handshake, call, tools: run(rpc(2, "tools/list")).result.tools };
 }
 
 function setup(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-protocol-"));
-  const old = { AGY_IRIS_VAULT: process.env.AGY_IRIS_VAULT, AGY_IRIS_CONFIG: process.env.AGY_IRIS_CONFIG,
-    IRIS_APP_HTML: process.env.IRIS_APP_HTML };
+  const old = { IRIS_VAULT: process.env.IRIS_VAULT, IRIS_CONFIG: process.env.IRIS_CONFIG };
   t.after(() => {
     for (const [k, v] of Object.entries(old)) {
       if (v === undefined) delete process.env[k];
@@ -50,9 +50,8 @@ function setup(t) {
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   });
-  process.env.AGY_IRIS_VAULT = path.join(tmp, "vault");
-  process.env.AGY_IRIS_CONFIG = path.join(tmp, "config.json");
-  delete process.env.IRIS_APP_HTML;
+  process.env.IRIS_VAULT = path.join(tmp, "vault");
+  process.env.IRIS_CONFIG = path.join(tmp, "config.json");
   const vault = new IrisVault();
   const ingest = (n, opts = {}) => {
     const file = path.join(tmp, "sample-" + n + ".png");

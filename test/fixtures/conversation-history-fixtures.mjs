@@ -21,7 +21,7 @@ export const io = () => Object.assign(new Error("private storage failure"), { co
 export function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-history-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
-  const root = path.join(home, ".agy-iris-vault"), file = path.join(root, HISTORY_FILE);
+  const root = path.join(home, ".iris-vault"), file = path.join(root, HISTORY_FILE);
   const vault = new IrisVault(root);
   const append = (batches, opts) => vault.withLock(() => appendConversationHistoryLocked(root, batches, opts));
   const clear = (scope, conversationId) => vault.withLock(() => clearConversationHistoryLocked(root, { scope, conversationId }));

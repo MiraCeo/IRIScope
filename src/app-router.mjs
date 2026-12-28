@@ -7,21 +7,21 @@ import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
-  albumGroups, appAliases, appIndex, detailNodeIssuer, folderSorts, imageSorts, invalidateCatalog, listCatalog, matchesAppHeader,
+  albumGroups, appAliases, appIndex, associations, detailNodeIssuer, folderSorts, imageSorts, invalidateCatalog, listCatalog, matchesAppHeader,
   pillNameHint, resolveConversationNode,
 } from "./app-catalog.mjs";
 import { getAppImage, nativePreviewEligible, probeAppImage } from "./app-images.mjs";
 import { beginUpload, cancelUpload, commitUpload, deleteUploadBusy, uploadRecoveryFields, uploadStats, writeChunk } from "./app-upload.mjs";
 import { inspectDeleteCache, resolveCachePolicy, tryThumbLock } from "./cache-maintenance.mjs";
-import { consumption, conversationField, conversationKey } from "./consumption.mjs";
+import { consumption, conversationField } from "./consumption.mjs";
 import { cropEvidence } from "./crop-evidence.mjs";
 import {
-  auxGridSizes, configPathOf, gridSizes, needsAdoption, preferenceKeys, previewVault, readVaultEpoch, resolveConfig, updateConfig, withConfigLock,
+  auxGridSizes, configPathOf, gridSizes, preferenceKeys, previewVault, readVaultEpoch, resolveConfig, updateConfig, withConfigLock,
 } from "./config.mjs";
-import { ALIASES_FILE, readAliases, setConversationAliasLocked } from "./conversation-aliases.mjs";
+import { ALIASES_FILE, getAlias, readAliases, setConversationAliasLocked } from "./conversation-aliases.mjs";
 import {
   HISTORY_FILE, MAX_HISTORY_PER_CONVERSATION, clearConversationHistoryLocked, effectiveClearEpoch,
-  historyItemKey, purgeShaFromHistoryLocked, readConversationHistory,
+  getHistoryConversation, historyItemKey, purgeShaFromHistoryLocked, readConversationHistory,
 } from "./conversation-history.mjs";
 import {
   DELETE_TOKEN_TTL_MS, DeleteTokenStore, GOVERNANCE_CAPABILITIES, MANAGE_INPUT_SCHEMA, METADATA_LIMITS,
@@ -29,15 +29,16 @@ import {
   readGenerations, validateGovernanceArgs,
 } from "./governance.mjs";
 import { needsImageProbe, pixelOpsSupported } from "./headers.mjs";
+import { AGY_EXTENSION, APP_MIME_TYPE, UI_EXTENSION, extractConversation, extractSurface, negotiateHost } from "./host-adapter.mjs";
 import { droppedEvents, readOperations, recordResult, resultDiagnostics } from "./operation-log.mjs";
 import { cancelSpeculativeForSha, hasForegroundForSha, pendingUnlockFor, PrewarmSession, revokePrewarm } from "./prewarm.mjs";
 import { checkNode, InvalidParamsError, InvalidVaultEntryError, physicalKey, sha256Buffer, sourceFileIdentity, validateAppParameter } from "./shared.mjs";
 import { IrisVault } from "./vault.mjs";
+import { normalizeClient, sessionKey } from "./vault-schema.mjs";
 
-export const UI_EXTENSION = "io.modelcontextprotocol/ui";
-export const AGY_EXTENSION = "com.google.antigravity/ui";
+export { UI_EXTENSION, AGY_EXTENSION };
 export const APP_RESOURCE = {
-  uri: "ui://iris/app.html", name: "IRIS Vault", mimeType: "text/html;profile=mcp-app",
+  uri: "ui://iris/app.html", name: "IRIS Vault", mimeType: APP_MIME_TYPE,
   _meta: { ui: { prefersBorder: false } },
 };
 const entrypoints = [
@@ -45,9 +46,9 @@ const entrypoints = [
   { type: "global", title: "IRIS Vault" },
 ];
 
-export function readAppResource(uri) {
+export function readAppResource(uri, appResource) {
   if (uri !== APP_RESOURCE.uri) throw new InvalidParamsError("Unknown UI resource");
-  const file = process.env.IRIS_APP_HTML || new URL("../assets/app.html", import.meta.url);
+  const file = appResource?.file || new URL("../assets/app.html", import.meta.url);
   const text = fs.readFileSync(file, "utf8");
   const { mimeType, _meta } = APP_RESOURCE;
   return { contents: [{ uri, mimeType, _meta, text }] };
@@ -286,14 +287,29 @@ function boundMetadata(data, id) {
 const reservedNodeId = "_".repeat(24);
 const linkedRow = row => !!row.conversationId?.trim();
 
+// Keep the existing parallel wire arrays. Equal IDs from different hosts
+// occupy separate slots, including null placeholders for unnamed sessions.
+function sessionLabels(aliases, ...groups) {
+  const seen = new Set(), ids = [], labels = [];
+  for (const rows of groups) {
+    for (const row of rows) {
+      if (!linkedRow(row)) continue;
+      const key = sessionKey(row.client, row.conversationId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ids.push(row.conversationId);
+      labels.push(getAlias(aliases, row.conversationId, row.client) ?? null);
+    }
+  }
+  return [ids, labels];
+}
+
 async function detail(vault, { sha256, obsOffset = 0, obsLimit = 48 }, id, signal) {
   const { item, blobPath } = locate(vault, sha256);
   const { note: full, noteRev } = vault.loadNoteWithRevision(sha256, { forApp: true });
   if (!matchesAppHeader(full, item)) throw new Error("Inconsistent archive");
-  // Only emptiness and the first distinct project matter. Check the entire
-  // record, including rows that will not fit on this page.
-  const linked = full.sources.some(linkedRow) || full.observations.some(linkedRow);
-  const firstProject = item.projects.find(project => project.trim());
+  // Resolve links across the entire record before applying the page budget.
+  const { clients, conversations, unlinkedClients } = associations(full, item);
   const { observations, uploadCommits, unlinkedNodeId, ...note } = full;
   if (needsImageProbe(note.image)) {
     const { deleteGen } = readGenerations(vault.root);
@@ -302,20 +318,23 @@ async function detail(vault, { sha256, obsOffset = 0, obsLimit = 48 }, id, signa
   }
   const aliases = appAliases(vault);
   const named = ({ alias: ignored, nodeId: ignoredNode, ...row }) => {
-    const alias = aliases.entries.get(row.conversationId);
+    const alias = getAlias(aliases, row.conversationId, row.client);
     if (alias) row.alias = alias;
     if (linkedRow(row)) row.nodeId = reservedNodeId;
     return row;
   };
-  const verificationConversationIds = [...new Set(observations.filter(o => o.level === "verified-1:1" && o.conversationId)
-    .map(o => o.conversationId))];
+  const [verificationConversationIds, verificationAliases] = sessionLabels(aliases, observations.filter(o => o.level === "verified-1:1"));
   const data = {
     ...note, noteRev, recordId: recordId(vault, item), noteStatus: item.noteStatus, blobPath, blobUri: pathToFileURL(blobPath).href,
-    aliasRevision: aliases.revision, sources: note.sources.map(named),
-    ...(!linked && { unlinkedNodeId: reservedNodeId }),
+    aliasRevision: aliases.revision, sources: note.sources.map(source => {
+      const row = named(source);
+      if (unlinkedClients.has(normalizeClient(row.client))) row.nodeId = reservedNodeId;
+      return row;
+    }),
+    ...(!conversations.size && { unlinkedNodeId: reservedNodeId }),
     pixelOpsSupported: pixelOpsSupported(note.image), nativePreviewEligible: nativePreviewEligible(note.image),
     browserPreviewEligible: nativePreviewEligible(note.image),
-    verificationConversationIds, verificationAliases: verificationConversationIds.map(id => aliases.entries.get(id) ?? null),
+    verificationConversationIds, verificationAliases,
     obsOffset, obsTotal: observations.length,
   };
   boundMetadata(data, id);
@@ -323,8 +342,8 @@ async function detail(vault, { sha256, obsOffset = 0, obsLimit = 48 }, id, signa
   // prefix: a meaningful filename may follow thousands of placeholders.
   if (data.omitted?.originalNames) data.pillNameHint = pillNameHint(note);
   data.nextObsOffset = pageRows(data, "observations", observations, obsOffset, obsLimit, named,
-    ({ id, level, recordedAt, region, text, conversationId, cropEvidence }) => {
-      const row = named({ id, level, recordedAt, region, conversationId, ...(cropEvidence && { cropEvidence }),
+    ({ id, level, recordedAt, region, text, client, conversationId, cropEvidence }) => {
+      const row = named({ id, level, recordedAt, region, client, conversationId, ...(cropEvidence && { cropEvidence }),
         text: text.slice(0, 2048).replace(/[\uD800-\uDBFF]$/, ""),
         originalTextBytes: Buffer.byteLength(text),
       });
@@ -339,10 +358,14 @@ async function detail(vault, { sha256, obsOffset = 0, obsLimit = 48 }, id, signa
   // Allocate only retained addresses. Compact rows may hide an oversized
   // ID; their opaque navigation token still targets the exact original.
   const nodes = detailNodeIssuer(vault);
-  if (!linked) data.unlinkedNodeId = nodes.unlinked(firstProject);
-  for (const row of data.sources) if (row.nodeId) row.nodeId = nodes.conversation(row.conversationId);
+  if (!conversations.size) data.unlinkedNodeId = nodes.unlinked(clients.values().next().value);
+  for (const row of data.sources) {
+    if (!row.nodeId) continue;
+    const client = normalizeClient(row.client);
+    row.nodeId = linkedRow(row) ? nodes.conversation(client, row.conversationId) : nodes.unlinked(client);
+  }
   for (const [i, row] of data.observations.entries()) {
-    if (row.nodeId) row.nodeId = nodes.conversation(observations[obsOffset + i].conversationId);
+    if (row.nodeId) row.nodeId = nodes.conversation(normalizeClient(row.client), observations[obsOffset + i].conversationId);
   }
   return data;
 }
@@ -477,7 +500,7 @@ function auditRoot(vault, initial) {
 
 function checkAuditSelection(state, config, options) {
   let active;
-  try { active = resolveConfig({ ...options, adopt: false, recover: true }); }
+  try { active = resolveConfig({ ...options, recover: true }); }
   catch { throw fault("VAULT_CHANGED"); }
   if (state.retired || active.physicalKey !== state.key || active.vaultEpoch !== config.vaultEpoch ||
       physicalKey(active.configPath) !== physicalKey(config.configPath)) throw fault("VAULT_CHANGED");
@@ -533,17 +556,13 @@ function previewDelete(vault, { action, vaultEpoch, paneId, sha256 }, { deleteTo
   const { protectedCropCount, protectedCropRetryAfterMs } = inspectDeleteCache(vault, sha256);
   const aliases = readAliases(vault.root);
   if (!aliases.ok) throw governanceError("ALIASES_INVALID");
-  const ids = new Set();
-  for (const rows of [note.sources, note.observations]) {
-    for (const { conversationId } of rows) if (conversationId?.trim()) ids.add(conversationId);
-  }
-  const conversationIds = [...ids];
+  const [conversationIds, conversationAliases] = sessionLabels(aliases, note.sources, note.observations);
   const { bytes, width, height } = note.image;
   const data = {
     ok: true, action, sha256, shortId: sha256.slice(0, 8), confirmShortId: sha256.slice(0, 12), bytes, width, height,
     recordId: recordId(vault, item),
     userTitle: note.userTitle, aiTitle: note.aiTitle, originalNames: note.originalNames, projects: note.projects,
-    conversationIds, conversationAliases: conversationIds.map(key => aliases.entries.get(key) ?? null),
+    conversationIds, conversationAliases,
     sourceCount: note.sources.length, observationCount: note.observations.length, noteStatus: item.noteStatus,
     protectedCropCount, protectedCropRetryAfterMs, noteRev, confirmToken: "0".repeat(64), expiresInMs: DELETE_TOKEN_TTL_MS,
   };
@@ -572,7 +591,7 @@ function confirmDelete(vault, args, context) {
   if (!checkNode(vault.root, "dir")) throw governanceError("DELETE_CONFLICT");
   if (checkNode(vault.directory(vault.lockPath), "dir")) throw governanceError("DELETE_BUSY");
   let bytes;
-  const selection = { state, configOptions: { ...configOptions, adopt: false } };
+  const selection = { state, configOptions };
   const receipt = withSelection(vault, selection, () => vault.withLock(() => {
     const deleted = tryThumbLock(vault, () => {
       const current = resolveConfig(selection.configOptions);
@@ -607,13 +626,13 @@ function confirmDelete(vault, args, context) {
 const defaultGovernanceHandlers = {
   previewDelete, confirmDelete,
   clearHistory(vault, { scope }, context) {
-    const { conversationId } = context;
+    const { client, conversationId } = context;
     if (scope === "current" && !conversationId) throw governanceError("CONVERSATION_REQUIRED");
     if (!checkNode(vault.root, "dir")) throw fault("VAULT_NOT_FOUND");
     return withSelection(vault, context, () => vault.withLock(() => {
-      const hide = () => consumption.clearHistory(vault.physicalKey, scope === "current" ? conversationId : null);
+      const hide = () => consumption.clearHistory(vault.physicalKey, scope === "current" ? { client, conversationId } : null);
       try {
-        const receipt = clearConversationHistoryLocked(vault.root, { scope, conversationId });
+        const receipt = clearConversationHistoryLocked(vault.root, { scope, client, conversationId });
         hide();
         return receipt;
       } catch (err) {
@@ -633,14 +652,14 @@ const defaultGovernanceHandlers = {
   setAlias(vault, { action, nodeId, expectedAliasRevision, label }, context) {
     if (!checkNode(vault.root, "dir")) throw fault("INVALID_ALIAS_NODE");
     return withSelection(vault, context, () => vault.withLock(() => {
-      const conversationId = resolveConversationNode(vault, nodeId);
-      const receipt = setConversationAliasLocked(vault.root, { conversationId, expectedAliasRevision, label });
+      const { client, conversationId } = resolveConversationNode(vault, nodeId);
+      const receipt = setConversationAliasLocked(vault.root, { client, conversationId, expectedAliasRevision, label });
       return { ok: true, action, nodeId, ...receipt };
     }, { createRoot: false }));
   },
 };
 
-function run(vault, name, args, conversationId, id, signal, launcher, { state, config, thumbGen, deleteGen }, configOptions) {
+function run(vault, name, args, session, id, signal, launcher, { state, config, thumbGen, deleteGen }, configOptions) {
   switch (name) {
     case "iris_app_list": {
       // Charge witnesses to the same frame as the row. Never stat the
@@ -650,14 +669,14 @@ function run(vault, name, args, conversationId, id, signal, launcher, { state, c
         if (row.item) value.recordId = recordId(vault, row.item);
         return value;
       };
-      return listCatalog(vault, args, conversationId, signal, (data, rows, start, limit, project, compact) =>
+      return listCatalog(vault, args, session, signal, (data, rows, start, limit, project, compact) =>
         pageRows(data, "items", rows, start, limit, pin(project), pin(compact), id));
     }
     case "iris_app_detail": return detail(vault, args, id, signal);
     case "iris_app_image": return getAppImage(vault, args, signal, thumbGen, deleteGen);
-    case "iris_app_ingest_begin": return beginUpload(vault, args, conversationId);
+    case "iris_app_ingest_begin": return beginUpload(vault, args, session.conversationId, session.client, config.vaultEpoch);
     case "iris_app_ingest_chunk": return writeChunk(vault, args);
-    case "iris_app_ingest_commit": return commitUpload(vault, args, conversationId);
+    case "iris_app_ingest_commit": return commitUpload(vault, args, session.conversationId, session.client, config.vaultEpoch);
     case "iris_app_ingest_cancel": return cancelUpload(vault, args);
     case "iris_app_reveal": return reveal(vault, args, launcher);
     case "iris_app_health": return args.mode === "verify" ? verify(vault, state, config, configOptions) : summary(vault);
@@ -775,7 +794,7 @@ function beforeSwitch(current) {
 
 function settings(args, options) {
   const { action, vaultEpoch, ...patch } = args;
-  const { config, state } = bind(args, { ...options, recover: true, adopt: action === "get" });
+  const { config, state } = bind(args, { ...options, recover: true });
   if (action === "preview") return previewVault(args.vaultDir, options);
   const result = action === "get" ? config : updateConfig(patch, {
     ...options, beforeSwitch,
@@ -796,8 +815,6 @@ function settings(args, options) {
   };
 }
 
-const healthRead = name => name === "iris_app_health" || name === "iris_app_logs";
-
 // Config normally rejects unsafe managed directories. Allow summary to
 // diagnose crops/ only after root and config boundary checks succeeded.
 function checkCropDiagnostic({ root, vaultError }) {
@@ -814,7 +831,7 @@ function checkCropDiagnostic({ root, vaultError }) {
 export function acceptAppRead(name, args = {}, options) {
   try {
     validateRequest(name, args);
-    return { ...bind(args, { ...options, adopt: false }, name), needsAdopt: !healthRead(name) && needsAdoption(options) };
+    return bind(args, options, name);
   } catch (error) { return { error }; }
 }
 
@@ -859,7 +876,8 @@ function historyRow({ sha256, region, consumedAt }, item) {
   };
 }
 
-function sentHistory(vault, conversationId) {
+function sentHistory(vault, session) {
+  const { client, conversationId } = session;
   let disk;
   try { disk = readConversationHistory(vault.root); }
   catch (err) {
@@ -867,13 +885,13 @@ function sentHistory(vault, conversationId) {
     throw fault("HISTORY_UNREADABLE");
   }
   const limit = MAX_HISTORY_PER_CONVERSATION;
-  if (!disk.ok) return consumption.history(vault.physicalKey, conversationId, limit);
+  if (!disk.ok) return consumption.history(vault.physicalKey, session, limit);
   // Missing on healthy disk means cleared or evicted. Only an unpersisted
   // delivery captured at or above the current clear floor may supplement it.
-  const floor = effectiveClearEpoch(disk, conversationId);
+  const floor = effectiveClearEpoch(disk, conversationId, client);
   const entries = new Map();
-  for (const entry of disk.conversations.get(conversationId)?.entries ?? []) entries.set(historyItemKey(entry), entry);
-  for (const entry of consumption.history(vault.physicalKey, conversationId, limit, { includePersisted: false })) {
+  for (const entry of getHistoryConversation(disk, conversationId, client)?.entries ?? []) entries.set(historyItemKey(entry), entry);
+  for (const entry of consumption.history(vault.physicalKey, session, limit, { includePersisted: false })) {
     if (entry.clearEpoch < floor) continue;
     const key = historyItemKey(entry);
     if ((entries.get(key)?.consumedAt ?? -1) < entry.consumedAt) entries.set(key, entry);
@@ -883,15 +901,16 @@ function sentHistory(vault, conversationId) {
 }
 
 // Both opt-ins share a single read-only index snapshot and deletion fence.
-function consumptionDetails(vault, { items, checkRecords, includeHistory }, conversationId, id) {
+function consumptionDetails(vault, { items, checkRecords, includeHistory }, session, id) {
+  const { client, conversationId } = session;
   const key = vault?.physicalKey ?? null;
-  const result = consumption.query(key, conversationId, items);
-  const meta = { [conversationField]: conversationId, ...(key && { "agy-iris/vault": sha256Buffer(key) }) };
+  const result = consumption.query(key, session, items);
+  const meta = { [conversationField]: conversationId, "iris/client": client, ...(key && { "agy-iris/vault": sha256Buffer(key) }) };
   const reply = () => serializeAppResult("iris_app_consumption", result, id, meta);
   const withHistory = includeHistory === true && conversationId;
   if (!checkRecords && !withHistory) return reply();
   const { deleteGen } = readGenerations(vault.root);
-  const entries = withHistory ? sentHistory(vault, conversationId) : null;
+  const entries = withHistory ? sentHistory(vault, session) : null;
   const index = checkRecords || entries?.length ? appIndex(vault) : null;
   if (checkRecords) {
     result.deleteGen = deleteGen;
@@ -916,7 +935,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, conv
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, antigravity, version = "0.6.5", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.0", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";
@@ -924,11 +943,11 @@ export async function executeAppTool(name, args = {}, {
     args = validateGovernanceArgs(args);
     // Queued read bindings and externally supplied HTML never grant write authority.
     binding = undefined;
-    if (process.env.IRIS_APP_HTML) return errorResult("GOVERNANCE_DISABLED");
+    if (appResource?.file) return errorResult("GOVERNANCE_DISABLED");
   } else if (!binding) validateRequest(name, args);
   const action = args?.action;
-  const raw = meta?.[conversationField];
-  const conversationId = conversationKey(raw);
+  const { conversationId } = extractConversation(hostAdapter, meta);
+  const session = { client: hostAdapter.id, conversationId };
   const event = manage ? governanceEvents.get(action) :
     name === "iris_app_health" && args.mode === "verify" ? "verify" : operations.get(name);
   const started = performance.now();
@@ -947,16 +966,17 @@ export async function executeAppTool(name, args = {}, {
       if (!current.config.vaultError) {
         try { ({ cropGen, deleteGen } = readGenerations(current.config.root)); } catch { /* diagnostic open */ }
       }
-      return serializeAppResult(name, { version, appProtocol: 1,
-        surfaceHints: antigravity ? entrypoints.map(e => e.type) : [], conversationId,
+      const surface = extractSurface(hostAdapter, meta);
+      return serializeAppResult(name, { version, appProtocol: 1, hostClient: hostAdapter.id,
+        ...(surface && { surface }), surfaceHints: hostAdapter.surfaceHints, conversationId,
         vaultEpoch: current.state.epoch, settingsRevision: current.config.revision,
-        capabilities: { settings: true } }, id, { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1,
+        capabilities: { settings: true, fileView: hostAdapter.features.fileView } }, id, { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1,
         ...(cropGen && { "agy-iris/crop-gen": cropGen }),
         ...(deleteGen !== undefined && { "agy-iris/delete-gen": deleteGen }),
-        "agy-iris/governance": GOVERNANCE_CAPABILITIES(governanceHandlers) });
+        "agy-iris/governance": GOVERNANCE_CAPABILITIES(appResource?.file ? {} : governanceHandlers) });
     }
     if (name === "iris_app_prewarm") {
-      const bound = bind(args, { ...configOptions, adopt: false });
+      const bound = bind(args, configOptions);
       const pending = prewarm.replace({ ...bound, options: configOptions }, args, signal);
       if (pending && args.waitForResult && args.items.length) {
         const result = await pending;
@@ -965,7 +985,7 @@ export async function executeAppTool(name, args = {}, {
         let valid = !isStale(bound.state, bound.config, configOptions);
         if (valid) {
           try {
-            const fresh = resolveConfig({ ...configOptions, adopt: false });
+            const fresh = resolveConfig(configOptions);
             valid = fresh.physicalKey === bound.config.physicalKey && observe(fresh) === bound.state;
           } catch { valid = false; }
         }
@@ -981,21 +1001,21 @@ export async function executeAppTool(name, args = {}, {
     if (name === "iris_app_consumption") {
       if (binding?.error) throw binding.error;
       const effectiveOpts = args.vaultDir !== undefined ? { ...configOptions, vaultDir: args.vaultDir } : configOptions;
-      binding ??= bind(args, { ...effectiveOpts, adopt: false });
+      binding ??= bind(args, effectiveOpts);
       state = binding.state;
       if (isStale(state, binding.config, effectiveOpts)) throw fault("VAULT_CHANGED");
       // Bind the reply to its actual host context, not the context the UI
       // saw before an asynchronous call. Do not expose the vault path.
       const selection = conversationId || args.checkRecords ? new IrisVault(binding.config.root) : null;
       selection?.assertNoDeletePending();
-      return consumptionDetails(selection, args, conversationId, id);
+      return consumptionDetails(selection, args, session, id);
     }
     if (name === "iris_app_settings") {
       // Jointly drain both config and active vault unlock barriers in a loop
       // so interleaved dual-lock retries never fall into synchronous Atomics.wait.
       for (;;) {
         let vaultKey = null, probeFailed = false;
-        try { vaultKey = resolveConfig({ ...configOptions, adopt: false, recover: true })?.physicalKey ?? null; }
+        try { vaultKey = resolveConfig({ ...configOptions, recover: true })?.physicalKey ?? null; }
         catch { probeFailed = true; }
         const wait = probeFailed ? pendingUnlockFor() : pendingUnlockFor(cfgKey, vaultKey);
         if (!wait) break;
@@ -1006,31 +1026,17 @@ export async function executeAppTool(name, args = {}, {
     if (binding?.error) throw binding.error;
     // Capture read-only accepted identity BEFORE awaiting any unlock barrier so
     // requests that omit optional vaultEpoch can never be redirected to a new vault.
-    const accepted = binding ?? bind(args, { ...configOptions, adopt: false }, name);
+    binding ??= bind(args, configOptions, name);
     const handler = manage && governanceHandler(governanceHandlers, action);
     if (manage && !handler) return errorResult("UNSUPPORTED_ACTION");
-    const acceptedKey = accepted.state.key, acceptedEpoch = accepted.state.epoch;
-    const mustAdopt = !healthRead(name) && !(manage && (action === "previewDelete" || action === "confirmDelete")) &&
-      (binding ? binding.needsAdopt : needsAdoption(configOptions));
-    for (;;) {
-      const wait = pendingUnlockFor(cfgKey, acceptedKey);
-      if (!wait) break;
-      await wait;
-    }
-    binding = mustAdopt ? bind(args, configOptions) : accepted;
     state = binding.state;
-    if (state.key !== acceptedKey || state.epoch !== acceptedEpoch || isStale(state, binding.config, configOptions)) {
-      throw fault("VAULT_CHANGED");
-    }
     for (;;) {
       const bothWait = pendingUnlockFor(cfgKey, state.key);
       if (!bothWait) break;
       await bothWait;
     }
-    if (state.key !== acceptedKey || state.epoch !== acceptedEpoch || isStale(state, binding.config, configOptions)) {
-      throw fault("VAULT_CHANGED");
-    }
-    if (manage && process.env.IRIS_APP_HTML) return errorResult("GOVERNANCE_DISABLED");
+    if (isStale(state, binding.config, configOptions)) throw fault("VAULT_CHANGED");
+    if (manage && appResource?.file) return errorResult("GOVERNANCE_DISABLED");
     vault = IrisVault.forRequest(binding.config.root, configOptions);
     if (vault.physicalKey !== state.key) throw fault("VAULT_CHANGED");
     vault.vaultEpoch = state.epoch;
@@ -1040,12 +1046,12 @@ export async function executeAppTool(name, args = {}, {
       state.readers.add(reader);
       signal?.addEventListener("abort", cancel, { once: true });
     }
-    const execute = () => run(vault, name, args, conversationId, id, reader?.signal ?? signal, launcher, accepted, configOptions);
+    const execute = () => run(vault, name, args, session, id, reader?.signal ?? signal, launcher, binding, configOptions);
     if (manage) {
       // Handlers own the synchronous transaction and authoritative revision checks.
       // Only the host, never the action arguments, can select a conversation.
       data = await handler(vault, args, { deleteTokens, configOptions, state, config: binding.config, id, onDeleteStep,
-        evidenceTracker, conversationId });
+        evidenceTracker, ...session });
     } else if (name === "iris_app_ingest_begin") {
       // Lock order: config -> admission. The durable session then blocks a
       // switch until cancellation, expiration or a completed commit receipt.
@@ -1058,7 +1064,7 @@ export async function executeAppTool(name, args = {}, {
       revokePrewarm(state.key);
     } else data = await execute();
     if (reader && isStale(state, binding.config, configOptions)) throw fault("VAULT_CHANGED");
-    if (reader && accepted.deleteGen !== undefined && readGenerations(vault.root).deleteGen !== accepted.deleteGen) {
+    if (reader && binding.deleteGen !== undefined && readGenerations(vault.root).deleteGen !== binding.deleteGen) {
       throw fault("IMAGE_NOT_FOUND");
     }
     return serializeAppResult(name, data, id, undefined, action);

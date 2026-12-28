@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { readGenerations } from "./governance.mjs";
 import { InvalidParamsError, InvalidVaultEntryError, cleanUnicode as clean, truncateUtf8Safe } from "./shared.mjs";
 import { timestamp } from "./timestamp.mjs";
+import { normalizeClient } from "./vault-schema.mjs";
 
 export { timestamp };
 
@@ -326,7 +327,7 @@ export function snippet(text, queryOrTokens, preferredTokens) {
   return matchText(text, Array.isArray(terms) ? terms.map(fold) : queryTokens(terms), true).text;
 }
 
-export function matchObservations(observations, tokens, missing, { conversationId, wantsHit = true } = {}) {
+export function matchObservations(observations, tokens, missing, { client, conversationId, wantsHit = true } = {}) {
   const complete = !missing.length;
   if (complete && !wantsHit) return { match: true };
   // Never consume the snapshot's vector: a transient error can replay a page.
@@ -334,6 +335,7 @@ export function matchObservations(observations, tokens, missing, { conversationI
   let hit;
   for (let i = observations.length - 1; i >= 0; i--) {
     const obs = observations[i];
+    if (client && normalizeClient(obs.client) !== client) continue;
     if (conversationId && obs.conversationId !== conversationId) continue;
     const result = matchText(obs.text, needed, wantsHit && !hit);
     if (result.text !== null) hit = { obs, text: result.text };

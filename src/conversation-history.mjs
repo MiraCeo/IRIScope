@@ -2,6 +2,7 @@
 // index; model responses, source paths and image contents never belong here.
 import fs from "node:fs";
 import path from "node:path";
+import { isPlainObject, normalizeClient, sessionKey, validClientId } from "./vault-schema.mjs";
 import { conversationKey } from "./consumption.mjs";
 import { governanceError } from "./governance.mjs";
 import { atomicWriteFile, InvalidParamsError, managedPath, physicalKey, requireVaultLock } from "./shared.mjs";
@@ -17,6 +18,14 @@ const fingerprint = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
 const validCount = n => Number.isSafeInteger(n) && n >= 0;
 const validId = id => typeof id === "string" && conversationKey(id) === id;
 const compare = (a, b) => a === b ? 0 : a < b ? -1 : 1;
+
+export const historySessionKey = sessionKey;
+export const getHistoryConversation = (doc, conversationId, client = "agy") =>
+  doc.conversations.get(historySessionKey(client, conversationId));
+
+const only = (row, keys) => isPlainObject(row) && Object.keys(row).every(k => keys.includes(k));
+const validSession = row => validId(row.conversationId) && (!Object.hasOwn(row, "client") || validClientId(row.client));
+const compareSession = (a, b) => compare(a.client, b.client) || compare(a.conversationId, b.conversationId);
 
 export function historyItemKey({ sha256, region }) {
   const area = region ? "roi:" + [region.x, region.y, region.w, region.h].join(",") : "full";
@@ -59,9 +68,11 @@ function fieldCount(text) {
   return fields;
 }
 
-function validEntry({ sha256, consumedAt, region }) {
+function validEntry(entry) {
+  if (!only(entry, ["sha256", "consumedAt", "region"])) return false;
+  const { sha256, consumedAt, region } = entry;
   return typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256) && validCount(consumedAt) &&
-    (region === null || (validCount(region?.x) && validCount(region.y) && validCount(region.w) && region.w > 0 &&
+    (region === null || (only(region, ["x", "y", "w", "h"]) && validCount(region.x) && validCount(region.y) && validCount(region.w) && region.w > 0 &&
       validCount(region.h) && region.h > 0));
 }
 
@@ -76,19 +87,27 @@ function invalid(identity) {
 function parse(bytes, identity) {
   try {
     const text = decoder.decode(bytes), doc = JSON.parse(text);
-    if (doc?.schemaVersion !== 1 || !validCount(doc.revision) || !validCount(doc.clearAllEpoch) ||
+    if (!only(doc, ["schemaVersion", "revision", "clearAllEpoch", "clearedConversations", "conversations"]) ||
+        doc.schemaVersion !== 1 || !validCount(doc.revision) || !validCount(doc.clearAllEpoch) ||
         !Array.isArray(doc.clearedConversations) || doc.clearedConversations.length > MAX_CLEARED_CONVERSATIONS ||
         !Array.isArray(doc.conversations) || doc.conversations.length > MAX_HISTORY_CONVERSATIONS) return invalid(identity);
     const clearedConversations = new Map(), conversations = new Map();
-    let fields = 5 + 2 * doc.clearedConversations.length;
-    for (const { conversationId, clearEpoch } of doc.clearedConversations) {
-      if (!validId(conversationId) || !validCount(clearEpoch) || clearedConversations.has(conversationId)) return invalid(identity);
-      clearedConversations.set(conversationId, clearEpoch);
+    let fields = 5;
+    for (const row of doc.clearedConversations) {
+      if (!only(row, ["client", "conversationId", "clearEpoch"]) || !validSession(row) ||
+          !validCount(row.clearEpoch)) return invalid(identity);
+      const sk = historySessionKey(row.client, row.conversationId);
+      if (clearedConversations.has(sk)) return invalid(identity);
+      fields += Object.hasOwn(row, "client") ? 3 : 2;
+      clearedConversations.set(sk, row.clearEpoch);
     }
     for (const row of doc.conversations) {
-      if (!validId(row.conversationId) || conversations.has(row.conversationId) || !validCount(row.updatedAt) ||
-          !Array.isArray(row.entries) || row.entries.length > MAX_HISTORY_PER_CONVERSATION) return invalid(identity);
-      fields += 3;
+      if (!only(row, ["client", "conversationId", "updatedAt", "entries"]) || !validSession(row) ||
+          !validCount(row.updatedAt) || !Array.isArray(row.entries) ||
+          row.entries.length > MAX_HISTORY_PER_CONVERSATION) return invalid(identity);
+      const sk = historySessionKey(row.client, row.conversationId);
+      if (conversations.has(sk)) return invalid(identity);
+      fields += Object.hasOwn(row, "client") ? 4 : 3;
       const seen = new Set();
       for (const entry of row.entries) {
         if (!validEntry(entry)) return invalid(identity);
@@ -97,7 +116,7 @@ function parse(bytes, identity) {
         if (seen.has(key)) return invalid(identity);
         seen.add(key);
       }
-      conversations.set(row.conversationId, row);
+      conversations.set(sk, { client: "agy", ...row });
     }
     if (fieldCount(text) !== fields) return invalid(identity);
     return { ok: true, exists: true, revision: doc.revision, clearAllEpoch: doc.clearAllEpoch,
@@ -136,32 +155,36 @@ export function readConversationHistory(vaultDir) {
   }
 }
 
-export function effectiveClearEpoch(doc, conversationId) {
-  return Math.max(doc.clearAllEpoch, doc.clearedConversations.get(conversationId) ?? 0);
+export function effectiveClearEpoch(doc, conversationId, client = "agy") {
+  return Math.max(doc.clearAllEpoch, doc.clearedConversations.get(historySessionKey(client, conversationId)) ?? 0);
 }
 
-export function readClearEpoch(vaultDir, conversationId) {
+export function readClearEpoch(vaultDir, conversationId, client = "agy") {
   try {
     const doc = readConversationHistory(vaultDir);
-    return doc.ok ? effectiveClearEpoch(doc, conversationId) : 0;
+    return doc.ok ? effectiveClearEpoch(doc, conversationId, client) : 0;
   } catch { return 0; }
 }
 
+// Omit the default client on disk: pre-0.7 readers require exact v1 field counts.
+function diskRow({ client, ...row }) {
+  return client === "agy" ? row : { client, ...row };
+}
+
 // All three writers participate in the caller's synchronous vault transaction.
-function publish(root, current, { clearing = false } = {}) {
+function publish(root, current) {
   const revision = current.revision + 1;
   if (!validCount(revision)) throw governanceError("HISTORY_INVALID");
   const conversations = [...current.conversations.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt || compare(a.conversationId, b.conversationId))
-    .slice(0, MAX_HISTORY_CONVERSATIONS);
-  const clearedConversations = Array.from(current.clearedConversations, ([conversationId, clearEpoch]) =>
-    ({ conversationId, clearEpoch }));
+    .sort((a, b) => b.updatedAt - a.updatedAt || compareSession(a, b))
+    .slice(0, MAX_HISTORY_CONVERSATIONS).map(diskRow);
+  const clearedConversations = Array.from(current.clearedConversations, ([sk, clearEpoch]) => {
+    const [client, conversationId] = JSON.parse(sk);
+    return { client, conversationId, clearEpoch };
+  }).sort((a, b) => b.clearEpoch - a.clearEpoch || compareSession(a, b)).map(diskRow);
   const doc = { schemaVersion: 1, revision, clearAllEpoch: current.clearAllEpoch, clearedConversations, conversations };
-  if (clearing) {
-    clearedConversations.sort((a, b) => b.clearEpoch - a.clearEpoch || compare(a.conversationId, b.conversationId));
-    while (clearedConversations.length > MAX_CLEARED_CONVERSATIONS) {
-      doc.clearAllEpoch = Math.max(doc.clearAllEpoch, clearedConversations.pop().clearEpoch);
-    }
+  while (clearedConversations.length > MAX_CLEARED_CONVERSATIONS) {
+    doc.clearAllEpoch = Math.max(doc.clearAllEpoch, clearedConversations.pop().clearEpoch);
   }
   let raw = JSON.stringify(doc) + "\n";
   let bytes = Buffer.byteLength(raw);
@@ -173,7 +196,7 @@ function publish(root, current, { clearing = false } = {}) {
     }
     // Escaped 4096-byte IDs can fill 4 MiB with fewer than 512 markers
     // alone. A clear must still fence every ID whose marker is evicted.
-    while (clearing && bytes > MAX_HISTORY_BYTES && clearedConversations.length) {
+    while (bytes > MAX_HISTORY_BYTES && clearedConversations.length) {
       const marker = clearedConversations.pop();
       bytes -= Buffer.byteLength(JSON.stringify(marker)) + (clearedConversations.length ? 1 : 0);
       const floor = Math.max(doc.clearAllEpoch, marker.clearEpoch);
@@ -206,33 +229,35 @@ export function appendConversationHistoryLocked(vaultDir, batches, { now = Date.
   const current = readConversationHistory(root);
   if (!current.ok) return { ok: false, invalid: true, code: current.code, persisted: [] };
   const incoming = new Map();
-  for (const { conversationId, items, capturedClearEpoch = 0 } of batches) {
-    if (!validId(conversationId) || !validCount(capturedClearEpoch) || !Array.isArray(items) ||
-        effectiveClearEpoch(current, conversationId) > capturedClearEpoch) continue;
+  for (const { client: rawClient = "agy", conversationId, items, capturedClearEpoch = 0 } of batches) {
+    const client = normalizeClient(rawClient);
+    if (!validClientId(client) || !validId(conversationId) || !validCount(capturedClearEpoch) || !Array.isArray(items) ||
+        effectiveClearEpoch(current, conversationId, client) > capturedClearEpoch) continue;
+    const sk = historySessionKey(client, conversationId);
     for (const item of items) {
       if (!item) continue;
       const { sha256, region } = item;
       const entry = { sha256, region: region == null ? null : { x: region.x, y: region.y, w: region.w, h: region.h },
         consumedAt: item.consumedAt ?? now() };
       if (!validEntry(entry)) continue;
-      if (!incoming.has(conversationId)) incoming.set(conversationId, new Map());
-      keepNewest(incoming.get(conversationId), entry);
+      if (!incoming.has(sk)) incoming.set(sk, { client, conversationId, pointers: new Map() });
+      keepNewest(incoming.get(sk).pointers, entry);
     }
   }
   if (!incoming.size) return { ok: true, changed: false, revision: current.revision, persisted: [] };
-  for (const [conversationId, pointers] of incoming) {
+  for (const [sk, { client, conversationId, pointers }] of incoming) {
     const merged = new Map(pointers);
-    for (const entry of current.conversations.get(conversationId)?.entries ?? []) keepNewest(merged, entry);
+    for (const entry of current.conversations.get(sk)?.entries ?? []) keepNewest(merged, entry);
     const entries = [...merged.values()].sort(compareHistoryEntries).slice(0, MAX_HISTORY_PER_CONVERSATION);
-    current.conversations.set(conversationId, { conversationId, updatedAt: entries[0].consumedAt, entries });
+    current.conversations.set(sk, { client, conversationId, updatedAt: entries[0].consumedAt, entries });
   }
   const { revision, conversations } = publish(root, current);
   const persisted = [];
-  for (const { conversationId, entries } of conversations) {
-    const pointers = incoming.get(conversationId);
+  for (const { client = "agy", conversationId, entries } of conversations) {
+    const pointers = incoming.get(historySessionKey(client, conversationId))?.pointers;
     if (!pointers) continue;
     const items = entries.filter(entry => pointers.has(historyItemKey(entry)));
-    if (items.length) persisted.push({ conversationId, items });
+    if (items.length) persisted.push({ client, conversationId, items });
   }
   return { ok: true, changed: true, revision, persisted };
 }
@@ -260,11 +285,11 @@ export function purgeShaFromHistoryLocked(vaultDir, sha256) {
   return { changed: true, removedEntries, removedConversations, revision };
 }
 
-export function clearConversationHistoryLocked(vaultDir, { scope, conversationId }) {
+export function clearConversationHistoryLocked(vaultDir, { scope, client = "agy", conversationId }) {
   const root = path.resolve(vaultDir);
   requireVaultLock(root);
   if (scope !== "current" && scope !== "all") throw new InvalidParamsError("Invalid clearHistory scope");
-  if (scope === "current" && !validId(conversationId)) throw governanceError("CONVERSATION_REQUIRED");
+  if (scope === "current" && (!validId(conversationId) || !validClientId(normalizeClient(client)))) throw governanceError("CONVERSATION_REQUIRED");
   let current;
   try { current = readConversationHistory(root); }
   catch (err) {
@@ -283,11 +308,12 @@ export function clearConversationHistoryLocked(vaultDir, { scope, conversationId
     current.clearedConversations.clear();
     current.conversations.clear();
   } else {
-    clearedEntries = current.conversations.get(conversationId)?.entries.length ?? 0;
-    clearedConversations = Number(current.conversations.delete(conversationId));
-    current.clearedConversations.set(conversationId, nextEpoch);
+    const sk = historySessionKey(client, conversationId);
+    clearedEntries = current.conversations.get(sk)?.entries.length ?? 0;
+    clearedConversations = Number(current.conversations.delete(sk));
+    current.clearedConversations.set(sk, nextEpoch);
   }
   // Even a clear against a missing/empty file must fence in-flight deliveries.
-  const { revision } = publish(root, current, { clearing: true });
+  const { revision } = publish(root, current);
   return { ok: true, action: "clearHistory", scope, changed: true, clearedEntries, clearedConversations, revision };
 }

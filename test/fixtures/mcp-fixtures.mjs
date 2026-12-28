@@ -16,7 +16,7 @@ export const initParams = { protocolVersion: "2025-03-26", capabilities: {}, cli
 export function fixture(t, maxCrops = 120) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "agy-iris-mcp-")));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  for (const [key, value] of [["AGY_IRIS_OVERVIEW_MAX_SIDE", 2000], ["AGY_IRIS_MAX_CROPS", maxCrops]]) {
+  for (const [key, value] of [["IRIS_OVERVIEW_MAX_SIDE", 2000], ["IRIS_MAX_CROPS", maxCrops]]) {
     const saved = process.env[key];
     process.env[key] = String(value);
     t.after(() => {

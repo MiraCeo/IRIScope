@@ -135,8 +135,11 @@ test("cold aggregation shares a cancellable flight, yields between notes and doe
   const result = await survivor;
   assert.equal(raw.mock.callCount(), 2, "one initial load plus the changed generation");
   assert.ok(changed);
-  assert.equal(result.items.find(i => i.current).conversationId, "B");
-  assert.equal(result.items.find(i => i.conversationId === "A").count, 1999);
+  const host = result.items.find(i => i.current);
+  assert.equal(host.client, "agy");
+  const conversations = await list({ ...folders, nodeId: host.nodeId }, "B");
+  assert.equal(conversations.items.find(i => i.current).conversationId, "B");
+  assert.equal(conversations.items.find(i => i.conversationId === "A").count, 1999);
   const before = reads.mock.callCount();
   assert.deepEqual(shas(await list({}, "B")), [keys[0]]);
   assert.equal(reads.mock.callCount(), before);

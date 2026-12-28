@@ -6,7 +6,7 @@ import { createEdits } from "../app/edits.mjs";
 import { createGallery } from "../app/explorer.mjs";
 import { folderCard } from "../app/gallery.mjs";
 import { setLocale } from "../app/i18n.mjs";
-import { dom, fire, image, openCard, project, rows, selectCard, thread, toggleQueue } from "./app-fixture.mjs";
+import { dom, fire, image, openCard, hostFolder, rows, selectCard, thread, toggleQueue } from "./app-fixture.mjs";
 
 const photo = i => ({ ...image, sha256: String(i).repeat(64), title: "<img onerror=bad>" + i });
 const pictures = [1, 2, 3, 4, 5].map(photo);
@@ -124,7 +124,7 @@ test("touch uses the same occurrence within 350ms / 20px and suppresses the nati
 });
 
 test("selected folders expand; primary selection and live counts are independent of queue toggles", async t => {
-  const items = [{ ...project, name: "长标题".repeat(50) }, ...["a", "b"].map(groupKey => ({ ...image, groupKey }))];
+  const items = [{ ...hostFolder, name: "长标题".repeat(50) }, ...["a", "b"].map(groupKey => ({ ...image, groupKey }))];
   const { n, cards: [folder, a, copy], queued, gallery } = await setup(t, items, { aux: true });
   const summary = n.gallery.querySelector('[aria-live="polite"]');
   for (const card of [folder, a, copy]) assert.equal(card.opener.getAttribute("aria-pressed"), "false");
@@ -244,7 +244,7 @@ test("Ctrl/Cmd toggle, anchored Shift range, union and blank click operate on re
 });
 
 test("mixed selection excludes folders, deduplicates project copies per SHA and keeps the queue independent", async t => {
-  const items = [project, { ...image, groupKey: "A" }, photo(2), { ...image, groupKey: "B" }];
+  const items = [hostFolder, { ...image, groupKey: "A" }, photo(2), { ...image, groupKey: "B" }];
   const { cards: [folder,a,b,copy], calls, selected, bar, pointer, events } = await setup(t, items, { aux: true });
   selectCard(copy.tile);
   assert.deepEqual(selected(), ["B\0" + image.sha256]);
@@ -607,7 +607,7 @@ test("arrows follow geometry, Shift extends by render order; native actions, IME
 });
 
 test("folder commands require an issued conversation and retain the revision of that page", async t => {
-  const { n, cards: [folder,conversation], calls } = await setup(t, [project, thread]);
+  const { n, cards: [folder,conversation], calls } = await setup(t, [hostFolder, thread]);
   assert.deepEqual(labels(right(folder.tile)), ["打开"]);
   assert.deepEqual(labels(right(conversation.tile)), ["打开", "重命名"]);
   key("Escape");
@@ -665,12 +665,12 @@ test("metadata refresh prunes missing selections, retains the Shift anchor and d
 });
 
 test("layouts preserve selection; page, sort, search, filter, tab, group, folder, host and destroy retire it", async t => {
-  const { n, gallery, selected, pointer } = await setup(t, [project, image]);
+  const { n, gallery, selected, pointer } = await setup(t, [hostFolder, image]);
   const first = () => pointer.getCards()[0];
   selectCard(first().tile);
   for (const layout of [n.list, n.grid]) {
     layout.click();
-    assert.deepEqual(selected(), [project.nodeId]);
+    assert.deepEqual(selected(), [hostFolder.nodeId]);
   }
   for (const navigate of [
     () => n.more.click(), () => n.order.click(), () => n.noteStatus.onchange(),
@@ -693,7 +693,7 @@ test("layouts preserve selection; page, sort, search, filter, tab, group, folder
 });
 
 test("context menu is blocked during active pointer gesture and keyboard clicks do not trigger coarse double-tap", async t => {
-  const { cards: [folder, first], pointer, calls, selected } = await setup(t, [project, image]);
+  const { cards: [folder, first], pointer, calls, selected } = await setup(t, [hostFolder, image]);
   // 1. Right-click while an active pointer gesture is running must not open the context menu.
   pointer.onGestureStart();
   const ev = fire(first.tile, "contextmenu", { clientX: 10, clientY: 10 });
@@ -807,7 +807,7 @@ test("Windows-style slow second click on .tile-title enters rename for selected 
     assert.deepEqual(calls, []);
   }
 
-  // 6. Folder cards: conversation folder with aliasRevision renames; project/unlinked folder is a no-op.
+  // 6. Folder cards: conversation folder with aliasRevision renames; host/unlinked folder is a no-op.
   const root = document.createElement("div");
   document.body.append(root);
   const cards = new Map(), renamed = [], entered = [];
@@ -815,14 +815,14 @@ test("Windows-style slow second click on .tile-title enters rename for selected 
     edit: (...args) => renamed.push(args),
   });
   t.after(() => { desk.destroy(); root.remove(); });
-  const projCard = folderCard(project, { enter: it => entered.push(it), select: desk.select });
+  const projCard = folderCard(hostFolder, { enter: it => entered.push(it), select: desk.select });
   const convCard = folderCard(thread, { enter: it => entered.push(it), select: desk.select });
   convCard.aliasRevision = 4;
   cards.set(projCard.tile, projCard);
   cards.set(convCard.tile, convCard);
   root.append(projCard.tile, convCard.tile);
 
-  // Project folder: slow title click is a no-op.
+  // Host folder: slow title click is a no-op.
   titleClick(projCard);
   titleClick(projCard);
   t.mock.timers.tick(500);
@@ -854,7 +854,7 @@ test("Windows-style slow second click on .tile-title enters rename for selected 
 });
 
 test("v0.4.7 audit: Alt/Cmd arrow repeats and Ctrl+Shift+F never hijack navigation or IDE Find in Files", async t => {
-  const { n, calls } = await setup(t, [project, thread]);
+  const { n, calls } = await setup(t, [hostFolder, thread]);
   assert.ok(!key("f", { ctrlKey: true, shiftKey: true }).defaultPrevented);
   assert.ok(!key("f", { metaKey: true, shiftKey: true }).defaultPrevented);
   assert.notEqual(document.activeElement, n.query);

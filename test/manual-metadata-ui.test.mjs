@@ -3,7 +3,7 @@ import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { setLocale } from "../app/i18n.mjs";
 import { createViewer } from "../app/viewer.mjs";
-import { clipboard, dom, find, image, mountApp, project, root, thread } from "./app-fixture.mjs";
+import { clipboard, dom, find, image, mountApp, hostFolder, root, thread } from "./app-fixture.mjs";
 
 const ok = data => ({ content: [], structuredContent: { ok: true, data } });
 const fail = error => ({ content: [], isError: true, structuredContent: { ok: false, error } });
@@ -37,7 +37,7 @@ async function back(n) {
 async function mount(t, { aux = false, fields = {} } = {}) {
   const writes = [], reads = [];
   const note = { ...image, image, userTitle: image.title, aiTitle: "AI title", originalNames: ["原件.bmp"],
-    tags: ["Cold"], projects: [project.name], summary: "摘要", summaryOwner: "user",
+    tags: ["Cold"], projects: ["品牌"], summary: "摘要", summaryOwner: "user",
     observations: [], sources: [], obsTotal: 0, metadataTruncated: {}, noteRev: "b".repeat(64), ...fields };
   const state = { metadata: 1, missing: [] };
   const server = {
@@ -53,8 +53,8 @@ async function mount(t, { aux = false, fields = {} } = {}) {
       }
       if (name === "iris_app_list") {
         const data = result.structuredContent.data;
-        data.breadcrumbs = args.nodeId === thread.nodeId ? [root, project, thread] :
-          args.nodeId === project.nodeId ? [root, project] : [root];
+        data.breadcrumbs = args.nodeId === thread.nodeId ? [root, hostFolder, thread] :
+          args.nodeId === hostFolder.nodeId ? [root, hostFolder] : [root];
         if (state.missing.includes(args.nodeId)) data.nodeMissing = true;
         if (data.nodeMissing || (args.tag && !note.tags.includes(args.tag)) || (args.query && args.view === "folders")) {
           Object.assign(data, { total: 0, items: [], nextOffset: null });
@@ -237,7 +237,7 @@ test("Info groups specs, exact bytes, summary, projects, digest and source actio
   assert.match(exif.textContent, /^1/);
   assert.equal(status.dataset.level, "verified-1:1");
   assert.ok(find(info, "viewer-summary").classList.contains("is-empty"));
-  assert.deepEqual(info.querySelectorAll(".viewer-tag-project").map(tag => tag.textContent), [project.name]);
+  assert.deepEqual(info.querySelectorAll(".viewer-tag-project").map(tag => tag.textContent), ["品牌"]);
   const digest = find(info, "viewer-digest");
   assert.equal(find(digest, "viewer-digest-code").textContent, image.sha256);
   assert.equal(digest.querySelectorAll(".primary").length, 0);
@@ -434,7 +434,7 @@ test("saving invalidates both tabs, alternate scope and history without resettin
   await open(n);
   await n.more.onclick();
   await open(n);
-  n.project.value = project.name;
+  n.project.value = "品牌";
   n.tag.value = "Cold";
   n.query.value = "cover";
   n.query.oninput();
@@ -464,12 +464,12 @@ test("saving invalidates both tabs, alternate scope and history without resettin
   assert.ok(old.size >= 5, "both tabs, alternate scope and two prior folders have live cursors");
   await save(n).onclick();
   await back(n);
-  assert.equal(crumbs(n), "资料库›品牌›样稿");
+  assert.equal(crumbs(n), "资料库›Antigravity›样稿");
   assert.equal(n.empty.hidden, false, "empty filtered results must not pop a valid folder");
   assert.equal(find(n.images, "tile"), undefined);
   const local = lists.at(-1);
   assert.deepEqual([local.nodeId, local.project, local.tag, local.query, local.sortBy, local.order],
-    [thread.nodeId, project.name, "Cold", "cover", "bytes", "asc"]);
+    [thread.nodeId, "品牌", "Cold", "cover", "bytes", "asc"]);
   await n.world.onclick();
   assert.equal(lists.findLast(a => a.view === "images").nodeId, undefined);
   await n.overview.onclick();
@@ -483,18 +483,18 @@ test("saving invalidates both tabs, alternate scope and history without resettin
 });
 
 for (const vanished of [false, true]) {
-  test("vanished intersection falls back to " + (vanished ? "library" : "surviving project"), async t => {
+  test("vanished intersection falls back to " + (vanished ? "library" : "surviving host"), async t => {
     const { n, state, writes } = await mount(t);
     await open(n);
     await open(n);
     await open(n);
     edit(n).onclick();
     type(n, "projects", "");
-    state.missing = vanished ? [thread.nodeId, project.nodeId] : [thread.nodeId];
+    state.missing = vanished ? [thread.nodeId, hostFolder.nodeId] : [thread.nodeId];
     await save(n).onclick();
     assert.deepEqual(writes[0].patch, { projects: [] });
     await back(n);
-    assert.equal(crumbs(n), vanished ? "资料库" : "资料库›品牌");
+    assert.equal(crumbs(n), vanished ? "资料库" : "资料库›Antigravity");
     assert.equal(n.empty.hidden, true);
   });
 }

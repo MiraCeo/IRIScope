@@ -19,7 +19,7 @@ const shipped = fs.readFileSync(file);
 
 test("the release regression budget is 320 KiB inclusive, independent of the build ceiling", () => {
   const fitsRelease = bytes => bytes <= 320 * 1024;
-  assert.equal(RELEASE_VERSION, "0.6.5");
+  assert.equal(RELEASE_VERSION, "0.7.0");
   assert.ok(shipped.includes(RELEASE_VERSION));
   assert.ok(fitsRelease(shipped.length), `App: ${shipped.length} B`);
   assert.equal(fitsRelease(327680), true);

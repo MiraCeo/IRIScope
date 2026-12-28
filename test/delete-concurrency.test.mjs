@@ -25,7 +25,7 @@ const hugeId = '"\\'.repeat(70_000);
 
 function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-delete-concurrency-")));
-  const configOptions = { env: {}, home, legacyDir: path.join(home, "legacy"), vaultDir: path.join(home, "vault"),
+  const configOptions = { env: {}, home, vaultDir: path.join(home, "vault"),
     configPath: path.join(home, "prefs", "config.json") };
   const html = process.env.IRIS_APP_HTML;
   delete process.env.IRIS_APP_HTML;
@@ -151,9 +151,9 @@ test("real batch receipts match record witnesses and expose a peer delete betwee
   assert.deepEqual(after.recordIds, [null, null, null]);
 });
 
-test("preview and confirmation never adopt an unconfigured Windows legacy vault", async t => {
+test("preview and confirmation never create configuration for an explicit vault", async t => {
   const { vault, configOptions, manage, confirm } = fixture(t);
-  const options = { configOptions: { ...configOptions, vaultDir: undefined, legacyDir: vault.root, platform: "win32" } };
+  const options = { configOptions: { ...configOptions, vaultDir: vault.root } };
   const { data } = await manage({ action: "previewDelete" }, options);
   assert.equal(fs.existsSync(configOptions.configPath), false);
   const result = await confirm(data, {}, options);

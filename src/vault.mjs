@@ -26,7 +26,7 @@ import {
 import { indexCandidates, indexFilters, inConversation, matchObservations, skippableNoteError } from "./index-query.mjs";
 import { diagnoseLogs, recordOperation } from "./operation-log.mjs";
 import {
-  ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, InvalidVaultEntryError, TRANSIENT_FS_CODES,
+  DEFAULT_LOSSLESS_MAX_SIDE, InvalidParamsError, InvalidVaultEntryError, TRANSIENT_FS_CODES,
   atomicWriteFile, captureOwnedLockId, captureParentId, checkNode, dirIdentity, dirIdentityState, managedPath,
   physicalKey, physicalRoot, requireVaultLock, retryTransient, scheduleUnlockRetry, sha256Buffer, sleepSync, sourceFileIdentity, syncDirectory,
   verifyOwnedLockDir, writeTemp,
@@ -40,7 +40,7 @@ import {
   validateIndexItem, validateNoteDocument, validateRegion,
 } from "./vault-schema.mjs";
 
-export { ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, atomicWriteFile, sha256Buffer };
+export { DEFAULT_LOSSLESS_MAX_SIDE as ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, atomicWriteFile, sha256Buffer };
 
 export { DEFAULT_VAULT_DIR } from "./config.mjs";
 export { INDEX_SCHEMA_VERSION, NOTE_SCHEMA_VERSION, validateIndexItem, validateNoteDocument, validateRegion };
@@ -125,7 +125,7 @@ function cropEntryBytes(fp, stat) {
 }
 
 export function resolveVaultDir(explicitDir) {
-  // A request-bound vault (also the read-only adoption probe) must never
+  // A request-bound vault must never
   // consult mutable preferences again, even after a queue or worker delay.
   return explicitDir ? physicalRoot(explicitDir) : resolveConfig().root;
 }
@@ -1633,7 +1633,7 @@ export class IrisVault {
     const absBlob = this.absPath(item.blobRelPath);
     const absNote = this.absPath(item.noteRelPath);
     const maxSide = Math.max(item.width, item.height);
-    const fitsReadFileSize = maxSide <= ANTIGRAVITY_LOSSLESS_MAX_SIDE;
+    const fitsReadFileSize = maxSide <= DEFAULT_LOSSLESS_MAX_SIDE;
     const supported = pixelOpsSupported(item);
     const exifOrientation = item.exifOrientation ?? 1;
 

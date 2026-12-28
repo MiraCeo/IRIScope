@@ -10,7 +10,6 @@ export const healthTranslations = {
   "配置文件": "Config file",
   "环境变量": "Environment",
   "显式指定": "Explicit",
-  "旧版资料库": "Legacy vault",
   "生效缓存上限 · 只读": "Effective cache limits · read-only",
   "切片数量": "Crop count",
   "裁切空间": "Crop cache space",

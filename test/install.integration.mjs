@@ -48,13 +48,13 @@ test("install CLI validates arguments and vault environment before deploying to 
     log = "";
     const write = line => { log += line; };
     return runDeployment(["--target", target, ...extra],
-      { AGY_IRIS_VAULT: vault, AGY_IRIS_CONFIG: config }, { log: write, error: write });
+      { IRIS_VAULT: vault, IRIS_CONFIG: config }, { log: write, error: write });
   }
   const vault = path.join(tmp, "vault");
   assert.equal(invoke(vault, "--unknown"), 1);
   assert.match(log, /Usage:/);
   assert.equal(invoke(path.join(target, "archive")), 1);
-  assert.match(log, /AGY_IRIS_VAULT/);
+  assert.match(log, /IRIS_VAULT/);
   assert.equal(fs.existsSync(target), false);
   assert.equal(invoke(vault), 0, log);
   assert.match(log, /Installed agy-iris/);
@@ -68,14 +68,14 @@ test("deploy refuses config and persisted vault overlap before creating parents,
   const prefs = path.join(tmp, "prefs");
   const config = path.join(prefs, "config.json");
   const archive = path.join(tmp, "archive", "nested");
-  const env = { AGY_IRIS_CONFIG: config };
+  const env = { IRIS_CONFIG: config };
   fs.mkdirSync(prefs);
   const saved = { schemaVersion: 1, revision: 9, vaultDir: archive, locale: "zh", hoverDwellMs: 0 };
   writeJSON(config, saved);
   const alias = path.join(tmp, "alias");
   fs.symlinkSync(prefs, alias, "junction");
   for (const target of [prefs, path.join(prefs, "child"), path.join(alias, "child")]) {
-    assert.throws(() => deployRuntime(root, target, undefined, env), /AGY_IRIS_CONFIG/);
+    assert.throws(() => deployRuntime(root, target, undefined, env), /IRIS_CONFIG/);
   }
   for (const override of [undefined, path.join(tmp, "override")]) {
     for (const target of [path.dirname(archive), archive, path.join(archive, "plugin")]) {
@@ -103,7 +103,7 @@ test("an empty deployment target selected as a vault while staging is never repl
     if (path.basename(from) === "config.mjs") writeJSON(config, { ...prefs, revision: 2, vaultDir: target });
     copy(from, to, flags);
   });
-  assert.throws(() => deployRuntime(root, target, undefined, { AGY_IRIS_CONFIG: config }), /vault/i);
+  assert.throws(() => deployRuntime(root, target, undefined, { IRIS_CONFIG: config }), /vault/i);
   assert.deepEqual(fs.readdirSync(target), []);
   assert.equal(readJSON(config).vaultDir, target);
 });
@@ -120,7 +120,7 @@ test("install stages only runtime files and replaces an earlier deployment", asy
   const plugin = JSON.parse(fs.readFileSync(path.join(target, "plugin.json"), "utf8"));
   assert.ok(fs.existsSync(path.join(target, plugin.logo)));
   const help = await runNode(tmp, [path.join(target, "src", "cli.mjs"), "--help"], undefined,
-    { ...process.env, AGY_IRIS_VAULT: path.join(tmp, "test-vault") });
+    { ...process.env, IRIS_VAULT: path.join(tmp, "test-vault") });
   assert.ok(help.includes(plugin.version));
   assert.match(help, /sheet --grid diff --refs <before,after> \[--threshold <0\.\.255>\]/);
 });
@@ -298,7 +298,7 @@ test("replacement never discards a vault, local rules or unexpected user files",
   }
 });
 
-test("install refuses AGY_IRIS_VAULT in a deployment even via an alias or missing descendant", (t) => {
+test("install refuses IRIS_VAULT in a deployment even via an alias or missing descendant", (t) => {
   const tmp = temp(t);
   const target = path.join(tmp, "plugin");
   const alias = path.join(tmp, "alias");
@@ -308,13 +308,13 @@ test("install refuses AGY_IRIS_VAULT in a deployment even via an alias or missin
   const previous = '{"name":"agy-iris","version":"0.1.0"}';
   fs.writeFileSync(manifest, previous);
   for (const vault of [target, path.join(target, "src", "archive"), path.join(alias, "src", "archive")]) {
-    assert.throws(() => deployRuntime(root, target, vault), /AGY_IRIS_VAULT/, vault);
+    assert.throws(() => deployRuntime(root, target, vault), /IRIS_VAULT/, vault);
     assert.equal(fs.readFileSync(manifest, "utf8"), previous);
     assert.deepEqual(fs.readdirSync(path.join(target, "src")), []);
   }
 });
 
-test("replacement detects nested vault layouts and locks without AGY_IRIS_VAULT", t => {
+test("replacement detects nested vault layouts and locks without IRIS_VAULT", t => {
   const tmp = temp(t);
   for (const marker of ["blobs", "notes", ".agy-iris.lock", ".vault.lock"]) {
     const target = path.join(tmp, "plugin-" + marker);

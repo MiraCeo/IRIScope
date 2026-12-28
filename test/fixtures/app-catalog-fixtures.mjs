@@ -16,12 +16,12 @@ const shas = page => page.items.map(i => i.sha256);
 function setup(t, rows) {
   const ctx = fixture(t, rows);
   const { vault, items } = ctx;
-  const previous = process.env.AGY_IRIS_VAULT;
+  const previous = process.env.IRIS_VAULT;
   t.after(() => {
-    if (previous === undefined) delete process.env.AGY_IRIS_VAULT;
-    else process.env.AGY_IRIS_VAULT = previous;
+    if (previous === undefined) delete process.env.IRIS_VAULT;
+    else process.env.IRIS_VAULT = previous;
   });
-  process.env.AGY_IRIS_VAULT = vault.root;
+  process.env.IRIS_VAULT = vault.root;
   const keys = Object.keys(items);
   const file = i => vault.absPath(items[keys[i]].noteRelPath);
   function note(i, ids = [], texts = []) {

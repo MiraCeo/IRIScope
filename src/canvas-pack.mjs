@@ -1,9 +1,9 @@
-import { ANTIGRAVITY_LOSSLESS_MAX_SIDE } from "./shared.mjs";
+import { resolveModelProfile } from "./model-profiles.mjs";
 
 export const PACK_VERSION = "pk2";
 export const PACK_HEADER_HEIGHT = 20;
 export const PACK_GUTTER = 4;
-export const PACK_MAX_SIDE = ANTIGRAVITY_LOSSLESS_MAX_SIDE;
+export const PACK_MAX_SIDE = resolveModelProfile().maxPackCanvasSide;
 export const PACK_SPACING_TIERS = [
   { name: "loose", m: 16, gx: 24, gy: 32 },
   { name: "regular", m: 12, gx: 16, gy: 24 },

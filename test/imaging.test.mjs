@@ -136,20 +136,20 @@ test("integer mode keeps strict BOX even outside the auto denominator and utiliz
 });
 
 test("overview defaults follow the environment and explicit maxSide wins", () => {
-  const saved = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
+  const saved = process.env.IRIS_OVERVIEW_MAX_SIDE;
   try {
-    delete process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
+    delete process.env.IRIS_OVERVIEW_MAX_SIDE;
     assert.equal(DEFAULT_OVERVIEW_MAX_SIDE, 2000);
     assert.equal(clampMaxSide(), 2000);
     for (const [configured, expected] of [["0", 256], ["bad", 2000], ["9000", 2000], ["1536", 1536]]) {
-      process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = configured;
+      process.env.IRIS_OVERVIEW_MAX_SIDE = configured;
       assert.equal(clampMaxSide(), expected);
     }
     assert.ok(planOverviewScale(1800, 1).finalWidth <= 1536);
     assert.equal(planOverviewScale(1800, 1, { maxSide: 2000 }).strategy, "native-1:1");
   } finally {
-    if (saved === undefined) delete process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
-    else process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = saved;
+    if (saved === undefined) delete process.env.IRIS_OVERVIEW_MAX_SIDE;
+    else process.env.IRIS_OVERVIEW_MAX_SIDE = saved;
   }
 });
 

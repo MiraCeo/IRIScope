@@ -16,8 +16,8 @@ export const EXPECTED_APP_TOOLS = Object.freeze([
 // Each call owns its nested data. Legacy mocks opt into newer capabilities explicitly.
 export function makeCurrentOpenReply(overrides = {}) {
   return {
-    version: RELEASE_VERSION, appProtocol: 1, surfaceHints: ["aux_pane", "global"], conversationId: "A",
-    vaultEpoch: 1, settingsRevision: 0, capabilities: { settings: true }, ...overrides,
+    version: RELEASE_VERSION, appProtocol: 1, hostClient: "agy", surfaceHints: ["aux_pane", "global"], conversationId: "A",
+    vaultEpoch: 1, settingsRevision: 0, capabilities: { settings: true, fileView: true }, ...overrides,
   };
 }
 

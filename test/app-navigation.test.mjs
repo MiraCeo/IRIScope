@@ -171,6 +171,43 @@ test("boot disables every page entry; Health is global-only and lazy", async t =
   assert.equal(calls.filter(name => name === "iris_app_health").length, 1);
 });
 
+for (const [context, response, capability, aux] of [
+  ["thread", "global", false, true],
+  ["global", "aux_pane", true, false],
+  [undefined, "aux_pane", false, true],
+  ["fullscreen", "global", true, false],
+  ["fullscreen", undefined, true, true],
+]) {
+  test(`startup: context ${context} → server ${response} → capability ${capability}`, async t => {
+    const calls = [];
+    const { n, barriers, samples } = await mountApp(t, { aux: capability, server: {
+      holdOpen: true, version: "0.7.0", hostContext: { surface: context, displayMode: "fullscreen" },
+      openData: { hostClient: "codex", surface: response },
+      settings: { vaultDir: "/fixture", revision: 1, vaultEpoch: 3, locale: "zh", hoverDwellMs: 400,
+        gridSizeGlobal: "large", gridSizeAux: "small" },
+      reply({ name }, result) {
+        calls.push(name);
+        if (name === "iris_app_list" && aux) result.structuredContent.data.breadcrumbs[1] =
+          { kind: "client", nameKey: "client", client: "codex", nodeId: "host" };
+        return result;
+      },
+    } });
+    assert.deepEqual(samples, ["A"]);
+    assert.deepEqual(calls, []);
+    assert.equal(n.capture.children.length + n.health.children.length, 0);
+    barriers.release();
+    await tick();
+    assert.deepEqual(samples, ["A"]);
+    assert.deepEqual(calls, ["iris_app_settings", ...(aux ? ["iris_app_consumption"] : []), "iris_app_list"]);
+    assert.equal(document.body.dataset.surface, aux ? "aux_pane" : "global");
+    assert.equal(document.body.dataset.cardSize, aux ? "small" : "large");
+    assert.equal(n["health-toggle"].hidden, aux);
+    assert.equal(n["settings-health"].hidden, aux);
+    if (aux) assert.equal(n.crumbs.children[2].textContent, "Codex");
+    page(n, "gallery");
+  });
+}
+
 test("only leaving Gallery clears its toast; Back preserves maintenance receipts", async t => {
   const { n, settings, health, viewer, calls } = await workspace(t);
   for (const open of [settings, health, viewer]) {
@@ -630,11 +667,11 @@ test("path, conversation and all three SHA anchors have distinct copy receipts a
   assert.deepEqual(updates, []);
 });
 
-for (const [aux, conversationId, current] of [[true, "A", true], [true, "a", false], [false, "A", false]]) {
-  test(`Viewer jump aux=${aux} conversation=${conversationId} waits for the host; Back restores Overview`, async t => {
+for (const [aux, conversationId, current, client] of [[true, "A", true], [true, "a", false], [false, "A", false], [true, "A", false, "codex"]]) {
+  test(`Viewer jump aux=${aux} client=${client} conversation=${conversationId} waits for the host; Back restores Overview`, async t => {
     const nodeId = "n".repeat(24);
     const { n, viewer, barriers, change, lists, updates, mismatches } =
-      await workspace(t, { aux, detail: { sources: [{ conversationId, nodeId }] } });
+      await workspace(t, { aux, detail: { sources: [{ conversationId, client, nodeId }] } });
     if (!aux) await viewer();
     if (aux) {
       await n.overview.onclick();

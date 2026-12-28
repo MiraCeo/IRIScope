@@ -1,10 +1,10 @@
 {
   "name": "agy-iris",
-  "version": "0.6.5",
-  "repository": "https://github.com/MiraCeo/agy-iris",
-  "homepage": "https://github.com/MiraCeo/agy-iris",
-  "bugs": "https://github.com/MiraCeo/agy-iris/issues",
-  "description": "Immutable Raw Image Store for Antigravity: local SHA-256 archive, adaptive overviews, 1:1 crops and structured notes.",
+  "version": "0.7.0",
+  "repository": "https://github.com/MiraCeo/IRIScope",
+  "homepage": "https://github.com/MiraCeo/IRIScope",
+  "bugs": "https://github.com/MiraCeo/IRIScope/issues",
+  "description": "IRIScope (Immutable Raw Image Store for Coordinate-based Observation and Pixel Extraction): local SHA-256 archive, adaptive overviews, 1:1 crops and structured notes.",
   "type": "module",
   "license": "MIT",
   "engines": {

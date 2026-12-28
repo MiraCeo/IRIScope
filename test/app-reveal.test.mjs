@@ -11,11 +11,11 @@ import { IrisVault } from "../src/vault.mjs";
 
 function fixture(t, platform = "win32") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "iris reveal, "));
-  const old = process.env.AGY_IRIS_VAULT;
-  process.env.AGY_IRIS_VAULT = path.join(dir, "archive");
+  const old = process.env.IRIS_VAULT;
+  process.env.IRIS_VAULT = path.join(dir, "archive");
   t.after(() => {
-    if (old === undefined) delete process.env.AGY_IRIS_VAULT;
-    else process.env.AGY_IRIS_VAULT = old;
+    if (old === undefined) delete process.env.IRIS_VAULT;
+    else process.env.IRIS_VAULT = old;
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const file = path.join(dir, "a.png");

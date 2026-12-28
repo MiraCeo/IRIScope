@@ -8,7 +8,7 @@ import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { PNG } from "pngjs";
 import { consumption } from "../src/consumption.mjs";
-import { readConversationHistory } from "../src/conversation-history.mjs";
+import { getHistoryConversation, readConversationHistory } from "../src/conversation-history.mjs";
 import { CropEvidenceTracker } from "../src/crop-evidence.mjs";
 import { startStdioServer } from "../src/mcp-server.mjs";
 import { readOperations } from "../src/operation-log.mjs";
@@ -43,7 +43,7 @@ test("fitsDirect, not dimensions alone, determines applicable verified rows; ove
   assert.equal(vault.verify().ok, true);
 });
 
-test("without host metadata, explicit crop source fields support local ingestion and delivered 1:1 evidence", async t => {
+test("without host metadata only matching client provenance can attest delivered 1:1 evidence", async t => {
   const { session, vault, dir } = fixture(t);
   const { deliver, run } = session(new CropEvidenceTracker());
   const file = path.join(dir, "source.png");
@@ -57,6 +57,12 @@ test("without host metadata, explicit crop source fields support local ingestion
   assert.equal(doc.sources[0].client, source.client);
   assert.equal(doc.sources[0].conversationId, thread);
   assert.deepEqual(doc.projects, [source.project]);
+  const untrusted = note(sha256, region, { conversationId: thread });
+  delete untrusted.params._meta;
+  assert.equal(body(await run(untrusted)).cropEvidence, "unverified");
+  const matched = crop(sha256, [region], { client: "agy", conversationId: thread });
+  delete matched.params._meta;
+  await deliver(matched);
   for (const [conversationId, expected] of [[thread, "covered"], ["other", "unverified"]]) {
     const append = note(sha256, region, { conversationId });
     delete append.params._meta;
@@ -131,7 +137,7 @@ function checkOverviewReads(vault, ref, expected) {
   const { consumed } = consumption.query(vault.physicalKey, thread, items);
   assert.ok(consumed.every(n => n !== null && n === consumed[0]));
   assert.deepEqual(regions(consumption.history(vault.physicalKey, thread)), expected);
-  const persisted = readConversationHistory(vault.root).conversations.get(thread);
+  const persisted = getHistoryConversation(readConversationHistory(vault.root), thread);
   assert.deepEqual(regions(persisted.entries), expected);
 }
 

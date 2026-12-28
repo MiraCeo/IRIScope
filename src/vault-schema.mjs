@@ -45,6 +45,24 @@ export function normalizeClient(client) {
   return cleaned || "agy";
 }
 
+export function validClientId(client) {
+  return typeof client === "string" && client === normalizeClient(client) && client.length > 0 &&
+    Buffer.byteLength(client) <= 64 && !/[\x00-\x1f\x7f\uD800-\uDFFF\uFFFD]/u.test(client);
+}
+
+export function sessionKey(client, conversationId) {
+  return JSON.stringify([normalizeClient(client), conversationId]);
+}
+
+export function clientDisplayLabel(client) {
+  switch (normalizeClient(client)) {
+    case "agy": return "Antigravity";
+    case "codex": return "Codex";
+    case "cli": return "CLI";
+    default: return client.trim();
+  }
+}
+
 export function normalizeVia(via) {
   if (!via || typeof via !== "string") return "local-path";
   const cleaned = via.trim().toLowerCase();

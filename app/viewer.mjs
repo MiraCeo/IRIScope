@@ -132,11 +132,11 @@ function metadata(detail, panel, copyPath) {
   return summary;
 }
 
-// Membership belongs to the whole image. An unbound row alone is never
-// evidence that this image belongs in an unlinked directory.
-function sessionControls(ctx, label, { alias, conversationId: id, nodeId }, unlinkedNodeId) {
-  const conversation = Boolean(id || nodeId);
-  const token = conversation ? nodeId : unlinkedNodeId;
+// A source without an ID can have a host-specific unlinked token. Compact
+// observations instead omit oversized IDs but keep their conversation token.
+function sessionControls(ctx, label, { alias, conversationId: id, nodeId, client }, unlinkedNodeId, review = false) {
+  const conversation = Boolean(id || review && nodeId);
+  const token = nodeId ?? (!conversation && unlinkedNodeId);
   if (!conversation && !token) return div("sub", () => t(label) + " · " + t("未绑定"));
   const text = div("sub");
   if (label) text.append(node("span", null, msg(label)));
@@ -150,8 +150,8 @@ function sessionControls(ctx, label, { alias, conversationId: id, nodeId }, unli
     bind(folder, "title", msg("打开文件夹 · {0}", name));
     folder.append(icon("folder", 14), title);
     folder.onclick = () => ctx.onOpenFolder(conversation
-      ? { kind: "conversation", nodeId: token, ...(id ? { conversationId: id, name } : { nameKey: "untitled" }) }
-      : { kind: "unlinked", nodeId: token }, ctx.signal);
+      ? { kind: "conversation", client, nodeId: token, ...(id ? { conversationId: id, name } : { nameKey: "untitled" }) }
+      : { kind: "unlinked", client, nodeId: token }, ctx.signal);
     actions.append(folder);
   } else actions.append(title);
   if (id) {
@@ -213,6 +213,11 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   const unit = (view = transform) => ({ ...view, zoom: 1, pan: { x: 0, y: 0 } });
   const full = { x: 0, y: 0, w: image.width, h: image.height };
   let bitmap, transform, drag, selected, hovered, frame, anim, fitting = true;
+  let fitRequested = true, layoutDirty = false, restore;
+  // CSS minimums may leave a nonzero stage inside a 0 × 0 host iframe.
+  const measurable = () => globalThis.window?.innerWidth !== 0 && globalThis.window?.innerHeight !== 0 &&
+    stage.clientWidth > 0 && stage.clientHeight > 0;
+  const interactive = () => transform?.zoom && measurable();
   let roi = backend ? initialRegion : null, pendingFocus = !!roi, scrollTop;
   let view = roi ? "roi" : "original", previousView = "original";
   let showMarks = true, spaceHeld = false, blockDouble = false;
@@ -348,12 +353,13 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
       (bitmap?.img ?? state).hidden = on;
       marks.disabled = orientation.disabled = hd.disabled = on || !bitmap;
       if (on) {
-        original ??= { transform, fitting };
+        original ??= { transform, fitting, fitRequested };
         transform = model.transform;
         fitting = model.fitting ?? true;
+        fitRequested = !transform.zoom;
       } else {
         model.fitting = fitting;
-        ({ transform, fitting } = original);
+        ({ transform, fitting, fitRequested } = original);
         original = null;
         if (!bitmap) {
           reading.textContent = "";
@@ -683,12 +689,20 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   function draw() {
-    if (!transform?.zoom || frame || signal.aborted || ctx.suspended()) return;
+    if (frame || signal.aborted || ctx.suspended() || !interactive()) return;
     const job = frame = {};
     job.id = requestAnimationFrame(ts => {
       if (job !== frame) return;
       frame = null;
-      if (!transform?.zoom || signal.aborted || ctx.suspended()) return;
+      if (signal.aborted || ctx.suspended() || !interactive()) return;
+      // Resolving a 0-height iframe can take the browser another layout pass
+      // (e.g. dynamic viewport units). Clamp once, at paint, not to an interim
+      // toolbar height that would permanently displace a manually panned image.
+      if (restore?.view === transform) {
+        const { w, h } = transform.viewport = size();
+        transform.pan = clampPan(restore.x + w / 2, restore.y + h / 2, transform.zoom);
+        restore = null;
+      }
       if (anim?.gen === transform) advance(ts);
       else anim = null;
       const { zoom, scale } = transform;
@@ -732,9 +746,16 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   function fit({ animate = false } = {}) {
+    fitRequested = true;
+    restore = null;
+    if (!measurable()) {
+      layoutDirty = true;
+      return;
+    }
     if (!transform || ctx.suspended()) return;
+    fitRequested = layoutDirty = false;
     const target = fitTarget();
-    if (animate) return animateTo({ ...target, mode: "target", fitting: true });
+    if (animate && transform.zoom) return animateTo({ ...target, mode: "target", fitting: true });
     cancelAnim();
     transform.zoom = target.targetZoom;
     transform.pan = target.targetPan;
@@ -751,12 +772,16 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   function move(x, y) {
+    if (!interactive()) return;
+    restore = null;
     transform.pan = clampPan(x, y, transform.zoom);
     fitting = false;
     draw();
   }
 
   function zoomTo(value, point, { animate = true } = {}) {
+    if (!interactive()) return;
+    restore = null;
     const { w, h } = size();
     const anchor = point ?? { x: w / 2, y: h / 2 };
     const { width, height } = displaySize(unit());
@@ -781,6 +806,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   function focusRegion(region, maxZoom) {
+    if (!interactive()) return;
     const { w, h } = size();
     const rect = origRectToDisplayRect(region, unit());
     const z = Math.min(Math.max(1, w - 64) / rect.w, Math.max(1, h - 64) / rect.h, maxZoom);
@@ -819,7 +845,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
       const line = div("card-title");
       line.append(node("strong", null, warning ? number + " · 1:1" : label), node("span", null, () => coords(row.region)));
       if (warning) line.append(node("span", "evidence", warning));
-      const session = sessionControls(ctx, key("核验会话"), row, unlinkedNodeId);
+      const session = sessionControls(ctx, key("核验会话"), row, unlinkedNodeId, true);
       card.append(line, div("text", row.text + (row.truncated ? "…" : "")), div("sub", () => date(row.recordedAt)));
       bind(mark, "aria-label", () => label() + " " + coords(row.region));
       bind(mark, "title", () => label() + " · " + coords(row.region));
@@ -872,7 +898,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
   }
 
   stage.onwheel = e => {
-    if (!transform?.zoom || drag || !e.deltaY) return;
+    if (!interactive() || drag || !e.deltaY) return;
     e.preventDefault();
     const now = e.timeStamp || performance.now(), amount = Math.abs(e.deltaY);
     if (e.ctrlKey) wheelBurst.direct = true;
@@ -882,14 +908,14 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     zoomTo((wheelBurst.direct ? transform.zoom : currentTarget()) * factor, pointer(e), { animate: !wheelBurst.direct });
   };
   stage.ondblclick = e => {
-    if (!transform?.zoom || view === "roi" || blockDouble || e.button !== 0 ||
+    if (!interactive() || view === "roi" || blockDouble || e.button !== 0 ||
         e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.target !== stage && e.target !== (original ? model : bitmap).img) return;
     const { targetZoom } = fitTarget(), z = transform.zoom;
     if ((!fitting && z > targetZoom * 1.03) || z >= maxZoom() * .98) fit({ animate: true });
     else zoomTo(Math.min(targetZoom * 2, z < native100() * .98 ? native100() : maxZoom()), pointer(e));
   };
   stage.onpointerdown = e => {
-    if (!transform?.zoom || drag || e.button > 1) return;
+    if (!interactive() || drag || e.button > 1) return;
     e.preventDefault();
     cancelAnim();
     const activate = e.button === 0 && !e.shiftKey && !spaceHeld;
@@ -905,9 +931,10 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     stage.dataset.drag = drag.mode;
     stage.focus({ preventScroll: true });
   };
-  stage.onpointermove = e => { if (drag?.id === e.pointerId) updateDrag(e); };
+  stage.onpointermove = e => { if (drag?.id === e.pointerId && interactive()) updateDrag(e); };
   stage.onpointerup = e => {
     if (drag?.id !== e.pointerId) return;
+    if (!interactive()) return stopDrag();
     updateDrag(e);
     if (!drag.moved && drag.entry) choose(drag.entry, true);
     else if (!drag.moved && drag.sentMark && sentMarks.contains(drag.sentMark)) drag.sentMark.click();
@@ -942,17 +969,26 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     e.preventDefault();
   };
   function layout() {
-    cancelAnim();
+    if (signal.aborted || ctx.suspended()) return;
     const { w, h } = size();
-    if (!transform || signal.aborted || ctx.suspended() || !w || !h) return;
-    if (pendingFocus && !original) {
-      // A decode or tab change can precede the first measurable canvas.
-      pendingFocus = false;
-      const r = activeRegion();
-      if (r) focusRegion(r, roi ? maxZoom() : Math.max(2, transform.zoom || 1));
-      else fit();
-    } else if (fitting) fit();
-    else {
+    if (anim?.fitting) fitRequested = true;
+    cancelAnim();
+    if (!measurable()) {
+      layoutDirty = true;
+      resetInput();
+      return;
+    }
+    if (!transform) return;
+    const previous = transform.viewport;
+    transform.viewport = { w, h };
+    if (fitRequested || fitting || !transform.zoom) fit();
+    else if (layoutDirty || restore?.view === transform) {
+      // Keep the same image-space point under the centre of the restored pane.
+      layoutDirty = false;
+      const { x, y } = transform.pan;
+      if (restore?.view !== transform) restore = { view: transform, x: x - previous.w / 2, y: y - previous.h / 2 };
+      draw();
+    } else {
       const { x, y } = transform.pan;
       // Only the direct-view drawer can clip an ROI on its own bitmap.
       // Never undo a deliberate pan when restoring the original canvas.
@@ -961,9 +997,22 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
         move(x + (w - b.w) / 2 - b.x, y + (h - b.h) / 2 - b.y);
       } else move(x, y);
     }
+    if (pendingFocus && !original) {
+      // A decode or tab change can precede the first measurable canvas.
+      pendingFocus = false;
+      const r = activeRegion();
+      if (r) focusRegion(r, roi ? maxZoom() : Math.max(2, transform.zoom || 1));
+      else fit();
+    }
   }
   const resize = new ResizeObserver(layout);
   resize.observe(stage);
+  globalThis.window?.addEventListener?.("resize", () => {
+    if (!measurable()) layout();
+    // Wait for the new media/container queries before reading the stage.
+    // ResizeObserver may not fire when CSS minimums kept its size unchanged.
+    else if (layoutDirty) requestAnimationFrame(() => { if (layoutDirty) layout(); });
+  }, { signal });
   signal.addEventListener("abort", () => {
     resetInput();
     cancelModel();
@@ -994,6 +1043,7 @@ function workspace(ctx, detail, bodyEl, initialRegion, sentContext, fromSent) {
     resetInput();
     const { renderedSize, scale, exifOrientation = 1 } = meta;
     bitmap = { img, exif: exifOrientation };
+    fitRequested = true;
     transform = { originalSize: image, renderedSize, scale, exifOrientation };
     bind(img, "alt", () => imageTitle(detail));
     img.width = renderedSize.width;

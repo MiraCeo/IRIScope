@@ -65,11 +65,11 @@ function fixture(t) {
   });
   const dir = fs.realpathSync.native(tmp);
   const options = {
-    home: dir, env: {}, vaultDir: path.join(dir, "vault"), legacyDir: path.join(dir, "legacy"),
+    home: dir, env: {}, vaultDir: path.join(dir, "vault"),
     configPath: path.join(dir, "prefs", "config.json"), pluginDir: path.join(dir, "plugin"),
   };
   for (const [key, value] of Object.entries({
-    AGY_IRIS_PREWARM: "1", AGY_IRIS_OVERVIEW_MAX_SIDE: "512", AGY_IRIS_MAX_CROPS: "120",
+    IRIS_PREWARM: "1", IRIS_OVERVIEW_MAX_SIDE: "512", IRIS_MAX_CROPS: "120",
   })) {
     const previous = process.env[key];
     process.env[key] = value;
@@ -226,7 +226,7 @@ test("overview-focus never reports an ordinary fallback as ready if the maxSide 
   const item = ingest(image(960, 600));
   const items = [selection(item), selection(item, pixel)];
   const pending = wait(...items);
-  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "2000"; // native overview, no focus band
+  process.env.IRIS_OVERVIEW_MAX_SIDE = "2000"; // native overview, no focus band
   assert.deepEqual((await pending).states, ["cold", "cold"]);
   assert.deepEqual(jobs, []);
   assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
@@ -425,7 +425,7 @@ test("sheet-pack: a malformed note, a missing blob or failed CAS check on a late
 test("sheet-pack: too many unique pages for maxCrops is CACHE_BUSY before dispatch", async t => {
   const { vault, wait, ingest, jobs } = fixture(t);
   const rows = twoPagePngs.map(ingest);
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  process.env.IRIS_MAX_CROPS = "1";
   assert.deepEqual((await wait(...rows.map(row => selection(row)))).states, Array(4).fill("cold"));
   assert.deepEqual(jobs, []);
   assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
@@ -502,7 +502,7 @@ test("revoked, stale, direct, missing and disabled selections never enqueue succ
   submit(paneId, 1, large);
   await new Promise(setImmediate);
   await replace(direct, selection({ sha256: "a".repeat(64) }));
-  process.env.AGY_IRIS_PREWARM = "0";
+  process.env.IRIS_PREWARM = "0";
   await replace(large);
   assert.equal(jobs.length, 1);
   assert.deepEqual(flush(vault), []);
@@ -513,7 +513,7 @@ test("a 2040×980 ROI with only one published tile is cold even when that tile's
   const item = ingest(twoTilePng);
   // The ROI fits the per-call limit, but the first tile fills the last slot.
   generateCrops(vault, vault.resolveRef(item.sha256), { boxes: [pixel] });
-  process.env.AGY_IRIS_MAX_CROPS = "2";
+  process.env.IRIS_MAX_CROPS = "2";
   const full = selection(item, twoTiles), first = selection(item, firstTile);
   const [main, peer] = await Promise.all([wait(full, full), waitOn(randomUUID(), first)]);
   assert.deepEqual(main, { accepted: true, revision: 1, states: ["cold", "cold"] });
@@ -654,7 +654,7 @@ test("full cache: existing hit remains ready without a second hash or mtime refr
   const { outputPath } = generateOverview(vault, vault.resolveRef(item.sha256));
   fs.utimesSync(outputPath, 100, 100);
   const before = snapshot(vault.cropsDir);
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  process.env.IRIS_MAX_CROPS = "1";
   const open = t.mock.method(fs, "openSync");
   assert.deepEqual((await wait(selection(item, pixel), selection(item), selection(small), selection(item))).states,
     ["cold", "ready", "direct", "ready"]);
@@ -689,11 +689,11 @@ test("CAS corruption is cold, not auto-retried; a changed attempt rechecks witho
   assert.ok(!("cached" in events[0]));
 });
 
-test("AGY_IRIS_PREWARM=0 is a no-op even with eligible items; foreground rendering still works", async t => {
+test("IRIS_PREWARM=0 is a no-op even with eligible items; foreground rendering still works", async t => {
   const { vault, jobs, wait, ingest, config } = fixture(t);
   const item = ingest(image(2001, 9));
   const before = snapshot(vault.root);
-  process.env.AGY_IRIS_PREWARM = "0";
+  process.env.IRIS_PREWARM = "0";
   assert.deepEqual((await wait(selection(item), selection(item, pixel))).states, ["cold", "cold"]);
   assert.deepEqual(snapshot(vault.root), before);
   assert.deepEqual(jobs, []);
@@ -784,7 +784,7 @@ test("successful publication waits for unlock; permanent failure is cold without
 
 test("P1-01: evicted cache downgrades reused ready slot to cold on subsequent revision without regenerating", async t => {
   const { vault, jobs, wait, ingest } = fixture(t);
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  process.env.IRIS_MAX_CROPS = "1";
   const a = ingest(image(2001, 9)), b = ingest(image(2002, 9));
   const selA = selection(a), selB = selection(b);
   assert.deepEqual((await wait(selA)).states, ["ready"]);
@@ -823,7 +823,7 @@ test("P2-02: direct requires intact original blob and full-cache skip logs CACHE
   fs.rmSync(small.blobPath, { force: true });
   assert.deepEqual((await wait(selection(small))).states, ["cold"]);
 
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  process.env.IRIS_MAX_CROPS = "1";
   const a = ingest(image(2001, 9)), b = ingest(image(2002, 9));
   generateOverview(vault, vault.resolveRef(a.sha256));
   assert.deepEqual((await wait(selection(b))).states, ["cold"]);
@@ -879,7 +879,7 @@ test("R2-P2-01 & R3-P2-01: reused direct downgrades if original vanishes; shared
   // 1 free slot (maxCrops=2 with 1 pre-filled): shared flight serves full ROI + tile 1 + tile 2.
   const wide = ingest(twoTilePng);
   generateCrops(vault, vault.resolveRef(wide.sha256), { boxes: [pixel] });
-  process.env.AGY_IRIS_MAX_CROPS = "2";
+  process.env.IRIS_MAX_CROPS = "2";
   const fullSel = selection(wide, twoTiles);
   const tile1Sel = selection(wide, firstTile);
   const tile2Sel = selection(wide, secondTile);

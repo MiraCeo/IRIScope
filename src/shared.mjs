@@ -2,8 +2,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveModelProfile } from "./model-profiles.mjs";
 
-export const ANTIGRAVITY_LOSSLESS_MAX_SIDE = 2000;
+export const DEFAULT_LOSSLESS_MAX_SIDE = resolveModelProfile().maxSide;
+export const ANTIGRAVITY_LOSSLESS_MAX_SIDE = DEFAULT_LOSSLESS_MAX_SIDE;
 export class InvalidParamsError extends Error {
   name = "InvalidParamsError";
 }

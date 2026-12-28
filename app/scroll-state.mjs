@@ -5,6 +5,7 @@ export function scrollState(get, cards, positionPanel, focusQuery) {
   let fixed = false, cramped = false, generation = 0, pending;
 
   function fit() {
+    if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
     if (!get("viewer").hidden || get("gallery").hidden) return;
     // In flow, measure the *potential* viewport, not the (possibly very
     // tall) content. Re-enter fixed mode only after recovering another 24px.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { ALIASES_FILE, aliasIdentity, readAliases, setConversationAliasLocked } from "../src/conversation-aliases.mjs";
+import { ALIASES_FILE, aliasIdentity, aliasKey, getAlias, readAliases, setConversationAliasLocked } from "../src/conversation-aliases.mjs";
 import { validateGovernanceArgs } from "../src/governance.mjs";
 import { InvalidParamsError } from "../src/vault.mjs";
 import {
@@ -27,11 +27,30 @@ test("absent aliases are zero-write, scoped per vault and use exact Map keys eve
   assert.deepEqual(JSON.parse(read(file)), JSON.parse(doc(rows, rows.length)));
   const state = readAliases(vault.root);
   assert.ok(state.ok && state.exists && state.entries instanceof Map);
-  assert.deepEqual([...state.entries], rows.map(({ conversationId, label }) => [conversationId, label]));
+  assert.deepEqual([...state.entries], rows.map(({ conversationId, label }) => [aliasKey("agy", conversationId), label]));
   assert.deepEqual(readAliases(other.root), missing);
   write(other, "__proto__", "independent");
-  assert.equal(readAliases(vault.root).entries.get("__proto__"), "Alias 0");
-  assert.equal(readAliases(other.root).entries.get("__proto__"), "independent");
+  assert.equal(getAlias(readAliases(vault.root), "__proto__"), "Alias 0");
+  assert.equal(getAlias(readAliases(other.root), "__proto__"), "independent");
+});
+
+test("v1 aliases keep Antigravity rows legacy-readable and isolate equal IDs across normalized clients", t => {
+  const { vault, file } = fixture(t);
+  fs.mkdirSync(vault.root);
+  const row = { conversationId: thread, label: "old" };
+  fs.writeFileSync(file, doc([{ client: "agy", ...row }]));
+  const set = (client, label, expectedAliasRevision) => vault.withLock(() =>
+    setConversationAliasLocked(vault.root, { client, conversationId: thread, expectedAliasRevision, label }));
+  set("agy", manual, 0);
+  assert.deepEqual(JSON.parse(read(file)).entries, [{ ...row, label: manual }]);
+  set(" Codex ", "peer", 1);
+  assert.deepEqual(JSON.parse(read(file)).entries, [{ ...row, label: manual }, { client: "codex", ...row, label: "peer" }]);
+  const aliases = readAliases(vault.root);
+  assert.equal(getAlias(aliases, thread), manual);
+  assert.equal(getAlias(aliases, thread, "CODEX"), "peer");
+  assert.throws(() => set("a".repeat(65), "bad", 2), InvalidParamsError);
+  set("agy", "", 2);
+  assert.deepEqual(JSON.parse(read(file)).entries, [{ client: "codex", ...row, label: "peer" }]);
 });
 
 test("alias validation counts Unicode scalars after trim and rejects controls, newlines, surrogates and BiDi controls", t => {
@@ -87,6 +106,9 @@ test("strict UTF-8, schema, duplicate IDs and keys, empty stored labels and bad 
   const row = { conversationId: "one", label: "name" };
   for (const raw of ["", "null", "[]", "{", "{}", doc({}), '{"schemaVersion":2,"revision":0,"entries":[]}',
     '{"revision":0,' + doc().slice(1), doc([{ ...row, extra: true }]), doc([row, row]), doc([null]),
+    doc([row, { ...row, client: "agy" }]), doc(["a", "a"].map(client => ({ client, ...row }))),
+    doc([{ ...row, client: "codex" }]).replace('"client":', '"client":"agy","client":'),
+    ...[null, "", "AGY", " codex", "x\u0001y", "x\u007f", "x\ud800", "🐈".repeat(17), 2].map(client => doc([{ ...row, client }])),
     doc([{ ...row, conversationId: 2 }]), doc([{ ...row, conversationId: " " }]),
     ...["", "  ", 2, "x".repeat(81), "\ud800", "x\u202e"].map(label => doc([{ ...row, label }])),
     ...[-1, 0.5, 2 ** 53, null, "1"].map(revision => doc([], revision)),

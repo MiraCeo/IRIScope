@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency Stdio MCP server for agy-iris (Immutable Raw Image Store for Antigravity).
+ * IRIScope Stdio MCP server (agy-iris).
  * - Protocol: JSON-RPC 2.0 over newline-delimited stdio
- * - 2025-11-25 with optional MCP Apps, or legacy 2025-03-26 / 2024-11-05 with batches
+ * - 2026-07-28 / 2025-11-25 with optional MCP Apps, or legacy 2025-03-26 / 2024-11-05 with batches
  * - Model responses strictly <= 8000 UTF-8 bytes (always valid JSON, zero U+FFFD)
  * - Programmatically blocks AI writes from modifying userTitle
  */
@@ -13,14 +13,18 @@ import path from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import {
-  AGY_EXTENSION, APP_RESOURCE, UI_EXTENSION, acceptAppRead, executeAppTool, isAppTool, negotiatedAppTools, readAppResource,
+  APP_RESOURCE, acceptAppRead, executeAppTool, isAppTool, negotiatedAppTools, readAppResource,
 } from "./app-router.mjs";
 import { cleanupUploads } from "./app-upload.mjs";
-import { configPathOf, needsAdoption, resolveConfig } from "./config.mjs";
-import { consumption, conversationField, conversationKey, currentSource } from "./consumption.mjs";
-import { appendConversationHistoryLocked, historyItemKey, readClearEpoch } from "./conversation-history.mjs";
+import { resolveConfig } from "./config.mjs";
+import { consumption, conversationKey, currentSource } from "./consumption.mjs";
+import { appendConversationHistoryLocked, historyItemKey, historySessionKey, readClearEpoch } from "./conversation-history.mjs";
 import { cropEvidence } from "./crop-evidence.mjs";
 import { DeleteTokenStore, readGenerations } from "./governance.mjs";
+import {
+  DEFAULT_PROTOCOL_VERSION, MODERN_UI_PROTOCOL_VERSIONS, SUPPORTED_PROTOCOL_VERSIONS, extractConversation, negotiateHost,
+} from "./host-adapter.mjs";
+import { isPlainObject, normalizeClient } from "./vault-schema.mjs";
 import { intersectBox, prepareCropRef, prepareOverviewRef } from "./imaging.mjs";
 import { INDEX_FIELDS, IndexQueries } from "./index-query.mjs";
 import {
@@ -30,7 +34,7 @@ import {
 } from "./mcp-serializers.mjs";
 import { inspectTotalBytes, recordResult, resultDiagnostics } from "./operation-log.mjs";
 import { drainPendingUnlocks, joinPrewarm, joinSheetPrewarm, pendingUnlockFor, PrewarmSession } from "./prewarm.mjs";
-import { ANTIGRAVITY_LOSSLESS_MAX_SIDE, checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
+import { DEFAULT_LOSSLESS_MAX_SIDE, checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
 import { MAX_SHEET_ITEMS, SHEET_GRIDS, SheetQueries, prepareSheet } from "./sheet.mjs";
 import { InvalidParamsError, IrisVault, releaseStatus, validateRegion } from "./vault.mjs";
 
@@ -41,11 +45,10 @@ export {
 
 export const SERVER_INFO = {
   name: "agy-iris",
-  version: "0.6.5",
+  version: "0.7.0",
 };
 
-export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-03-26", "2024-11-05"];
-export const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+export { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS };
 
 export class UnknownToolError extends Error {
   constructor(name) {
@@ -234,10 +237,6 @@ export function resolveNoteAction(opts = {}) {
   return "read";
 }
 
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
-}
-
 // Validate only the schema vocabulary used by TOOLS. Recursion follows the fixed schema,
 // never user-controlled nesting, and completes before any item in a batch can be ingested.
 function validateArg(value, schema, field) {
@@ -337,36 +336,7 @@ function bindModel(name, a, action, page, context, queries, allowJoin) {
   // Cursor ownership survives a default switch. Never consult the new
   // default for a continuation, or for a tool with its own explicit root.
   const root = a.vaultDir ?? page?.root;
-  let config = null;
-  if (!root) {
-    // Bind any valid config snapshot that does not need first-run adoption
-    // read-only before awaiting any lock barrier. Never swallow config read
-    // errors and re-select a different default after an async wait.
-    const preview = resolveConfig({ ...context?.configOptions, adopt: false });
-    if (name === "iris_index" || !needsAdoption(context?.configOptions)) {
-      config = preview;
-    } else {
-      const adoptAndVerify = () => {
-        const adopted = resolveConfig(context?.configOptions);
-        if (adopted.physicalKey !== preview.physicalKey || adopted.vaultEpoch !== preview.vaultEpoch) {
-          throw Object.assign(new Error("IRIS vault changed while waiting for configuration unlock"), {
-            details: { code: "VAULT_CHANGED" },
-          });
-        }
-        return adopted;
-      };
-      const cfgUnlock = allowJoin ? pendingUnlockFor(physicalKey(configPathOf(context?.configOptions)), preview.physicalKey) : null;
-      if (cfgUnlock) {
-        if (context.conversation) context.historyClearEpoch = readClearEpoch(preview.root, context.conversation);
-        return cfgUnlock.then(() => {
-          const adopted = adoptAndVerify();
-          const vault = IrisVault.forRequest(adopted.root, context?.configOptions);
-          return finishModelForVault(name, a, action, page, adopted, vault, context, queries, allowJoin);
-        });
-      }
-      config = adoptAndVerify();
-    }
-  }
+  const config = root ? null : resolveConfig(context?.configOptions);
   const vault = IrisVault.forRequest(root ?? config.root, context?.configOptions);
   if (page?.root && physicalKey(page.root) !== vault.physicalKey) {
     throw new InvalidParamsError("cursor belongs to another vault");
@@ -377,7 +347,7 @@ function bindModel(name, a, action, page, context, queries, allowJoin) {
 function finishModelForVault(name, a, action, page, config, vault, context, queries, allowJoin) {
   if (context) context.vault = vault;
   // A clear during a prewarm unlock wait must also fence this dispatch.
-  if (context?.conversation) context.historyClearEpoch ??= readClearEpoch(vault.root, context.conversation);
+  if (context?.conversation) context.historyClearEpoch ??= readClearEpoch(vault.root, context.conversation.conversationId, context.conversation.client);
   // Index reads never take .vault.lock, even on the first page. Keep the
   // entire cursor check/serialize/commit sequence synchronous.
   const vaultUnlock = allowJoin && name !== "iris_index" ? pendingUnlockFor(vault.physicalKey) : null;
@@ -389,6 +359,7 @@ function finishModelForVault(name, a, action, page, config, vault, context, quer
 
 function runBoundModel(name, a, action, page, config, vault, context, queries, allowJoin) {
   const protectedPaths = context?.batch?.protect(vault);
+  const client = a.client?.trim() || context?.hostAdapter?.id || "agy";
   const evidence = context?.evidence;
   const finish = data => {
     if (context) context.data = data;
@@ -414,7 +385,7 @@ function runBoundModel(name, a, action, page, config, vault, context, queries, a
     // A batch can yield between rows, during a worker join or on stdout.
     // Never refresh a replacement cache or pin replacement sources later.
     if (context.batch) context.deleteGen = readGenerations(vault.root).deleteGen;
-    const opts = context?.batch ? { ...a, protectedPaths } : a;
+    const opts = { ...a, client, ...(context?.batch && { protectedPaths }) };
     const onRecoveryLockFailure = status => context?.batch?.observe(vault, status);
     const join = allowJoin ? (item, artifacts) => joinPrewarm(vault, config, item, artifacts) : undefined;
     if (name === "iris_inspect") {
@@ -423,7 +394,7 @@ function runBoundModel(name, a, action, page, config, vault, context, queries, a
     }
     const prepare = name === "iris_crop" ? prepareCropRef : prepareOverviewRef;
     const plan = prepare(vault, a.ref, opts, {
-      client: a.client || "agy", project: a.project, conversationId: a.conversationId, onRecoveryLockFailure,
+      client, project: a.project, conversationId: a.conversationId, onRecoveryLockFailure,
     });
     // Pin the canonical source before a possible worker wait/cache hit.
     // This is not evidence until output review AND stdout delivery succeed.
@@ -451,11 +422,11 @@ function runBoundModel(name, a, action, page, config, vault, context, queries, a
     }
     const coverage = evidence && (({ sha256, sourceIdentity, region }) => evidence.tracker.coverage({
       sessionKey: evidence.sessionKey, physicalVaultKey: vault.physicalKey,
-      conversationId: evidence.conversationId, sha256, sourceIdentity,
+      client: evidence.client, conversationId: evidence.conversationId, sha256, sourceIdentity,
     }, region));
     const receipt = action === "append"
-      ? vault.appendNote(a.ref, a, { coverage })
-      : vault.updateMeta(a.ref, { ...a, client: a.client || "agy" });
+      ? vault.appendNote(a.ref, { ...a, client }, { coverage })
+      : vault.updateMeta(a.ref, { ...a, client });
     if (context) context.data = receipt;
     return receipt;
   }
@@ -581,7 +552,7 @@ function recordEvidence(vault, evidence, sha256, source, regions) {
     const { blobRelPath, bytes, sourceIdentity } = source;
     if (sourceFileIdentity(vault.absPath(blobRelPath), bytes) !== sourceIdentity) return;
     evidence.tracker.record({ sessionKey: evidence.sessionKey, physicalVaultKey: vault.physicalKey,
-      conversationId: evidence.conversationId, sha256, sourceIdentity }, regions, evidence.startedSeq);
+      client: evidence.client, conversationId: evidence.conversationId, sha256, sourceIdentity }, regions, evidence.startedSeq);
   } catch { /* Delivery already succeeded; evidence is best effort. */ }
 }
 
@@ -595,7 +566,7 @@ function recordDiffEvidence(vault, evidence, sheet) {
   const [w, h] = before.size.split("x").map(Number);
   const [cw, ch] = sheet.size.split("x").map(Number);
   if (![w, h, cw, ch].every(n => Number.isSafeInteger(n) && n > 0) ||
-      Math.max(cw, ch) > ANTIGRAVITY_LOSSLESS_MAX_SIDE) return;
+      Math.max(cw, ch) > DEFAULT_LOSSLESS_MAX_SIDE) return;
 
   const ids = new Set(sheet.diffBoxes.map(box => box.id));
   const pairs = new Map();
@@ -629,7 +600,7 @@ function deliveredFocus(data, forEvidence = false) {
   if (data.focusFallback || data.composite !== "overview-focus" || !Array.isArray(data.focusRegions)) return [];
   if (forEvidence) {
     const [w, h] = data.outputSize.split("x").map(Number);
-    if (!(Math.max(w, h) <= ANTIGRAVITY_LOSSLESS_MAX_SIDE)) return [];
+    if (!(Math.max(w, h) <= DEFAULT_LOSSLESS_MAX_SIDE)) return [];
   }
   const unique = new Map();
   for (const { region } of data.focusRegions) {
@@ -837,7 +808,7 @@ function persistHistory(key, reads) {
       if (read.deleteGen !== deleteGen || !consumption.allowsHistory(key, read.conversation, read.startedSeq)) continue;
       const items = read.items.filter(({ sha256 }) => consumption.allows(key, sha256, read.startedSeq) &&
         currentSource(vault.root, read.sources?.get(sha256)));
-      if (items.length) batches.push({ conversationId: read.conversation, capturedClearEpoch: read.historyClearEpoch,
+      if (items.length) batches.push({ ...read.conversation, capturedClearEpoch: read.historyClearEpoch,
         startedSeq: read.startedSeq, items });
     }
     if (batches.length) return appendConversationHistoryLocked(vault.root, batches);
@@ -845,20 +816,21 @@ function persistHistory(key, reads) {
   if (!written?.ok || written.lockReleased === false) return;
   // A conversation can have multiple starts in a legacy array. Don't mark
   // a newer in-memory read or a pointer evicted by the per-file limits.
-  const retained = new Map(written.persisted.map(({ conversationId, items }) =>
-    [conversationId, new Set(items.map(historyItemKey))]));
-  for (const { conversationId, items, startedSeq } of batches) {
-    const keys = retained.get(conversationId);
-    if (keys) consumption.markPersisted(key, conversationId, items.filter(item => keys.has(historyItemKey(item))), startedSeq);
+  const retained = new Map(written.persisted.map(({ client, conversationId, items }) =>
+    [historySessionKey(client, conversationId), new Set(items.map(historyItemKey))]));
+  for (const { client, conversationId, items, startedSeq } of batches) {
+    const keys = retained.get(historySessionKey(client, conversationId));
+    if (keys) consumption.markPersisted(key, { client, conversationId },
+      items.filter(item => keys.has(historyItemKey(item))), startedSeq);
   }
 }
 
 export function createMcpHandler({ queueRead, deliverWait, indexQueries = new IndexQueries(), sheetQueries = new SheetQueries(),
-  vaultDir, prewarm = new PrewarmSession(),
+  vaultDir, appResource, prewarm = new PrewarmSession(),
   configOptions = { vaultDir }, launcher, governanceHandlers, evidenceTracker = cropEvidence, onDeleteStep } = {}) {
   let phase = "uninitialized";
   let negotiatedVersion = null;
-  let ui = false, antigravity = false;
+  let ui = false, hostAdapter;
   const reads = new Map(), waits = new Map();
   const deleteTokens = new DeleteTokenStore();
   const sessionKey = randomUUID();
@@ -921,10 +893,8 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
         return rpcError(id, -32602, "initialize requires protocolVersion, capabilities and clientInfo");
       }
       negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : DEFAULT_PROTOCOL_VERSION;
-      const extensions = params.capabilities.extensions;
-      const mimes = extensions?.[UI_EXTENSION]?.mimeTypes;
-      ui = negotiatedVersion === "2025-11-25" && Array.isArray(mimes) && mimes.includes(APP_RESOURCE.mimeType);
-      antigravity = ui && isPlainObject(extensions[AGY_EXTENSION]);
+      hostAdapter = negotiateHost(params, negotiatedVersion);
+      ui = MODERN_UI_PROTOCOL_VERSIONS.has(negotiatedVersion) && hostAdapter.ui;
       phase = "initializing";
       return {
         jsonrpc: "2.0", id,
@@ -943,7 +913,7 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
 
     if (method === "resources/read") {
       if (Object.keys(params ?? {}).some(key => !["uri", "_meta"].includes(key))) return rpcError(id, -32602, "Invalid resource parameters");
-      try { return { jsonrpc: "2.0", id, result: readAppResource(params?.uri) }; }
+      try { return { jsonrpc: "2.0", id, result: readAppResource(params?.uri, appResource) }; }
       catch (err) {
         return err instanceof InvalidParamsError ? rpcError(id, -32602, err.message) : rpcError(id, -32603, "UI resource unavailable");
       }
@@ -951,7 +921,7 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
     if (method === "tools/list" || method === "resources/list") {
       if (params?.cursor !== undefined) return rpcError(id, -32602, "Invalid cursor");
       if (resource) return { jsonrpc: "2.0", id, result: { resources: [APP_RESOURCE] } };
-      const tools = ui ? [...MODEL_TOOLS, ...negotiatedAppTools(antigravity)] : MODEL_TOOLS;
+      const tools = ui ? [...MODEL_TOOLS, ...negotiatedAppTools(hostAdapter.antigravity)] : MODEL_TOOLS;
       return { jsonrpc: "2.0", id, result: { tools } };
     }
     if (typeof params?.name !== "string" || !params.name) return rpcError(id, -32602, "tools/call requires name");
@@ -968,7 +938,7 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
         Array.isArray(params.arguments.items) && params.arguments.items.length > 0;
       const binding = queued ? acceptAppRead(params.name, params.arguments, configOptions) : undefined;
       const execute = signal => executeAppTool(params.name, params.arguments, {
-        id, meta: params._meta, antigravity, version: SERVER_INFO.version, signal, binding, configOptions, launcher, prewarm,
+        id, meta: params._meta, hostAdapter, appResource, version: SERVER_INFO.version, signal, binding, configOptions, launcher, prewarm,
         governanceHandlers, deleteTokens, evidenceTracker, onDeleteStep,
       }).then(result => ({ jsonrpc: "2.0", id, result }), err => err instanceof InvalidParamsError
         ? rpcError(id, -32602, err.message) : rpcError(id, -32603, "App tool failed"));
@@ -978,23 +948,28 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
     const sheet = params.name === "iris_sheet";
     const consumableSheet = sheet && Array.isArray(params.arguments?.refs) && params.arguments?.grid === "pack";
     const startedSeq = batch && (!sheet || consumableSheet) ? consumption.start() : undefined;
-    const context = { batch, configOptions, startedSeq };
+    const context = { batch, configOptions, startedSeq, hostAdapter };
     if (sheet || ["iris_inspect", "iris_crop", "iris_overview", "iris_note"].includes(params.name)) {
-      // On a sheet conversationId is a search filter, never host identity.
-      const host = params._meta?.[conversationField], claimed = sheet ? undefined : params.arguments?.conversationId;
-      const conversationId = conversationKey(sheet || host !== undefined ? host : claimed);
-      if (startedSeq !== undefined && params.name !== "iris_note" && conversationId) context.conversation = conversationId;
-      // Never use a malformed host or attest an observation attributed to a
-      // different conversation. Leave note provenance and validation unchanged.
-      if (evidenceTracker && params.name !== "iris_inspect" && conversationId &&
-          (claimed === undefined || conversationKey(claimed) === conversationId)) {
-        context.evidence = { tracker: evidenceTracker, sessionKey, conversationId, startedSeq: evidenceTracker.start?.() };
+      // On a sheet conversationId and client are search filters, never host identity.
+      const host = extractConversation(hostAdapter, params._meta);
+      const claimed = sheet ? undefined : params.arguments?.conversationId;
+      const claimedClient = sheet ? undefined : params.arguments?.client;
+      const conversationId = host.present ? host.conversationId : conversationKey(claimed);
+      const client = hostAdapter.id;
+      if (startedSeq !== undefined && params.name !== "iris_note" && conversationId) {
+        context.conversation = { client, conversationId };
+      }
+      // Conflicting provenance may be recorded but must never earn or attest proof.
+      if (evidenceTracker && params.name !== "iris_inspect" && conversationId && !host.malformed && !host.conflicting &&
+          (claimed === undefined || conversationKey(claimed) === conversationId) &&
+          (claimedClient === undefined || normalizeClient(claimedClient) === client)) {
+        context.evidence = { tracker: evidenceTracker, sessionKey, client, conversationId, startedSeq: evidenceTracker.start?.() };
       }
     }
     const complete = (out, failure) => completeModel(id, params, context, started, out, failure);
     let out;
     try {
-      out = executeModel(params.name, params.arguments, context, indexQueries, sheetQueries, negotiatedVersion === "2025-11-25");
+      out = executeModel(params.name, params.arguments, context, indexQueries, sheetQueries, MODERN_UI_PROTOCOL_VERSIONS.has(negotiatedVersion));
     } catch (err) { return complete(null, err); }
     return out instanceof Promise ? out.then(complete, err => complete(null, err)) : complete(out);
   }
@@ -1045,7 +1020,7 @@ export function createMcpHandler({ queueRead, deliverWait, indexQueries = new In
       };
       return response instanceof Promise ? response.then(collect) : collect(response);
     }
-    if (negotiatedVersion === "2025-11-25") return rpcError(null, -32600, "Batch requests are not supported");
+    if (MODERN_UI_PROTOCOL_VERSIONS.has(negotiatedVersion)) return rpcError(null, -32600, "Batch requests are not supported");
     if (!parsed.length) return rpcError(null, -32600, "Invalid Request: empty batch");
     const batch = new OutputBatch();
     for (const msg of parsed) {
@@ -1101,7 +1076,7 @@ export async function startStdioServer({ input = process.stdin, output = process
     return null; // already sent; keep this call in the normal eight-request window
   } });
   try {
-    const root = configOptions.vaultDir || resolveConfig({ ...configOptions, adopt: false }).root;
+    const root = configOptions.vaultDir || resolveConfig(configOptions).root;
     cleanupUploads(new IrisVault(root));
   } catch { /* an optional directory cannot disable MCP */ }
   const pending = new Set(), reads = new Set(), waiting = new Set();

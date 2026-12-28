@@ -148,15 +148,15 @@ test("thumb PNG is ruler-free Paeth with a filename-bound digest; swapped cache 
 
 test("independent thumbnail LRU accounts for both file count and bytes, without evicting model crops", async t => {
   const { vault, ingest, get, thumb } = fixture(t);
-  for (const key of ["AGY_IRIS_MAX_THUMBS", "AGY_IRIS_MAX_THUMB_BYTES"]) {
+  for (const key of ["IRIS_MAX_THUMBS", "IRIS_MAX_THUMB_BYTES"]) {
     const old = process.env[key];
     t.after(() => {
       if (old === undefined) delete process.env[key];
       else process.env[key] = old;
     });
   }
-  process.env.AGY_IRIS_MAX_THUMBS = "2";
-  process.env.AGY_IRIS_MAX_THUMB_BYTES = "134217728";
+  process.env.IRIS_MAX_THUMBS = "2";
+  process.env.IRIS_MAX_THUMB_BYTES = "134217728";
   const [a, b, c] = [1, 2, 3].map(n => ingest(png(11, 15, n)));
   const crop = path.join(vault.cropsDir, a.sha256 + "_c_v4_x0_y0_w1_h1.png");
   fs.writeFileSync(crop, "untouched");
@@ -171,7 +171,7 @@ test("independent thumbnail LRU accounts for both file count and bytes, without 
   assert.ok(fs.existsSync(thumb(a)) && fs.existsSync(thumb(c)));
   assert.ok(!fs.existsSync(thumb(b)) && !fs.existsSync(thumb(b) + ".sha256"));
   // A hot hit may refresh its own mtime but never scans or prunes the directory.
-  process.env.AGY_IRIS_MAX_THUMB_BYTES = String(bBytes);
+  process.env.IRIS_MAX_THUMB_BYTES = String(bBytes);
   const lock = path.join(vault.thumbsDir, ".cache.lock");
   const mkdir = t.mock.method(fs, "mkdirSync");
   const scan = t.mock.method(fs, "readdirSync");
@@ -185,7 +185,7 @@ test("independent thumbnail LRU accounts for both file count and bytes, without 
   assert.ok(mkdir.mock.calls.some(call => call.arguments[0] === lock));
   assert.ok(scan.mock.calls.some(call => call.arguments[0] === vault.thumbsDir));
   assert.deepEqual(fs.readdirSync(vault.thumbsDir).sort(), [path.basename(thumb(b)), path.basename(thumb(b)) + ".sha256"]);
-  process.env.AGY_IRIS_MAX_THUMB_BYTES = "1";
+  process.env.IRIS_MAX_THUMB_BYTES = "1";
   assert.equal((await get(a)).eof, true);
   assert.deepEqual(fs.readdirSync(vault.thumbsDir), []);
   assert.equal(fs.readFileSync(crop, "utf8"), "untouched");
@@ -263,12 +263,12 @@ test("model direct plans describe a 1:1 original without an overview artifact", 
   await assert.rejects(get(item, "model", { offset: 1 }), { code: "INVALID_PARAMS" });
   assert.equal(post.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(vault.cropsDir), []);
-  // Lowering AGY_IRIS_OVERVIEW_MAX_SIDE must not override fitsDirect(<=2000) direct routing.
-  const previous = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
-  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "512";
+  // Lowering IRIS_OVERVIEW_MAX_SIDE must not override fitsDirect(<=2000) direct routing.
+  const previous = process.env.IRIS_OVERVIEW_MAX_SIDE;
+  process.env.IRIS_OVERVIEW_MAX_SIDE = "512";
   t.after(() => {
-    if (previous === undefined) delete process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
-    else process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = previous;
+    if (previous === undefined) delete process.env.IRIS_OVERVIEW_MAX_SIDE;
+    else process.env.IRIS_OVERVIEW_MAX_SIDE = previous;
   });
   const midRes = await get(mid, "model");
   assert.equal(midRes.modelView.strategy, "direct");
@@ -297,11 +297,11 @@ test("App focus boxes must be exact and in bounds before direct and unsupported 
 
 test("model single and fold chunks match the ruled overview byte-for-byte without publishing it", async t => {
   const { vault, ingest, get } = fixture(t);
-  const previous = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
-  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "512";
+  const previous = process.env.IRIS_OVERVIEW_MAX_SIDE;
+  process.env.IRIS_OVERVIEW_MAX_SIDE = "512";
   t.after(() => {
-    if (previous === undefined) delete process.env.AGY_IRIS_OVERVIEW_MAX_SIDE;
-    else process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = previous;
+    if (previous === undefined) delete process.env.IRIS_OVERVIEW_MAX_SIDE;
+    else process.env.IRIS_OVERVIEW_MAX_SIDE = previous;
   });
   const cases = [
     { width: 2040, height: 1020, layout: "single", scale: { p: 1, q: 1 } },

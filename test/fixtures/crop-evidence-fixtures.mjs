@@ -36,10 +36,10 @@ export function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-evidence-")));
   const vault = new IrisVault(path.join(dir, "vault"));
   const configPath = path.join(dir, "prefs", "config.json");
-  const env = { ...process.env, HOME: dir, USERPROFILE: dir, AGY_IRIS_CONFIG: configPath, AGY_IRIS_VAULT: vault.root };
+  const env = { ...process.env, HOME: dir, USERPROFILE: dir, IRIS_CONFIG: configPath, IRIS_VAULT: vault.root };
   const previous = {};
-  for (const [key, value] of Object.entries({ AGY_IRIS_PREWARM: "1", AGY_IRIS_MAX_CROPS: "120",
-    AGY_IRIS_CONFIG: configPath, AGY_IRIS_VAULT: vault.root })) {
+  for (const [key, value] of Object.entries({ IRIS_PREWARM: "1", IRIS_MAX_CROPS: "120",
+    IRIS_CONFIG: configPath, IRIS_VAULT: vault.root })) {
     previous[key] = process.env[key];
     process.env[key] = value;
   }

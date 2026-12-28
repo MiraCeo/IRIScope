@@ -10,6 +10,12 @@ import { getAppImage } from "../src/app-images.mjs";
 import { appIndex, configureCatalogForTest, detailNodeIssuer, resolveConversationNode } from "../src/app-catalog.mjs";
 import { all, album, folders, byName, deep, obs, shas, setup } from "./fixtures/app-catalog-fixtures.mjs";
 
+async function childrenOf(list, client = "agy") {
+  const top = await list(folders);
+  const host = top.items.find(row => row.kind === "client" && row.client === client);
+  return { ...folders, nodeId: host.nodeId };
+}
+
 test("P1-02: contradictory PNG/JPEG headers count as unresolved and skipped; legacy omissions on either side remain readable", async t => {
   const png = { bitDepth: 8, exifOrientation: 1, interlace: 0 };
   const jpeg = { format: "jpeg", ext: "jpg", mimeType: "image/jpeg", supportedJPEG: true, estimatedDecoderBytes: 4096 };
@@ -25,7 +31,7 @@ test("P1-02: contradictory PNG/JPEG headers count as unresolved and skipped; leg
     fs.writeFileSync(file, JSON.stringify(doc));
   }
   const before = fs.readFileSync(vault.indexPath);
-  const top = await list(folders);
+  const top = await list(await childrenOf(list));
   assert.equal(top.unresolvedCount, 5);
   assert.deepEqual(top.items.map(i => [i.group, i.count]), [["unlinked", 3]]);
   assert.deepEqual(shas(await list({ ...all, nodeId: top.items[0].nodeId })), keys.slice(5));
@@ -96,34 +102,33 @@ test("P2-03: full conversation names are independent of project and facet subset
   ]);
   for (let i = 0; i < 4; i++) note(i, [{ conversationId: "Thread", recordedAt: i === 2 ? "2026-12-24" : seen }]);
   const root = await list(folders);
-  const p = root.items.find(i => i.name === "P");
-  const standalone = root.items.find(i => i.kind === "conversation");
+  const host = root.items.find(i => i.client === "agy");
   const whole = (await list({ ...folders, query: "Thread" })).items[0];
   assert.equal(whole.name, "全局代表");
-  const pc = (await list({ ...folders, nodeId: p.nodeId })).items[0];
+  const pc = (await list({ ...folders, nodeId: host.nodeId, project: "P" })).items[0];
   const open = (entry, extra) => list({ ...all, nodeId: entry.nodeId, ...extra });
   const crumb = async (...args) => (await open(...args)).breadcrumbs.at(-1).name;
-  const intersection = await open(pc);
-  assert.equal(intersection.conversationNodeId, whole.nodeId);
+  const intersection = await open(pc, { project: "P" });
+  assert.equal(intersection.total, 2);
+  assert.equal(pc.nodeId, whole.nodeId);
   assert.equal(await crumb(whole), "全局代表");
-  assert.equal(await crumb(standalone), "独立入口");
-  const subset = (await list({ ...folders, nodeId: p.nodeId, tag: "切片" })).items[0];
+  const subset = (await list({ ...folders, nodeId: host.nodeId, tag: "切片" })).items[0];
   assert.equal(subset.nodeId, pc.nodeId);
   assert.equal(subset.count, 1);
-  assert.equal(subset.name, "项目代表");
-  assert.equal(await crumb(pc, { tag: "切片" }), "项目代表");
+  assert.equal(subset.name, "全局代表");
+  assert.equal(await crumb(pc, { tag: "切片" }), "全局代表");
   assert.equal(await crumb(whole, { query: "项目局部" }), "全局代表");
   items[keys[2]].userTitle = "刷新后的全局名";
   items[keys[1]].userTitle = "刷新后的项目名";
   vault.saveIndex({ items });
   assert.equal(await crumb(whole, { refresh: true }), "刷新后的全局名");
-  assert.equal(await crumb(pc), "刷新后的项目名");
-  assert.equal(await crumb(pc, { snapshotId: intersection.snapshotId }), "项目代表");
+  assert.equal(await crumb(pc), "刷新后的全局名");
+  assert.equal(await crumb(pc, { project: "P", snapshotId: intersection.snapshotId }), "全局代表");
 });
 
-test("P2-04: group before sorting and paging at root; mixed folder search still sorts globally", async t => {
+test("root lists only hosts, while mixed root search sorts matching hosts and conversations together", async t => {
   const { list, note } = setup(t, [
-    { userTitle: "命中1" }, { projects: ["命中10"] }, { userTitle: "命中3" }, { projects: ["命中2"] }, {},
+    { userTitle: "命中1" }, { clients: ["命中10"] }, { userTitle: "命中3" }, { clients: ["命中2"] }, {},
   ]);
   note(0, ["A"]);
   note(1);
@@ -135,20 +140,20 @@ test("P2-04: group before sorting and paging at root; mixed folder search still 
       const args = { ...folders, nodeId: "root", sortBy, order, limit: 2 };
       const first = await list(args);
       const second = await list({ ...args, snapshotId: first.snapshotId, offset: first.nextOffset });
-      const last = await list({ ...args, snapshotId: first.snapshotId, offset: second.nextOffset });
-      for (const page of [first, second, last]) {
-        assert.deepEqual(page.groupCounts, { projects: 2, conversations: 2, unlinked: 1 });
+      for (const page of [first, second]) {
+        assert.deepEqual(page.groupCounts, { clients: 3, conversations: 0, unlinked: 0 });
       }
-      assert.deepEqual([...first.items, ...second.items, ...last.items].map(i => i.group),
-        ["projects", "projects", "conversations", "conversations", "unlinked"]);
+      const entries = [...first.items, ...second.items];
+      assert.ok(entries.every(row => row.kind === "client" && row.group === "clients"));
+      assert.equal(second.nextOffset, null);
       if (sortBy === "name") {
-        assert.deepEqual(first.items.map(i => i.name), order === "asc" ? ["命中2", "命中10"] : ["命中10", "命中2"]);
-        assert.deepEqual(second.items.map(i => i.name), order === "asc" ? ["命中1", "命中3"] : ["命中3", "命中1"]);
+        assert.deepEqual(entries.filter(i => i.client !== "agy").map(i => i.name),
+          order === "asc" ? ["命中2", "命中10"] : ["命中10", "命中2"]);
       }
     }
   }
   const mixed = await list({ ...folders, ...byName, query: "命中" });
-  assert.deepEqual(mixed.groupCounts, { projects: 2, conversations: 2, unlinked: 0 });
+  assert.deepEqual(mixed.groupCounts, { clients: 2, conversations: 2, unlinked: 0 });
   assert.deepEqual(mixed.items.map(i => i.name), ["命中1", "命中2", "命中3", "命中10"]);
 });
 
@@ -164,13 +169,13 @@ test("folder terms can span the displayed name or alias and the same conversatio
     schemaVersion: 1, revision: 1, entries: [{ conversationId: "summer-1", label: "Blue alias" }],
   }));
   const page = await list({ ...folders, ...byName, query: " summer\tBLUE  blue " });
-  assert.deepEqual(page.items.map(row => row.name), ["Blue alias", "Blue cover", "Blue summer"]);
+  assert.deepEqual(page.items.map(row => row.name), ["Blue alias", "Blue cover"]);
   assert.equal(page.items[0].alias, "Blue alias");
   assert.equal((await list({ ...folders, query: "aliassummer" })).total, 0);
   assert.deepEqual((await list({ ...folders, query: "  " })).items, (await list(folders)).items);
 });
 
-test("project groupCounts count filtered folders, not members or page rows, and keep conversations contiguous", async t => {
+test("host groupCounts count filtered folders, not members or page rows, and keep conversations contiguous", async t => {
   const { list, note } = setup(t, Array.from({ length: 7 }, (_, i) => ({
     projects: ["P"], tags: i === 6 ? [] : ["visible"],
   })));
@@ -183,11 +188,80 @@ test("project groupCounts count filtered folders, not members or page rows, and 
   const first = await list(args);
   const next = offset => list({ ...args, snapshotId: first.snapshotId, offset });
   const pages = [first, await next(1), await next(2)];
-  for (const page of pages) assert.deepEqual(page.groupCounts, { projects: 0, conversations: 2, unlinked: 1 });
+  for (const page of pages) assert.deepEqual(page.groupCounts, { clients: 0, conversations: 2, unlinked: 1 });
   assert.deepEqual(pages.map(({ items: [item] }) => [item.group, item.count]),
     [["conversations", 1], ["conversations", 3], ["unlinked", 2]]);
-  assert.deepEqual((await list({ ...args, tag: "absent" })).groupCounts, { projects: 0, conversations: 0, unlinked: 0 });
+  assert.deepEqual((await list({ ...args, tag: "absent" })).groupCounts, { clients: 0, conversations: 0, unlinked: 0 });
   assert.equal((await list({ ...all, nodeId })).groupCounts, undefined);
+});
+
+test("shared images retain per-host sessions, scoped hits, unlinked membership and distinct short IDs", async t => {
+  const same = "equal-id-1234";
+  const { list, note, keys } = setup(t, [
+    { clients: ["agy", "codex", "cli"] }, { clients: ["codex"] }, { clients: [] },
+  ]);
+  note(0, [same, { client: "codex", conversationId: same }, { client: "cli" }], [
+    { ...obs(same, "needle-private"), client: "codex" }, obs(same, "visible"),
+  ]);
+  note(1, [{ client: "codex" }]);
+  note(2, []);
+  const top = await list({ ...folders, ...byName }, same);
+  assert.deepEqual(top.items.map(row => [row.name, row.current, row.count]),
+    [["Antigravity", true, 2], ["CLI", false, 1], ["Codex", false, 2]]);
+  const [agy, cli, codex] = top.items;
+  for (const query of ["AGY", "Antigravity"]) {
+    assert.deepEqual((await list({ ...folders, query })).items.map(row => row.nodeId), [agy.nodeId]);
+  }
+  assert.deepEqual((await list({ ...folders, client: " CoDeX " })).items.map(row => row.nodeId), [codex.nodeId]);
+  const hits = (await list({ ...folders, query: same }, same)).items;
+  assert.equal(hits.length, 2);
+  assert.equal(new Set(hits.map(row => row.nodeId)).size, 2);
+  assert.deepEqual(hits.map(row => [row.client, row.shortId, row.current]).sort(),
+    [["agy", "equal-id", true], ["codex", "equal-id", false]]);
+  assert.equal((await list({ ...folders, query: same, client: "agy" })).total, 1);
+  assert.deepEqual(shas(await list({}, same)), [keys[0]]);
+  assert.equal((await list(deep, same)).total, 0);
+  for (const { client, nodeId } of hits) {
+    const page = await list({ ...all, ...deep, nodeId });
+    assert.deepEqual(shas(page), client === "codex" ? [keys[0]] : []);
+    assert.equal(page.breadcrumbs[1].client, client);
+  }
+  assert.equal((await list({ ...folders, query: "unlinked" })).total, 3);
+  for (const [host, key] of [[agy, keys[2]], [codex, keys[1]], [cli, keys[0]]]) {
+    const children = await list({ ...folders, nodeId: host.nodeId });
+    const unlinked = children.items.find(row => row.kind === "unlinked");
+    assert.equal(unlinked.client, host.client);
+    assert.deepEqual(shas(await list({ ...all, nodeId: unlinked.nodeId })), [key]);
+  }
+});
+
+test("current scope always issues the host crumb, including before linking on a new host", async t => {
+  const { list, rpc } = setup(t, []);
+  const start = await list({});
+  assert.deepEqual(start.breadcrumbs.map(row => row.kind), ["root", "client"]);
+  assert.equal(start.breadcrumbs[1].client, "agy");
+  assert.equal(start.conversationScoped, false);
+  const next = await list({}, "linked");
+  assert.deepEqual(next.breadcrumbs, start.breadcrumbs);
+  assert.equal(next.conversationScoped, true);
+  assert.equal((await rpc({ snapshotId: start.snapshotId }, "linked")).error.code, -32602);
+  const parent = await list({ ...folders, nodeId: start.breadcrumbs[1].nodeId });
+  assert.equal(parent.nodeMissing, undefined);
+  assert.equal(parent.total, 0);
+});
+
+test("cold search inside an issued host uses only the normalized index projection until deep hits are needed", async t => {
+  const { list, keys, note, vault } = setup(t, [
+    { clients: [" CoDeX "], userTitle: "focus" }, { clients: ["agy"], userTitle: "focus" }, { clients: [] },
+  ]);
+  note(0, [], [{ ...obs("dup", "needle from another host"), client: "agy" }]);
+  const issuer = detailNodeIssuer(vault), nodeId = issuer.client("codex");
+  const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc");
+  assert.deepEqual(shas(await list({ ...all, nodeId, query: "focus", refresh: true })), [keys[0]]);
+  assert.deepEqual(shas(await list({ ...all, nodeId: issuer.client("agy") })), keys.slice(1));
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal((await list({ ...all, ...deep, nodeId })).total, 0);
+  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [keys[0]]);
 });
 
 test("P2-R01: a stalled continuation cannot revive a same-library snapshot evicted by 32 newer pages", async t => {
@@ -223,7 +297,7 @@ test("P2-R01: a stalled continuation cannot revive a same-library snapshot evict
 });
 
 test("P2-09: library eviction skips in-flight builds and expires the idle victim's node-bearing snapshots", async t => {
-  const { list, rpc, note, vault } = setup(t, [{ projects: ["P"] }, { projects: ["Q"] }]);
+  const { list, rpc, note, vault } = setup(t, [{ clients: ["agy"] }, { clients: ["codex"] }]);
   note(0, ["C"]);
   note(1);
   const page = await list({ ...folders, limit: 1 });
@@ -247,7 +321,7 @@ test("P2-09: library eviction skips in-flight builds and expires the idle victim
   assert.equal((await list({ ...folders, nodeId: renewed.items[0].nodeId })).total, 1);
 });
 
-test("intersections deduplicate CAS membership, distinguish standalone C and whole C, and never trust a path or foreign node", async t => {
+test("host sessions deduplicate CAS membership across projects and never trust a path or foreign node", async t => {
   const { list, note, keys, rpc } = setup(t, [
     { projects: ["P", "P", "P2", " "], userTitle: "共同图" }, { projects: ["P2"] },
     { projects: ["P"] }, {}, {}, {},
@@ -259,33 +333,29 @@ test("intersections deduplicate CAS membership, distinguish standalone C and who
   note(4, [" "]);
   note(5, [], [obs("A", "only observation")]);
   const top = await list({ ...folders, ...byName }, "C");
-  assert.equal(top.total, 5);
-  assert.deepEqual(top.items.filter(i => i.group === "projects").map(i => [i.name, i.count]), [["P", 2], ["P2", 2]]);
-  assert.deepEqual(top.items.filter(i => i.group === "conversations").map(i => i.conversationId).sort(), ["A", "C"]);
-  const p = top.items.find(i => i.name === "P"), c = top.items.find(i => i.conversationId === "C");
-  assert.ok(c.current);
-  assert.equal(c.count, 1);
+  assert.equal(top.total, 1);
+  assert.deepEqual(top.items.map(i => [i.name, i.count, i.current]), [["Antigravity", 6, true]]);
+  const [p] = top.items;
   const images = node => list({ ...all, nodeId: node.nodeId });
-  assert.deepEqual(shas(await images(c)), [keys[3]]);
-  assert.deepEqual(shas(await images(top.items.find(i => i.group === "unlinked"))), [keys[4]]);
-  const children = await list({ ...folders, nodeId: p.nodeId });
-  assert.equal(children.total, 3);
-  assert.deepEqual(shas(await images(children.items.find(i => i.group === "unlinked"))), [keys[2]]);
+  const children = await list({ ...folders, nodeId: p.nodeId }, "C");
+  assert.equal(children.total, 4);
+  assert.deepEqual(children.items.filter(i => i.kind === "conversation").map(i => i.conversationId).sort(), ["A", "B", "C"]);
+  assert.deepEqual(shas(await images(children.items.find(i => i.group === "unlinked"))), [keys[2], keys[4]]);
   const pc = children.items.find(i => i.conversationId === "C");
+  assert.ok(pc.current);
+  assert.equal(pc.count, 3);
   const page = await images(pc);
-  assert.deepEqual(shas(page), [keys[0]]);
+  assert.deepEqual(shas(page), [keys[0], keys[1], keys[3]]);
   assert.deepEqual(page.breadcrumbs.map(i => i.nodeId), ["root", p.nodeId, pc.nodeId]);
-  assert.equal(page.conversationTotal, 3);
-  assert.deepEqual(shas(await list({ ...all, nodeId: page.conversationNodeId })), [keys[0], keys[1], keys[3]]);
   assert.deepEqual(shas(await list({}, "C")), [keys[0], keys[1], keys[3]]);
   assert.deepEqual(shas(await list({})), []);
   assert.deepEqual(shas(await list({ ...all, project: "P" })), [keys[0], keys[2]]);
-  assert.deepEqual((await list({ ...folders, project: "P" })).items.map(i => i.name), ["P"]);
+  assert.deepEqual((await list({ ...folders, project: "P" })).items.map(i => [i.name, i.count]), [["Antigravity", 2]]);
   assert.equal((await list({ ...all, project: "p" })).total, 0);
-  assert.equal((await list({ ...all, nodeId: p.nodeId })).total, 2);
+  assert.equal((await list({ ...all, nodeId: p.nodeId })).total, 6);
   assert.equal((await list({ ...all, nodeId: pc.nodeId, query: "共同" })).total, 1);
   assert.equal((await list({ ...folders, query: "共同" })).items.find(i => i.conversationId === "C").count, 3);
-  assert.equal((await list({ ...folders, nodeId: p.nodeId, query: "共同" })).items.find(i => i.conversationId === "C").count, 1);
+  assert.equal((await list({ ...folders, nodeId: p.nodeId, project: "P", query: "共同" })).items.find(i => i.conversationId === "C").count, 1);
 
   for (const args of [
     { ...all, nodeId: "../index.json" }, { ...all, nodeId: "a".repeat(24) }, { nodeId: p.nodeId }, { view: "folders" },
@@ -295,7 +365,7 @@ test("intersections deduplicate CAS membership, distinguish standalone C and who
     { ...folders, snapshotId: top.snapshotId, refresh: true }, { ...all, snapshotId: top.snapshotId },
   ]) assert.equal((await rpc(args, "C")).error.code, -32602, JSON.stringify(args));
   const other = fixture(t, [{}]);
-  process.env.AGY_IRIS_VAULT = other.vault.root;
+  process.env.IRIS_VAULT = other.vault.root;
   assert.equal((await rpc({ ...all, nodeId: p.nodeId })).error.code, -32602);
   assert.equal((await rpc({ ...folders, ...byName, snapshotId: top.snapshotId }, "C")).error.code, -32602);
 });
@@ -313,7 +383,8 @@ test("representative titles and stable covers, short-id collisions, local fallba
   note(5, [{ conversationId: b, recordedAt: "2026-03-15T12:00:00" }]);
   note(6, [c]);
   note(7, ["fourth"]);
-  const page = await list(folders, a);
+  const inside = await childrenOf(list);
+  const page = await list(inside, a);
   assert.ok(page.items.every(i => i.group === "conversations"));
   const first = page.items.find(i => i.conversationId === a);
   assert.equal(first.name, "人工标题");
@@ -325,7 +396,7 @@ test("representative titles and stable covers, short-id collisions, local fallba
     "nativePreviewEligible", "pixelOpsSupported", "sha256", "width"]);
   assert.doesNotMatch(JSON.stringify(page), /不应出现在目录|base64|blobRelPath|noteRelPath/);
   for (const sortBy of ["name", "count", "activity"]) {
-    const sorted = await list({ ...folders, sortBy, order: "asc", refresh: true });
+    const sorted = await list({ ...inside, sortBy, order: "asc", refresh: true });
     assert.deepEqual(sorted.items.find(i => i.conversationId === a).covers, first.covers);
   }
   const dated = page.items.find(i => i.conversationId === b);
@@ -350,7 +421,7 @@ test("bad, oversized, missing and pending notes stay unresolved, never unlinked;
   const pending = path.join(vault.pendingDir, keys[3] + ".json");
   fs.writeFileSync(pending, "unresolved");
   const load = t.mock.method(IrisVault.prototype, "loadIndex", () => assert.fail("implicit recovery"));
-  const initial = await list(folders);
+  const initial = await list(await childrenOf(list));
   assert.equal(initial.unresolvedCount, 4);
   assert.equal(initial.items.length, 1);
   assert.equal(initial.items[0].kind, "unlinked");
@@ -732,7 +803,7 @@ test("a pending intent appearing during aggregation invalidates the just-read as
     if (sha === keys[0]) fs.writeFileSync(intent, "{}");
     return doc;
   });
-  const result = await list(folders);
+  const result = await list(await childrenOf(list));
   assert.equal(result.unresolvedCount, 1);
   assert.deepEqual(result.items.map(i => [i.group, i.count]), [["unlinked", 1]]);
   assert.ok(fs.existsSync(intent) && !fs.existsSync(vault.lockPath));
@@ -744,30 +815,31 @@ test("24/48 page defaults and the actual 256 KiB frame cap apply before returnin
   const images = await list(all);
   assert.equal(images.items.length, 48);
   assert.equal(images.nextOffset, 48);
-  const first = await list(folders);
+  const inside = await childrenOf(list);
+  const first = await list(inside);
   assert.equal(first.items.length, 24);
   assert.equal(first.nextOffset, 24);
-  const next = await list({ ...folders, offset: first.nextOffset, snapshotId: first.snapshotId });
+  const next = await list({ ...inside, offset: first.nextOffset, snapshotId: first.snapshotId });
   assert.equal(next.items[0].name, "会话24");
-  const bounded = await list({ ...folders, limit: 100 }, null, "长".repeat(40000));
+  const bounded = await list({ ...inside, limit: 100 }, null, "长".repeat(40000));
   assert.ok(bounded.items.length > 0 && bounded.items.length < bounded.total);
   assert.equal(bounded.nextOffset, bounded.items.length);
-  assert.deepEqual((await list({ ...folders, snapshotId: first.snapshotId })).items, first.items);
+  assert.deepEqual((await list({ ...inside, snapshotId: first.snapshotId })).items, first.items);
 });
 
 test("folder sort uses all candidates, not just the current page; equal counts break on SHA", async t => {
   const { list, note } = setup(t, [
-    { projects: ["项目10"], lastSeenAt: "2026-12-20" }, { projects: ["项目2"], lastSeenAt: "2026-12-21" },
-    { projects: ["项目2"], lastSeenAt: "2026-12-22" }, { projects: ["项目1"], lastSeenAt: "invalid" },
+    { clients: ["宿主10"], lastSeenAt: "2026-12-20" }, { clients: ["宿主2"], lastSeenAt: "2026-12-21" },
+    { clients: ["宿主2"], lastSeenAt: "2026-12-22" }, { clients: ["宿主1"], lastSeenAt: "invalid" },
   ]);
-  for (let i = 0; i < 4; i++) note(i, ["C"]);
+  for (let i = 0; i < 4; i++) note(i);
   for (const [sortBy, asc, desc] of [["count", "102", "210"], ["name", "021", "120"], ["activity", "120", "210"]]) {
     for (const [order, expected] of [["asc", asc], ["desc", desc]]) {
       const args = { ...folders, sortBy, order, limit: 1 };
       const page = await list(args);
       const names = [page.items[0].name];
       for (const offset of [1, 2]) names.push((await list({ ...args, snapshotId: page.snapshotId, offset })).items[0].name);
-      assert.deepEqual(names, [...expected].map(i => ["项目1", "项目10", "项目2"][i]));
+      assert.deepEqual(names, [...expected].map(i => ["宿主1", "宿主10", "宿主2"][i]));
     }
   }
 });
@@ -777,9 +849,9 @@ test("conversation deep search only reads matching observations, returns one UTF
   note(0, ["A"], [obs("B", "needle-private"), obs("a", "needle-wrong-case"), obs(null, "needle-null")]);
   note(1, [], [obs("A", "needle-old"), obs("A", "中".repeat(80) + "Needle-visible" + "文".repeat(100)), obs("B", "needle-private")]);
   note(2, ["A"]);
-  const p = (await list(folders)).items.find(i => i.kind === "project");
+  const p = (await list(folders)).items.find(i => i.kind === "client");
   const a = (await list({ ...folders, nodeId: p.nodeId })).items.find(i => i.conversationId === "A");
-  const local = await list({ ...all, nodeId: a.nodeId, ...deep }, "B");
+  const local = await list({ ...all, nodeId: a.nodeId, project: "P", ...deep }, "B");
   assert.deepEqual(shas(local), [keys[1]]);
   const { hit } = local.items[0];
   assert.equal(hit.id, "obs_1");
@@ -787,7 +859,7 @@ test("conversation deep search only reads matching observations, returns one UTF
   assert.match(hit.text, /Needle-visible/);
   assert.doesNotMatch(hit.text, /private|�/);
   assert.deepEqual(shas(await list(deep, "A")), [keys[2], keys[1]]);
-  assert.deepEqual(shas(await list({ ...all, nodeId: p.nodeId, ...deep })), [keys[0], keys[1]]);
+  assert.deepEqual(shas(await list({ ...all, nodeId: p.nodeId, project: "P", ...deep })), [keys[0], keys[1]]);
   assert.equal((await list({ ...all, query: "needle" })).total, 1);
   assert.equal((await list({ ...all, ...deep })).total, 3);
   assert.equal((await list(deep)).total, 0);
@@ -878,18 +950,18 @@ test("a cold navigation pins its active node and library even with no evictable 
   const { list, vault, note } = setup(t, [{}]);
   const other = fixture(t, [{}]).vault;
   note(0, ["A"]);
-  const active = detailNodeIssuer(vault).conversation("A");
+  const active = detailNodeIssuer(vault).conversation("agy", "A");
   const original = IrisVault.prototype.loadNoteDoc;
   const reads = t.mock.method(IrisVault.prototype, "loadNoteDoc", function(...args) {
     appIndex(other); // one in-flight and one active library: no legal victim
-    detailNodeIssuer(vault).conversation("pressure");
+    detailNodeIssuer(vault).conversation("agy", "pressure");
     return original.apply(this, args);
   });
   const page = await list({ ...all, nodeId: active });
   assert.equal(reads.mock.callCount(), 1);
   reads.mock.restore();
   assert.equal(page.breadcrumbs.at(-1).nodeId, active);
-  assert.equal(resolveConversationNode(vault, active), "A");
+  assert.deepEqual(resolveConversationNode(vault, active), { client: "agy", conversationId: "A" });
 });
 
 test("snapshot admission delivers an oversized candidate once without evicting healthy snapshots", async t => {
@@ -936,7 +1008,7 @@ test("detail response keeps every issued token through delivery under node press
   const { list, vault, note } = setup(t, [{}]);
   note(0, ["A", "B"]);
   const issue = detailNodeIssuer(vault).conversation;
-  const ids = [issue("A"), issue("B")];
+  const ids = [issue("agy", "A"), issue("agy", "B")];
   const pages = await Promise.all(ids.map(nodeId => list({ ...all, nodeId })));
   assert.deepEqual(pages.map(page => page.total), [1, 1]);
 });
@@ -945,41 +1017,42 @@ test("node LRU touches on issue, freeze and alias resolution; pruning drops both
   t.after(configureCatalogForTest({ maxLibraryNodes: 2, maxSnapshots: 1 }));
   const { list, rpc, vault, note } = setup(t, [{}]);
   note(0, ["A", "B", "C"]);
-  const issue = id => detailNodeIssuer(vault).conversation(id);
+  const issue = id => detailNodeIssuer(vault).conversation("agy", id);
   const a = issue("A"), b = issue("B");
   assert.equal(issue("A"), a);
   const c = issue("C");
   assert.equal((await rpc({ ...all, nodeId: b })).error.code, -32602);
   assert.equal((await list({ ...all, nodeId: a })).total, 1);
-  await list(all); // retire A's snapshot, leaving its refreshed position
+  await list(all); // retire A's snapshot, which also pinned its host parent
+  assert.equal(issue("A"), a); // keep A newer than its host breadcrumb
   const renewedB = issue("B");
   assert.notEqual(renewedB, b);
   assert.equal((await rpc({ ...all, nodeId: c })).error.code, -32602);
-  assert.equal(resolveConversationNode(vault, a), "A");
+  assert.deepEqual(resolveConversationNode(vault, a), { client: "agy", conversationId: "A" });
   assert.notEqual(issue("C"), c);
   assert.equal((await rpc({ ...all, nodeId: renewedB })).error.code, -32602);
   assert.equal(issue("A"), a);
 });
 
-test("node pressure protects live folder rows, active navigation, breadcrumbs and whole-conversation links", async t => {
+test("node pressure protects live host rows, active navigation, breadcrumbs and conversation links", async t => {
   t.after(configureCatalogForTest({ maxLibraryNodes: 1, maxSnapshots: 1 }));
-  const { list, vault, note } = setup(t, [{ projects: ["P"] }, { projects: ["Q"] }]);
+  const { list, vault, note } = setup(t, [{ clients: ["agy"] }, { clients: ["codex"] }]);
   note(0, ["C"]);
-  note(1, ["C"]);
-  const issue = id => detailNodeIssuer(vault).conversation(id);
+  note(1, [{ client: "codex", conversationId: "C" }]);
+  const issue = id => detailNodeIssuer(vault).conversation("codex", id);
   const top = await list({ ...folders, ...byName, limit: 1 });
   issue("pressure-1");
   const page2 = await list({ ...folders, ...byName, snapshotId: top.snapshotId, offset: 1 });
-  const project = page2.items[0].nodeId;
-  const children = await list({ ...folders, nodeId: project });
+  const host = page2.items[0].nodeId;
+  const children = await list({ ...folders, nodeId: host });
   const child = children.items[0].nodeId;
   issue("pressure-2");
   const images = await list({ ...all, nodeId: child });
-  assert.deepEqual(images.breadcrumbs.map(c => c.nodeId), ["root", project, child]);
+  assert.deepEqual(images.breadcrumbs.map(c => c.nodeId), ["root", host, child]);
   issue("pressure-3");
-  assert.equal(issue("C"), images.conversationNodeId);
-  assert.equal(resolveConversationNode(vault, child), "C");
-  assert.equal((await list({ ...folders, nodeId: project })).items[0].nodeId, child);
+  assert.equal(issue("C"), child);
+  assert.deepEqual(resolveConversationNode(vault, child), { client: "codex", conversationId: "C" });
+  assert.equal((await list({ ...folders, nodeId: host })).items[0].nodeId, child);
 });
 
 test("monotonic 100ms slices and exact TTL need no sleep; restoring clears nodes, snapshots and overrides", async t => {
@@ -1001,7 +1074,7 @@ test("monotonic 100ms slices and exact TTL need no sleep; restoring clears nodes
   now += 250;
   assert.equal((await rpc({ ...all, ...deep, snapshotId: first.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
   const snapshot = await list(all);
-  const id = detailNodeIssuer(vault).conversation("A");
+  const id = detailNodeIssuer(vault).conversation("agy", "A");
   restore();
   assert.equal((await rpc({ ...all, snapshotId: snapshot.snapshotId })).result.structuredContent.error.code, "SNAPSHOT_EXPIRED");
   assert.equal((await rpc({ ...all, nodeId: id })).error.code, -32602);

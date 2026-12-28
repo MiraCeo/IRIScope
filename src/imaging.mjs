@@ -23,13 +23,14 @@ import {
   QUEUE_PACK_MAX_SIDE as DEFAULT_OVERVIEW_MAX_SIDE, autoRatio, bestFold, focusBands,
   planOverviewScale as overviewScale, planScaleToBounds as scaleToBounds, reduced, scaleStrategy, shouldAutoFold,
 } from "./pack-grouping.mjs";
+import { resolveModelProfile, resolveOverviewMaxSide } from "./model-profiles.mjs";
 import { readGenerations } from "./governance.mjs";
 import {
   MAX_DECODE_FILE_BYTES, MAX_DECODE_PIXELS, parseImageHeader, pixelOpsReason, pixelOpsSupported,
   readDecodeBuffer, assertPngStructure,
 } from "./headers.mjs";
 import {
-  ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, checkNode, retryTransient,
+  DEFAULT_LOSSLESS_MAX_SIDE, InvalidParamsError, checkNode, retryTransient,
   sha256Buffer, sourceFileIdentity, writeTemp,
 } from "./shared.mjs";
 
@@ -38,8 +39,8 @@ export const ALGO_VERSION = "v4";
 export const FOLD_VERSION = "f1";
 export const PAGES_VERSION = "pg1";
 export { GUTTER, DEFAULT_STRIP_OVERLAP, DEFAULT_OVERVIEW_MAX_SIDE, RULER_TOP, RULER_LEFT };
-export const DEFAULT_TILE_MAX_SIDE = 1800;
-export const DEFAULT_TILE_OVERLAP = 60;
+export const DEFAULT_TILE_MAX_SIDE = resolveModelProfile().maxCropTileSide;
+export const DEFAULT_TILE_OVERLAP = resolveModelProfile().defaultOverlapCrop;
 export const MAX_TILES_PER_CALL = 32;
 
 const FONT_5X7 = {
@@ -383,13 +384,8 @@ export function addOuterPixelRuler(img, origW, origH, ratio = null, { x = 0, y =
   return { width: outW, height: outH, data: out };
 }
 
-/**
- * Clamp requested maxSide into [256, 2000] (Antigravity lossless read_file ceiling).
- */
-export function clampMaxSide(maxSide = process.env.AGY_IRIS_OVERVIEW_MAX_SIDE) {
-  const value = Math.floor(Number(maxSide));
-  if (!Number.isFinite(value) || !String(maxSide ?? "").trim()) return DEFAULT_OVERVIEW_MAX_SIDE;
-  return Math.min(Math.max(value, 256), ANTIGRAVITY_LOSSLESS_MAX_SIDE);
+export function clampMaxSide(maxSide) {
+  return resolveOverviewMaxSide(maxSide);
 }
 
 // Keep vault-specific defaults and error types outside the browser geometry.
@@ -452,7 +448,7 @@ function evidence(pixelExact) {
 
 // Passing through the original is a transport choice, not a precision claim.
 export function fitsDirect({ width, height, format }) {
-  return Math.max(width, height) <= ANTIGRAVITY_LOSSLESS_MAX_SIDE && ["png", "jpeg", "webp"].includes(format);
+  return Math.max(width, height) <= DEFAULT_LOSSLESS_MAX_SIDE && ["png", "jpeg", "webp"].includes(format);
 }
 
 // First calculate the virtual extent and page count only. Fold navigation
@@ -514,7 +510,7 @@ function foldLayout(options, best, limit) {
   }
   plan.readingBands = pageRegions(grid, short, long).map(({ page, readRegion }) => ({
     id: page, region: readRegion,
-    fitsSingleCrop: Math.max(readRegion.w, readRegion.h) <= ANTIGRAVITY_LOSSLESS_MAX_SIDE,
+    fitsSingleCrop: Math.max(readRegion.w, readRegion.h) <= DEFAULT_LOSSLESS_MAX_SIDE,
   }));
   return plan;
 }
@@ -1174,7 +1170,7 @@ function planCrops(item, opts) {
   }
   const maxTileSide = Math.min(
     Math.max(Math.floor(Number(opts.maxTileSide) || DEFAULT_TILE_MAX_SIDE), 256),
-    ANTIGRAVITY_LOSSLESS_MAX_SIDE,
+    DEFAULT_LOSSLESS_MAX_SIDE,
   );
 
   const ovInt = opts.grid?.overlap ?? overlap;
@@ -1282,7 +1278,7 @@ export function planCropArtifacts(item, opts = {}, maxCrops = MAX_TILES_PER_CALL
   const unique = new Set(artifacts.map(a => a.name));
   if (unique.size > maxCrops) {
     throw new InvalidParamsError(
-      `Crop batch produces ${unique.size} unique files, exceeding vault maxCrops=${maxCrops}. Raise AGY_IRIS_MAX_CROPS or request fewer boxes.`,
+      `Crop batch produces ${unique.size} unique files, exceeding vault maxCrops=${maxCrops}. Raise IRIS_MAX_CROPS or request fewer boxes.`,
     );
   }
   return artifacts;
@@ -1329,7 +1325,7 @@ function renderCrops(vault, item, artifacts, protectedPaths, pin) {
   let regionCount = 0, hasPacked = false;
   const crops = artifacts.map((artifact, i) => {
     const { width, height } = artifact;
-    const fits = Math.max(width, height) <= ANTIGRAVITY_LOSSLESS_MAX_SIDE;
+    const fits = Math.max(width, height) <= DEFAULT_LOSSLESS_MAX_SIDE;
     const output = {
       size: `${width}x${height}`, fitsReadFileSize: fits, fitsLosslessReadFile: fits,
       ...flags[i], outputPath: entries[i].path,

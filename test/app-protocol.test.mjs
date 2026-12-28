@@ -15,7 +15,7 @@ import { imageTitle } from "../app/gallery.mjs";
 import { makePill } from "../app/pills.mjs";
 import { APP_TOOLS, serializeAppResult } from "../src/app-router.mjs";
 import { consumption } from "../src/consumption.mjs";
-import { HISTORY_FILE, appendConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
+import { getHistoryConversation, HISTORY_FILE, appendConversationHistoryLocked, readConversationHistory } from "../src/conversation-history.mjs";
 import { IndexQueries } from "../src/index-query.mjs";
 import { MODEL_TOOLS, createMcpHandler, executeTool, startStdioServer } from "../src/mcp-server.mjs";
 import { InvalidParamsError, validateAppParameter } from "../src/shared.mjs";
@@ -33,7 +33,7 @@ function mockExplorer(t) {
   });
 }
 
-test("three versions: MIME opt-in only on 2025-11-25, six model tools, legacy-only batches", async t => {
+test("four versions: MIME opt-in only on modern connections, six model tools, legacy-only batches", async t => {
   setup(t);
   assert.equal(EXPECTED_MODEL_TOOLS.length, 6);
   assert.equal(EXPECTED_APP_TOOLS.length, 15);
@@ -42,10 +42,10 @@ test("three versions: MIME opt-in only on 2025-11-25, six model tools, legacy-on
   assert.throws(() => executeTool("iris_app_list"), /Unknown tool/);
   assert.throws(() => executeTool("iris_app_consumption", { items: [] }), /Unknown tool/);
   assert.throws(() => executeTool("iris_app_manage", { action: "clearCache" }), /Unknown tool/);
-  for (const version of ["2024-11-05", "2025-03-26", "2025-11-25"]) {
+  for (const version of ["2024-11-05", "2025-03-26", "2025-11-25", "2026-07-28"]) {
     for (const extensions of [{}, { [agy]: {} }, { [ui]: { mimeTypes: mimeType } },
       { [ui]: { mimeTypes: ["text/html"] } }, standard, both]) {
-      const modern = version === "2025-11-25";
+      const modern = version === "2025-11-25" || version === "2026-07-28";
       const enabled = modern && [standard, both].includes(extensions);
       const { run, handshake, tools } = session(extensions, version);
       assert.equal(handshake.protocolVersion, version);
@@ -106,7 +106,7 @@ test("the App list schema keeps groupBy and the epoch guard optional, without ch
 });
 
 test("entrypoints do not leak between clients, resource is exact bundled text or explicit hot override", async t => {
-  const { run, call, tmp, tools } = setup(t);
+  const { appResource, run, call, tmp, tools } = setup(t);
   const apps = tools.filter(tool => tool._meta);
   assert.equal(apps.length, 15);
   assert.equal(new Set(apps.map(tool => tool.name)).size, 15);
@@ -133,12 +133,12 @@ test("entrypoints do not leak between clients, resource is exact bundled text or
   const resource = read(uri).result.contents[0];
   assert.equal(resource.mimeType, mimeType);
   assert.equal(resource.text, fs.readFileSync(new URL("../assets/app.html", import.meta.url), "utf8"));
-  process.env.IRIS_APP_HTML = path.join(tmp, "override.html");
-  fs.writeFileSync(process.env.IRIS_APP_HTML, "<p>热更新</p>");
+  appResource.file = path.join(tmp, "override.html");
+  fs.writeFileSync(appResource.file, "<p>热更新</p>");
   assert.equal(read(uri).result.contents[0].text, "<p>热更新</p>");
-  fs.writeFileSync(process.env.IRIS_APP_HTML, "changed");
+  fs.writeFileSync(appResource.file, "changed");
   assert.equal(read(uri).result.contents[0].text, "changed");
-  assert.equal(read(process.env.IRIS_APP_HTML).error.code, -32602);
+  assert.equal(read(appResource.file).error.code, -32602);
   assert.equal(read(uri + "?file=other").error.code, -32602);
 });
 
@@ -336,7 +336,7 @@ test("consumption validates an exact 0..8 item projection and binds the host wit
   const items = Array(4).fill([full, roi]).flat();
   for (const id of [undefined, null, "", " ", 42, "a\0b", "x".repeat(4097)]) {
     const { result } = await run(app("consumption", { items }, id));
-    assert.deepEqual(result._meta, { [cid]: null });
+    assert.deepEqual(result._meta, { [cid]: null, "iris/client": "agy" });
     assert.deepEqual(result.structuredContent.data, { epoch: null, seq: 0, consumed: Array(8).fill(null) });
   }
   const baseline = await call("consumption", { items: [] }, "here");
@@ -344,7 +344,7 @@ test("consumption validates an exact 0..8 item projection and binds the host wit
   assert.ok(Number.isSafeInteger(baseline.seq));
   assert.deepEqual(baseline.consumed, []);
   const { result } = await run(app("consumption", { items, vaultDir: vault.root }, "  here  "));
-  assert.deepEqual(result._meta, { [cid]: "here", "agy-iris/vault": sha256Buffer(vault.physicalKey) });
+  assert.deepEqual(result._meta, { [cid]: "here", "iris/client": "agy", "agy-iris/vault": sha256Buffer(vault.physicalKey) });
   assert.deepEqual(result.structuredContent.data, { ...baseline, consumed: Array(8).fill(null) });
   const bridge = createCaller({ async callServerTool({ name, arguments: args }) {
     const reply = await run(tool("wire", name, args, "here"));
@@ -458,7 +458,7 @@ test("consumption fits whole newest history rows into 256 KiB including escaped 
   const rows = await poll('标题"🙂'.repeat(1000));
   assert.ok(rows.length > 0 && rows.length < 64);
   assert.deepEqual(await poll("猫".repeat(100000)), []);
-  assert.equal(readConversationHistory(vault.root).conversations.get(conversationId).entries.length, 64);
+  assert.equal(getHistoryConversation(readConversationHistory(vault.root), conversationId).entries.length, 64);
 });
 
 test("App history reflects delivered reads, not a deleted record or a fresh import of identical bytes", async t => {
@@ -478,7 +478,7 @@ test("App history reflects delivered reads, not a deleted record or a fresh impo
   assert.equal(rows[0].pillNameHint, null);
   assert.equal(rows[0].pixelOpsSupported, false);
   assert.equal(rows[0].browserPreviewEligible, true);
-  assert.equal(readConversationHistory(vault.root).conversations.get("A").entries[0].sha256, sha256);
+  assert.equal(getHistoryConversation(readConversationHistory(vault.root), "A").entries[0].sha256, sha256);
   const target = { sha256, vaultEpoch: 1, paneId: "3dcca113-0cd0-42ca-868a-2025a395187a" };
   const { confirmToken, noteRev } = await call("manage", { ...target, action: "previewDelete" });
   // A transient failure during intent cleanup gets another chance after
@@ -574,32 +574,38 @@ test("cold detail issues trusted whole-conversation nodes without enumerating th
   assert.deepEqual(vault.loadNoteDoc(sha256), note);
 });
 
-test("detail unlinked nodes select root or the first project only when the full record has no links", async t => {
+test("detail issues per-host unlinked nodes only after checking sources and observations outside the page", async t => {
   const { call, vault, ingest } = setup(t);
-  const root = ingest(1), project = ingest(2, { project: "Z" });
+  const root = ingest(1), project = ingest(2, { client: "codex", project: "Z" });
   vault.updateMeta(project.sha256, { project: "A" });
-  ingest(3, { project: "A" });
+  const extra = ingest(3, { project: "A" });
   const note = vault.loadNoteDoc(root.sha256);
   Object.assign(note.sources[0], { conversationId: "   ", alias: "forged", nodeId: "x".repeat(24) });
   vault.saveNoteDoc(note);
-  for (const [item, kinds] of [[root, ["root", "unlinked"]], [project, ["root", "project", "unlinked"]]]) {
+  for (const [item, host, members] of [[root, "agy", [root, extra]], [project, "codex", [project]]]) {
     const detail = await call("detail", { sha256: item.sha256 });
-    assert.ok(!("nodeId" in detail.sources[0]) && !("alias" in detail.sources[0]));
+    assert.equal(detail.sources[0].nodeId, detail.unlinkedNodeId);
+    assert.ok(!("alias" in detail.sources[0]));
     assert.match(detail.unlinkedNodeId, /^[A-Za-z0-9_-]{24}$/);
     const page = await call("list", { scope: "all", nodeId: detail.unlinkedNodeId });
-    assert.deepEqual(page.items.map(row => row.sha256), [item.sha256]);
-    assert.deepEqual(page.breadcrumbs.map(node => node.kind), kinds);
-    if (item === project) assert.equal(page.breadcrumbs[1].name, "Z");
+    assert.deepEqual(page.items.map(row => row.sha256).sort(), members.map(row => row.sha256).sort());
+    assert.deepEqual(page.breadcrumbs.map(node => node.kind), ["root", "client", "unlinked"]);
+    assert.equal(page.breadcrumbs[1].client, host);
   }
   note.sources.push({ ...note.sources[0], path: "x".repeat(100000), conversationId: "hidden" });
   vault.saveNoteDoc(note);
   const hidden = await call("detail", { sha256: root.sha256 });
   assert.equal(hidden.omitted.sources, 1);
   assert.ok(!("unlinkedNodeId" in hidden));
+  assert.ok(!("nodeId" in hidden.sources[0]));
   vault.appendNote(project.sha256, { level: "overview", content: "first" });
   vault.appendNote(project.sha256, { level: "overview", content: "next", conversationId: "x".repeat(300000) });
   const page = await call("detail", { sha256: project.sha256, obsLimit: 1 });
   assert.ok(!("unlinkedNodeId" in page));
+  assert.match(page.sources[0].nodeId, /^[A-Za-z0-9_-]{24}$/);
+  const unlinked = await call("list", { scope: "all", nodeId: page.sources[0].nodeId });
+  assert.equal(unlinked.breadcrumbs[1].client, "codex");
+  assert.equal(unlinked.breadcrumbs[2].kind, "unlinked");
   assert.ok(!("nodeId" in page.observations[0]));
   const tail = await call("detail", { sha256: project.sha256, obsOffset: page.nextObsOffset });
   const [compact] = tail.observations;
@@ -651,8 +657,8 @@ test("stdio cancels running and queued App lists without aborting another subscr
 test("P2-02: bad sort dates never block App reads, always sort last, and stay invalid for ordinary vault validation", async t => {
   const { call, ingest, vault } = setup(t);
   const launch = mockExplorer(t);
-  const healthy = ingest(7, { conversationId: "A", project: "good" });
-  const damaged = ingest(8, { conversationId: "A", project: "bad" });
+  const healthy = ingest(7, { conversationId: "A", client: "agy" });
+  const damaged = ingest(8, { conversationId: "A", client: "bad" });
   const index = vault.loadIndexRaw();
   const bad = index.items[damaged.sha256];
   const target = { sha256: healthy.sha256 };
@@ -669,7 +675,7 @@ test("P2-02: bad sort dates never block App reads, always sort last, and stay in
         assert.equal(items[1][sortBy], null);
       }
       const folders = await call("list", { scope: "all", view: "folders", sortBy: "activity", order });
-      assert.deepEqual(folders.items.map(i => i.name), ["good", "bad"]);
+      assert.deepEqual(folders.items.map(i => i.name), ["Antigravity", "bad"]);
       assert.equal(folders.items[1].activity, null);
     }
     assert.equal((await call("detail", target)).blobPath, healthy.blobPath);
@@ -690,7 +696,7 @@ test("P2-02: bad sort dates never block App reads, always sort last, and stay in
   const detail = await call("detail", { sha256: damaged.sha256 });
   assert.deepEqual([detail.firstSeenAt, detail.lastSeenAt, detail.image.fileMtime], [null, null, null]);
   const page = await call("list", { refresh: true }, "A");
-  assert.equal(page.total, 2);
+  assert.deepEqual(page.items.map(row => row.sha256), [healthy.sha256]);
   assert.equal(page.unresolvedCount, 0);
   assert.equal(fs.readFileSync(noteFile, "utf8"), JSON.stringify(note));
 });

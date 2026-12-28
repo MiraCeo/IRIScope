@@ -24,10 +24,9 @@ const region = { x: 1, y: 1, w: 40, h: 8 };
 function fixture(t, onDeleteStep) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-delete-invalidation-")));
   const vault = new IrisVault(path.join(home, "vault"));
-  const configOptions = { home, env: {}, vaultDir: vault.root, configPath: path.join(home, "prefs", "config.json"),
-    legacyDir: path.join(home, "legacy") };
-  for (const [key, val] of Object.entries({ AGY_IRIS_PREWARM: "1", IRIS_APP_HTML: undefined,
-    AGY_IRIS_MAX_CROPS: "120", AGY_IRIS_VAULT: vault.root, AGY_IRIS_CONFIG: configOptions.configPath })) {
+  const configOptions = { home, env: {}, vaultDir: vault.root, configPath: path.join(home, "prefs", "config.json") };
+  for (const [key, val] of Object.entries({ IRIS_PREWARM: "1", IRIS_APP_HTML: undefined,
+    IRIS_MAX_CROPS: "120", IRIS_VAULT: vault.root, IRIS_CONFIG: configOptions.configPath })) {
     const prev = process.env[key];
     if (val === undefined) delete process.env[key];
     else process.env[key] = val;

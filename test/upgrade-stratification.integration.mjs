@@ -6,16 +6,16 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { extractHistoricalFiles, hasHistoricalObject, historicalGit } from "./fixtures/historical-deployment.mjs";
 import { temp } from "./fixtures/upgrade-stratification.mjs";
-import { allUpgradeCases, release064Rev } from "./upgrade-vault.mjs";
+import { allUpgradeCases, release065Rev } from "./upgrade-vault.mjs";
 
 test("batched files match git show byte for byte at the last shipped revision", t => {
   const dest = temp(t);
   const git = historicalGit();
-  if (!hasHistoricalObject(git, release064Rev + ":package.json")) return t.skip("Local source export without history");
+  if (!hasHistoricalObject(git, release065Rev + ":package.json")) return t.skip("Local source export without history");
   const files = ["package.json", "src/diff.mjs", "src/clipboard.mjs", "assets/app.html"];
-  extractHistoricalFiles(git, release064Rev, files, dest);
+  extractHistoricalFiles(git, release065Rev, files, dest);
   for (const file of files) {
-    const result = git(["show", release064Rev + ":" + file], { encoding: null });
+    const result = git(["show", release065Rev + ":" + file], { encoding: null });
     assert.ifError(result.error);
     assert.equal(result.status, 0, file);
     assert.deepEqual(fs.readFileSync(path.join(dest, file)), result.stdout, file);
@@ -65,21 +65,27 @@ function runnerFixture(t) {
       const env = process.env;
       assert.deepEqual(Object.keys(env).filter(key => /^iris_upgrade_matrix$/i.test(key)), ["IRIS_UPGRADE_MATRIX"]);
       assert.equal(env.IRIS_UPGRADE_MATRIX, "${upgrade.includes(name) ? "full" : "core"}");
-      assert.deepEqual(Object.keys(env).filter(key => /^agy_iris_/i.test(key)).sort(), ["AGY_IRIS_CONFIG", "AGY_IRIS_VAULT"]);
-      assert.ok(!Object.keys(env).some(key => /^iris_app_html$/i.test(key)));
+      assert.ok(!Object.keys(env).some(key => /^agy_iris_/i.test(key)));
+      assert.ok(!Object.keys(env).some(key => /^iris_(?:app_html|max_crops|max_crop_bytes|max_thumbs|max_thumb_bytes|overview_max_side|prewarm)$/i.test(key)));
+      assert.equal(env.IRIS_PLAYWRIGHT, "fixture-playwright");
+      assert.equal(env.IRIS_CHROMIUM, "fixture-edge");
       assert.equal(env.HOME, env.USERPROFILE);
-      assert.equal(env.AGY_IRIS_CONFIG, path.join(env.HOME, "settings", "config.json"));
-      assert.equal(env.AGY_IRIS_VAULT, path.join(env.HOME, "vault"));
+      assert.equal(env.IRIS_CONFIG, path.join(env.HOME, "settings", "config.json"));
+      assert.equal(env.IRIS_VAULT, path.join(env.HOME, "vault"));
       assert.ok(fs.statSync(env.HOME).isDirectory());
       fs.writeFileSync(new URL(import.meta.url + ".ran"), env.HOME, { flag: "wx" });
     `);
   }
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(?:NODE_TEST_CONTEXT|IRIS_UPGRADE_MATRIX|IRIS_APP_HTML)$/i.test(key)) delete env[key];
+    if (/^(?:NODE_TEST_CONTEXT$|IRIS_|AGY_IRIS_)/i.test(key)) delete env[key];
   }
-  Object.assign(env, { agy_iris_unexpected: "inherited", Iris_Upgrade_Matrix: "invalid", Iris_App_Html: "external" });
-  delete env.IRIS_RUNNER_FIXTURE_SENTINEL;
+  Object.assign(env, {
+    agy_iris_unexpected: "inherited", Iris_Upgrade_Matrix: "invalid", Iris_App_Html: "external",
+    IRIS_CONFIG: "external", IRIS_VAULT: "external", Iris_Max_Crops: "1", IRIS_MAX_CROP_BYTES: "2",
+    IRIS_MAX_THUMBS: "3", IRIS_MAX_THUMB_BYTES: "4", IRIS_OVERVIEW_MAX_SIDE: "5", IRIS_PREWARM: "0",
+    IRIS_PLAYWRIGHT: "fixture-playwright", IRIS_CHROMIUM: "fixture-edge",
+  });
   function run(args, preload = "") {
     const flags = [];
     if (preload) {

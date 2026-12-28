@@ -17,10 +17,10 @@ test("cache policy: explicit and env precedence is per limit, zero disables thum
   assert.deepEqual(resolveCachePolicy({}, {}), defaults);
   for (const value of [null, true, false, "", " ", "-1", "3.5", "never", Infinity, 2 ** 53]) {
     assert.deepEqual(resolveCachePolicy({ maxCrops: value, maxCropBytes: value, maxThumbs: value, maxThumbBytes: value }, {
-      AGY_IRIS_MAX_CROPS: value, AGY_IRIS_MAX_CROP_BYTES: value, AGY_IRIS_MAX_THUMBS: value, AGY_IRIS_MAX_THUMB_BYTES: value,
+      IRIS_MAX_CROPS: value, IRIS_MAX_CROP_BYTES: value, IRIS_MAX_THUMBS: value, IRIS_MAX_THUMB_BYTES: value,
     }), defaults);
   }
-  const env = { AGY_IRIS_MAX_CROPS: " 1 ", AGY_IRIS_MAX_THUMBS: "3", AGY_IRIS_MAX_THUMB_BYTES: "0" };
+  const env = { IRIS_MAX_CROPS: " 1 ", IRIS_MAX_THUMBS: "3", IRIS_MAX_THUMB_BYTES: "0" };
   assert.deepEqual(resolveCachePolicy({}, env), {
     cropBytes: defaults.cropBytes,
     crops: { limit: 1, source: "env" }, thumbs: { limit: 3, source: "env" }, thumbBytes: { limit: 0, source: "env" },
@@ -30,7 +30,7 @@ test("cache policy: explicit and env precedence is per limit, zero disables thum
     crops: { limit: 1, source: "env" }, thumbs: { limit: 0, source: "explicit" }, thumbBytes: { limit: 27, source: "explicit" },
   });
   assert.deepEqual(resolveCachePolicy({ maxCrops: 23 }, env).crops, { limit: 23, source: "explicit" });
-  assert.deepEqual(resolveCachePolicy({}, { AGY_IRIS_MAX_CROPS: "0" }), defaults);
+  assert.deepEqual(resolveCachePolicy({}, { IRIS_MAX_CROPS: "0" }), defaults);
 });
 
 test("clear counts logical pairs and orphan digests, deleting PNG first under vault and target locks", t => {

@@ -7,11 +7,11 @@ import { IrisVault } from "../../src/vault.mjs";
 
 export function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "iris-delivery-"));
-  const old = process.env.AGY_IRIS_VAULT;
-  process.env.AGY_IRIS_VAULT = path.join(root, "vault");
+  const old = process.env.IRIS_VAULT;
+  process.env.IRIS_VAULT = path.join(root, "vault");
   t.after(() => {
-    if (old === undefined) delete process.env.AGY_IRIS_VAULT;
-    else process.env.AGY_IRIS_VAULT = old;
+    if (old === undefined) delete process.env.IRIS_VAULT;
+    else process.env.IRIS_VAULT = old;
     fs.rmSync(root, { recursive: true, force: true });
   });
   const ref = path.join(root, "source.png");

@@ -244,6 +244,8 @@ export function createQueue({ root, loadImage, remove, open, retryWarm }) {
       const entry = entries.get(items[Math.min(focusIndex, items.length - 1)].instanceId);
       focus((dialog?.open ? entry.expanded : entry.compact).main);
     }
+    // Content can change scrollWidth without resizing the rail. A zero-width
+    // mount keeps revealLast pending until ResizeObserver sees real geometry.
     edges();
   }
   function destroy() {

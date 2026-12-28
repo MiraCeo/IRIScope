@@ -8,11 +8,12 @@ import { composing as isComposing, el, icon } from "./ui.mjs";
 
 const root = { kind: "root", name: key("资料库") };
 const CURRENT = { kind: "current", name: key("当前对话") };
-// A server-issued conversation (even one marked current) can be a project
-// intersection. Never reinterpret its id or infer a parent for CURRENT.
-const issued = ({ nodeId, name, nameKey, nameMs, kind, alias }) => ({ kind: "issued", type: kind, nodeId, name, nameKey, nameMs, alias });
-const nodeName = node => node.kind === "issued" ? folderName(node) : t(node.name);
-const groups = { projects: key("项目"), conversations: key("对话"), unlinked: key("未关联对话") };
+// The host label is known before the first list; its opaque node id is not.
+const hostPlaceholder = client => ({ kind: "placeholder", nameKey: "client", client, name: client });
+const issued = ({ nodeId, client, name, nameKey, nameMs, kind, alias }) =>
+  ({ kind: "issued", type: kind, nodeId, client, name, nameKey, nameMs, alias });
+const nodeName = node => node.kind === "issued" || node.kind === "placeholder" ? folderName(node) : t(node.name);
+const groups = { clients: key("宿主端"), conversations: key("对话"), unlinked: key("未关联对话") };
 const filters = ["project", "client", "tag", "noteStatus"];
 const imageFields = {
   lastSeenAt: key("最近更新"), firstSeenAt: key("入库时间"), fileMtime: key("文件修改时间"),
@@ -34,15 +35,16 @@ function location(path, layout = "grid") {
     images: { sortBy: "lastSeenAt", order: "desc" }, folders: { sortBy: "activity", order: "desc" },
   };
 }
-function tabs(aux) {
-  return {
-    folders: { current: location(aux ? [root, CURRENT] : [root]), backStack: [], forwardStack: [] },
-    overview: { ...searchState(true), groupBy: "date", dateField: "firstSeenAt", sortBy: "firstSeenAt", order: "desc" },
-  };
-}
-
 export function createGallery(options) {
-  const { aux, call, loadImage, notify } = options;
+  const { aux, hostClient = "agy", call, loadImage, notify } = options;
+  let hostClientNode;
+  const currentPath = () => [root, hostClientNode ?? hostPlaceholder(hostClient), CURRENT];
+  function tabs(aux) {
+    return {
+      folders: { current: location(aux ? currentPath() : [root]), backStack: [], forwardStack: [] },
+      overview: { ...searchState(true), groupBy: "date", dateField: "firstSeenAt", sortBy: "firstSeenAt", order: "desc" },
+    };
+  }
   const get = id => document.getElementById(id);
   const images = get("images"), empty = get("empty"), search = get("query"), deep = get("deep");
   const tools = get("tools"), searchBox = get("search-box"), searchOpen = get("search-open");
@@ -68,7 +70,7 @@ export function createGallery(options) {
   const desktop = createDesktop(desktopOptions, cards, get("gallery-scroll"), editor, () => navRefresh.onclick());
   const { select } = desktop;
   const album = () => !!state.groupBy;
-  const directory = () => !album() && (state.browseNode.kind === "root" || state.browseNode.type === "project");
+  const directory = () => !album() && (state.browseNode.kind === "root" || state.browseNode.type === "client");
   const view = () => directory() && !state.query ? "folders" : "images";
   const current = () => state.browseNode?.kind === "current";
   const inThread = () => !state.world && (current() || state.browseNode?.type === "conversation");
@@ -155,7 +157,7 @@ export function createGallery(options) {
     });
   }
   const resize = new ResizeObserver(([entry]) => {
-    if (hidden || !entry.contentRect.width) return;
+    if (hidden || !entry.contentRect.width || !entry.contentRect.height) return;
     const next = entry.contentRect.width < 440;
     if (next === narrow) return;
     narrow = next;
@@ -198,7 +200,7 @@ export function createGallery(options) {
     pressed("local", !world);
     pressed("world", world);
     setText(get("local"), msg(current() || browseNode?.type === "conversation"
-      ? key("此对话") : browseNode?.type === "project" ? key("此项目") : key("此目录")));
+      ? key("此对话") : browseNode?.type === "client" ? key("此宿主") : key("此目录")));
     bind(search, "placeholder", world || album() ? msg("搜索全部图片") : current() ? msg("搜索当前对话")
       : browseNode.kind === "root" ? msg("搜索文件夹、对话 ID 或图片") : msg("搜索“{0}”", () => nodeName(browseNode)));
     deep.disabled = !state.draft;
@@ -286,7 +288,9 @@ export function createGallery(options) {
     return show(target);
   }
   function openPath(i) {
-    if (i >= 0 && i < state.path.length - 1) return go(state.path.slice(0, i + 1));
+    if (i < 0 || i >= state.path.length - 1) return;
+    if (state.path[i].kind === "placeholder") return go([root]);
+    return go(state.path.slice(0, i + 1));
   }
   function enter(item) {
     return go([...(state.world ? [root] : state.path), issued(item)]);
@@ -343,7 +347,7 @@ export function createGallery(options) {
         group = item.group;
         images.append(el("h3", "group", () => t(groups[item.group]) + " " + counts[item.group]));
       }
-      const card = item.nodeId ? folderCard(item, { enter, select })
+      const card = item.nodeId ? folderCard(item, { enter, select, showHost: state.world || directory() && state.query })
         : imageCard(item, { ...desktopOptions, select, sortBy: sorting("images").sortBy, thumbs, album: album(), groupKey: key });
       if (aliases && item.nodeId && item.kind === "conversation" && Number.isSafeInteger(aliasRevision) && aliasRevision >= 0) {
         card.aliasRevision = aliasRevision;
@@ -435,17 +439,9 @@ export function createGallery(options) {
     const type = view(), cursor = state.pages[type];
     if (current() && !state.world) {
       linked = !!data.conversationScoped;
+      if (data.breadcrumbs?.length >= 2) state.path[1] = hostClientNode = issued(data.breadcrumbs[1]);
       controls();
     } else if (canonicalPath(data)) controls();
-    if (state.browseNode?.kind === "issued" && data.conversationTotal && data.conversationNodeId && !state.world) {
-      const all = get("all-in-thread");
-      all.hidden = false;
-      setText(all, msg("查看此对话全部 {0} 张 →", data.conversationTotal));
-      all.onclick = () => {
-        const node = { ...state.browseNode, nodeId: data.conversationNodeId, kind: "conversation" };
-        return go([root, issued(node)]);
-      };
-    }
     const unknown = get("unresolved");
     const unresolved = Math.max(0, ...[data.unresolvedCount, matches?.unresolvedCount].filter(Number.isSafeInteger));
     unknown.hidden = album() || !unresolved;
@@ -493,8 +489,7 @@ export function createGallery(options) {
     controls();
   }
   function clearResults() {
-    pager.hidden = empty.hidden = scan.hidden = get("all-in-thread").hidden = get("unresolved").hidden = true;
-    get("all-in-thread").onclick = null;
+    pager.hidden = empty.hidden = scan.hidden = get("unresolved").hidden = true;
     get("range").textContent = "";
     images.removeAttribute("aria-busy");
     clearCards();
@@ -555,7 +550,7 @@ export function createGallery(options) {
       }
       if (signal.aborted) return;
       // Only unfiltered membership can prove that a folder disappeared.
-      // Walk the issued path, not a project name or a synthesized node id.
+      // Walk the issued path, not a display name or a synthesized node id.
       if (data.nodeMissing && !state.world && state.browseNode?.kind === "issued") {
         canonicalPath(data);
         // Ordinary invalidations (notably deletion) already have a receipt
@@ -675,7 +670,7 @@ export function createGallery(options) {
   get("back").onclick = () => travel(false);
   get("forward").onclick = () => travel(true);
   get("up").onclick = () => !album() && openPath(state.path.length - 2);
-  get("home").onclick = () => !get("home").hidden && go([root, CURRENT]);
+  get("home").onclick = () => !get("home").hidden && go(currentPath());
   navRefresh.onclick = () => {
     updateNavRefresh();
     if (!navRefresh.disabled) return refresh(true, true);
@@ -823,7 +818,7 @@ export function createGallery(options) {
       // before resuming reads; the old return frame belongs only to Back.
       remember(folders.backStack, previous?.position ?? state.position);
       folders.forwardStack.length = 0;
-      const loading = show(location([root, node], folders.current.layout), node.kind === "issued");
+      const loading = show(location(node === CURRENT ? currentPath() : [root, node], folders.current.layout), node.kind === "issued");
       return paused ? this.setHidden(false) : loading;
     },
     recordsDeleted() {

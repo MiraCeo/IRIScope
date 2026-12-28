@@ -64,7 +64,7 @@ test("gallery search: container breakpoints, keyboard, IME, draft rollback and f
   function resize(width) {
     open.offsetWidth = width < 440 ? 34 : 0;
     for (const [observer, callback] of observers) if (observer.gallery) {
-      callback([{ target: n.gallery, contentRect: { width } }]);
+      callback([{ target: n.gallery, contentRect: { width, height: 640 } }]);
     }
   }
   const expanded = value => {

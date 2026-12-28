@@ -40,6 +40,7 @@ export const release061Rev = "ecc32333e677a1d2ca123c1647f6406838b01c89";
 export const release062Rev = "d8cc3cfb61b3bf1d62e65bd399f6f51eb76b635f";
 export const release063Rev = "048cc1332b389937c069b14e5900996d25ad5e09";
 export const release064Rev = "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71";
+export const release065Rev = "23541c47b1a032e6ca6717187daa913d31d2d321";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -49,8 +50,10 @@ export const release057Modules = ["diff", "mcp-serializers", "vault-schema"];
 export const release057Files = [...release055Files, ...release057Modules.map(mod => "src/" + mod + ".mjs")];
 export const release063Modules = ["clipboard"];
 export const release063Files = [...release057Files, ...release063Modules.map(mod => "src/" + mod + ".mjs")];
+export const release070Modules = ["host-adapter", "model-profiles"];
+export const release070Files = [...release063Files, ...release070Modules.map(mod => "src/" + mod + ".mjs")];
 export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping",
-  ...release057Modules, ...release063Modules];
+  ...release057Modules, ...release063Modules, ...release070Modules];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
 
 // Register each installer once. The other three axes share the last pre-governance
@@ -90,6 +93,7 @@ export const allDeploymentUpgradeCases = [
   ["0.6.2", release062Rev, release057Files],
   ["0.6.3", release063Rev, release063Files],
   ["0.6.4", release064Rev, release063Files],
+  ["0.6.5", release065Rev, release063Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -188,11 +192,11 @@ function assertAdditiveInputs(current, historical, previous) {
 }
 
 // Exercise the old writer and the new reader on the very same physical vault.
-// Everything, including config, legacy discovery and the old runtime, is local to this test.
+// Everything, including config and the old runtime, is local to this test.
 export async function upgradeVault(t, { version: previous, rev, load }) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-v1-upgrade-")));
   const vaultDir = path.join(home, "archive"), configPath = path.join(home, "prefs", "config.json");
-  const configOptions = { home, env: {}, vaultDir, configPath, legacyDir: path.join(home, "legacy"),
+  const configOptions = { home, env: {}, vaultDir, configPath,
     maxThumbs: 10, maxThumbBytes: 1024 * 1024, maxCrops: 10 };
   const html = process.env.IRIS_APP_HTML;
   delete process.env.IRIS_APP_HTML;
@@ -202,7 +206,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   });
   const release = await load(t, home, vaultDir, { skipMissing: previous !== "0.3.2" });
   if (!release && previous !== "0.3.2") return;
-  let Writer = IrisVault;
+  let Writer = IrisVault, oldAliases, oldHistory;
   if (release) {
     const { source } = release;
     assert.equal(JSON.parse(read(path.join(source, "package.json"))).version, previous);
@@ -215,9 +219,16 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
       assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.5.7"), mod);
     }
     assert.equal(fs.existsSync(path.join(source, "src/clipboard.mjs")), releaseAtLeast(previous, "0.6.3"));
+    for (const mod of release070Modules) {
+      assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.7.0"), mod);
+    }
     assert.deepEqual(JSON.parse(read(path.join(source, "mcp_config.json"))).mcpServers.iris.tools.iris_sheet,
       hasSheet ? { eager: true } : undefined);
+    if (releaseAtLeast(previous, "0.4.0")) {
+      oldAliases = await import(pathToFileURL(path.join(source, "src/conversation-aliases.mjs")));
+    }
     if (releaseAtLeast(previous, "0.5.2")) {
+      oldHistory = await import(pathToFileURL(path.join(source, "src/conversation-history.mjs")));
       const server = await import(pathToFileURL(path.join(source, "src/mcp-server.mjs")));
       const router = await import(pathToFileURL(path.join(source, "src/app-router.mjs")));
       assert.equal(MODEL_TOOLS.length, 6);
@@ -255,6 +266,14 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   for (const name of ["conversation-aliases.json", "conversation-history.json", ".iris-generations.json"]) {
     assert.equal(fs.existsSync(path.join(vaultDir, name)), false);
   }
+  // Use the actual historical codecs in both directions. Their closed v1
+  // schemas reject even an explicit client: "agy" on a rewritten row.
+  const originalLabel = "Imported collection";
+  const prior = oldHistory ? [{ sha256: untouched.sha256, region: null }] : [];
+  if (oldAliases) old.withLock(() => {
+    oldAliases.setConversationAliasLocked(vaultDir, { conversationId, expectedAliasRevision: 0, label: originalLabel });
+    oldHistory?.appendConversationHistoryLocked(vaultDir, [{ conversationId, items: prior }], { now: () => 1 });
+  });
   const before = snapshot(vaultDir);
   const { handlePayload: run, close } = createMcpHandler({ configOptions });
   t.after(close);
@@ -276,10 +295,16 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     assert.equal(body.ok, true, JSON.stringify(body.error));
     return body.data;
   };
-  const { version, vaultEpoch } = await app("open");
+  const { version, vaultEpoch, hostClient } = await app("open");
   assert.equal(version, RELEASE_VERSION);
+  assert.equal(hostClient, "agy");
   const manage = (action, args) => app("manage", { vaultEpoch, action, ...args });
-  const folders = await app("list", { scope: "all", view: "folders" });
+  const history = () => app("consumption", { items: [], includeHistory: true });
+  const pointers = entries => entries.map(({ sha256, region }) => ({ sha256, region }));
+  assert.deepEqual(pointers((await history()).history), prior);
+  const root = await app("list", { scope: "all", view: "folders" });
+  assert.deepEqual(root.items.map(({ kind, client }) => [kind, client]), [["client", "agy"]]);
+  const folders = await app("list", { scope: "all", view: "folders", nodeId: root.items[0].nodeId });
   const detail = await app("detail", { sha256: edit.sha256 });
   const proof = () => app("consumption", { checkRecords: true,
     items: [edit, remove].map(({ sha256 }) => ({ sha256, region: null })) });
@@ -294,9 +319,13 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   assert.equal(vault.verify().ok, true);
   assert.deepEqual(snapshot(vaultDir), before, "open, browse and verify must not rewrite the old archive");
 
-  const { nodeId } = folders.items.find(row => row.conversationId === conversationId);
+  const { nodeId, alias } = folders.items.find(row =>
+    row.kind === "conversation" && row.client === "agy" && row.conversationId === conversationId);
+  if (oldAliases) assert.equal(alias, originalLabel);
   const label = "Reviewed collection";
-  assert.equal((await manage("setAlias", { nodeId, label, expectedAliasRevision: folders.aliasRevision })).aliasRevision, 1);
+  assert.equal((await manage("setAlias", { nodeId, label, expectedAliasRevision: folders.aliasRevision })).aliasRevision,
+    oldAliases ? 2 : 1);
+  if (oldAliases) assert.equal(oldAliases.readAliases(vaultDir).entries.get(conversationId), label);
   const patch = { userTitle: "Human title", summary: "Human summary", tags: ["review"], projects: ["fixtures"] };
   const write = await manage("patchMetadata", { sha256: edit.sha256, expectedRev: detail.noteRev, patch });
   assert.ok(write.noteCommitted && write.indexUpdated);
@@ -320,11 +349,18 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   assert.equal(crop.crops[0].readId, "#1");
   await batch.confirmDelivery();
   batch.log();
-  const history = () => app("consumption", { items: [], includeHistory: true });
-  assert.deepEqual((await history()).history.map(({ sha256, region }) => ({ sha256, region })), [{ sha256: edit.sha256, region }]);
+  const expectedHistory = [{ sha256: edit.sha256, region }, ...prior];
+  assert.deepEqual(pointers((await history()).history), expectedHistory);
+  if (oldHistory) {
+    const disk = oldHistory.readConversationHistory(vaultDir);
+    assert.equal(disk.ok, true);
+    assert.deepEqual(pointers(disk.conversations.get(conversationId).entries), expectedHistory);
+  }
   assert.deepEqual(await manage("clearHistory", { scope: "current" }), {
-    ok: true, action: "clearHistory", scope: "current", changed: true, clearedConversations: 1, clearedEntries: 1, revision: 2,
+    ok: true, action: "clearHistory", scope: "current", changed: true, clearedConversations: 1,
+    clearedEntries: expectedHistory.length, revision: oldHistory ? 3 : 2,
   });
+  if (oldHistory) assert.equal(oldHistory.readConversationHistory(vaultDir).clearedConversations.get(conversationId), 1);
   assert.deepEqual((await history()).history, []);
   assert.equal(await observation(), "covered");
   const changed = vault.loadNoteDoc(edit.sha256);
@@ -367,7 +403,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
     outputs.push(sheet.outputPath);
     await delivery.confirmDelivery();
     delivery.log();
-    const sent = (await history()).history.map(({ sha256, region }) => ({ sha256, region }));
+    const sent = pointers((await history()).history);
     assert.deepEqual(sent, grid === "pack" ? [...refs].sort().map(sha256 => ({ sha256, region: null })) : []);
   }
   const target = { paneId: randomUUID(), sha256: remove.sha256 };
@@ -382,7 +418,12 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
   }
   assert.equal(receipt.deleteGen, baseline.deleteGen + 1);
   assert.deepEqual((await proof()).recordIds, [detail.recordId, null]);
-  assert.equal((await app("list", { scope: "all", view: "images", nodeId })).total, 1);
+  // Adding a project does not move the edited record out of its host session.
+  const sessionImages = { scope: "all", view: "images", nodeId };
+  const members = await app("list", sessionImages);
+  assert.deepEqual(members.items.map(row => row.sha256).sort(), [edit.sha256, untouched.sha256].sort());
+  const filtered = await app("list", { ...sessionImages, project: "fixtures" });
+  assert.deepEqual(filtered.items.map(row => row.sha256), [edit.sha256]);
   assert.deepEqual(readGenerations(vaultDir), { schemaVersion: 1, cropGen: 1, thumbGen: 1, deleteGen: 1 });
   assert.equal(vault.verify().ok, true);
   assert.equal(vault.rebuildIndex().rebuiltItems, 2);

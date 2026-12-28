@@ -21,20 +21,17 @@ export const manual = "PRIVATE-ALIAS-🐈";
 
 export function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-alias-")));
-  const old = process.env.IRIS_APP_HTML;
-  delete process.env.IRIS_APP_HTML;
+  const appResource = {};
   t.after(() => {
-    if (old === undefined) delete process.env.IRIS_APP_HTML;
-    else process.env.IRIS_APP_HTML = old;
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
   const vault = new IrisVault(path.join(home, "vault")), other = new IrisVault(path.join(home, "other"));
   const file = path.join(vault.root, ALIASES_FILE), configPath = path.join(home, "preferences", "config.json");
-  const opts = { home, env: {}, legacyDir: path.join(home, "legacy"), configPath };
-  const env = { ...process.env, HOME: home, USERPROFILE: home, AGY_IRIS_CONFIG: configPath, AGY_IRIS_VAULT: vault.root };
+  const opts = { home, env: {}, configPath };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, IRIS_CONFIG: configPath, IRIS_VAULT: vault.root };
   let seq = 0;
   function session(active = vault, host = "HOST-NOT-THE-NODE") {
-    const { handlePayload: run, close } = createMcpHandler({ configOptions: { ...opts, vaultDir: active?.root } });
+    const { handlePayload: run, close } = createMcpHandler({ appResource, configOptions: { ...opts, vaultDir: active?.root } });
     t.after(close);
     run({ jsonrpc: "2.0", method: "initialize", id: ++seq, params: {
       protocolVersion: "2025-11-25", clientInfo: { name: "aliases", version: "1" },
@@ -65,5 +62,5 @@ export function fixture(t) {
     fs.writeFileSync(input, PNG.sync.write(png));
     return target.ingestFile(input, meta).sha256;
   }
-  return { home, env, opts, vault, other, file, ingest, session };
+  return { appResource, home, env, opts, vault, other, file, ingest, session };
 }

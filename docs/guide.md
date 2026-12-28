@@ -1,53 +1,68 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# agy-iris v0.6.5 — User Guide, CLI & Recovery
+# IRIScope v0.7.0 — User guide, CLI and recovery
 
-This guide covers **IRIS Vault**, settings and vault selection, model tools, CLI examples, local architecture, and offline recovery. See [CHANGELOG.md](../CHANGELOG.md) for release history and [SPEC.md](../SPEC.md) for the full protocol contracts.
+[IRIScope](https://github.com/MiraCeo/IRIScope) keeps the original, its sources and your observations together. The host can request a preview or exact region by reference instead of attaching another copy.
+
+## Connect a host
+
+From a full checkout, use Node.js 20+ and run `npm ci` and `npm run build:app`.
+
+- **Antigravity:** run `node scripts/install.mjs` for `~/.gemini/config/plugins/agy-iris`, or append `--target <dedicated-directory>`. Restart and enable **IRIScope**. The menu is **IRIS Vault**.
+- **Codex:** use the stdio adapter. Set the MCP command to `node` and its sole argument to the absolute path of `src/mcp-entry.mjs`. There is no separate Codex package in this release. The host must support MCP Apps to display the UI. The Antigravity file viewer is not available on Codex; use the local path instead.
+- **CLI:** run `node src/cli.mjs --help` from the checkout. Examples using `agy-iris` assume that command is on PATH.
+
+IRIS Core handles images and storage. The Host Adapter resolves the acting client from initialization, not from tool arguments. Six model tools are always available. MCP Apps on `2025-11-25` or `2026-07-28` adds 15 App-only tools and serves IRIScope UI from `ui://iris/app.html`.
+
+## Settings and vault path resolution
+
+**Upgrading from v0.6.5 or earlier:** note the absolute path of the vault you want to keep. The new defaults apply on every OS. Previous paths and environment names are not consulted. A newly empty gallery does not mean your images were deleted.
+
+1. In **Settings → Vault**, preview the existing Vault v1 directory and confirm. Alternatively, set `IRIS_VAULT` in the server environment before launch. A launch override locks the directory setting but does not make the vault contents read-only.
+2. To use an existing v1 preferences file, set `IRIS_CONFIG` to its absolute path. To share vault changes, use the same config file in both hosts without a vault override. Explicit CLI `--vault` or tool `vaultDir` wins over `IRIS_VAULT`, then saved `vaultDir`, then the default. Overrides are never saved.
+3. Finish uploads, resolve pending receipts and send or clear drafts before switching. Preview an absolute local directory that supports hard links. Confirm creation for a missing directory. Switching reloads the gallery without copying or moving data. Changes affect other hosts using this config. Refresh on `VAULT_CHANGED`, even if you switched back to the previous location.
+
+| Runtime environment (`IRIS_*` only) | Default without other settings |
+| --- | --- |
+| `IRIS_CONFIG` | `~/.iris/config.json` |
+| `IRIS_VAULT` | `~/.iris-vault` |
+| `IRIS_OVERVIEW_MAX_SIDE` | 2000 px (256–2000) |
+| `IRIS_MAX_CROPS` | 120 |
+| `IRIS_MAX_CROP_BYTES` | 268435456 (256 MiB) |
+| `IRIS_MAX_THUMBS` | 500 |
+| `IRIS_MAX_THUMB_BYTES` | 134217728 (128 MiB) |
+| `IRIS_PREWARM` | Enabled; set to `0` to disable |
+
+Restart the server after changing its environment. **Settings → Cache** shows the effective budgets. Overviews, pages, crops and sheets share the crop budget, including checksums. The thumbnail budget is separate.
+
+### `config.json` v1
+
+A saved file has a managed revision. Missing optional settings take their defaults without a rewrite. On conflict, reopen Settings before saving again.
+
+| Field | Values and defaults |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `revision` | Positive integer in a saved file; managed by IRIS to detect concurrent edits. |
+| `vaultDir` (optional) | Absolute directory; omitted until selected. |
+| `locale` | `"auto"` (default: Chinese for `zh*` hosts, otherwise English), `"zh"`, `"en"`. |
+| `hoverDwellMs` | `0` (off), `200`, `400` (default), `800`. |
+| `gridSizeGlobal` (optional) | Full-page Grid: `"small"`, `"medium"` (default), `"large"`. |
+| `gridSizeAux` (optional) | Side-pane Grid: `"small"`, `"medium"` (Balanced, default), `"auto-4l"` (Clarity first), `"large"`. |
+| `showSeconds` (optional) | `true` (default) or `false` for gallery times and generated names. |
+| `onboardingDismissed` (optional) | `false` (default) allows the guide to open on an empty vault. `true` disables automatic opening. |
+
+### Sharing and downgrades
+
+The physical vault stores one immutable original per SHA-256 in `blobs/`. Source and note records live in `notes/`, not in the rebuildable `index.json`. Two hosts can reuse the same image. Aliases, Sent, receipt watermarks and crop evidence distinguish `(client, conversationId)` within the vault.
+
+The optional `conversation-aliases.json` and `conversation-history.json` stay at schema v1. A missing `client` means Antigravity (`agy`). IRIS omits it for Antigravity and writes it for every other host, including history-clear markers. Earlier readers accept Antigravity-only files but can reject mixed-host files. Back up the vault and config **before** sharing with another host; do not use an older writer on mixed files. For v0.6.1 or earlier, also switch `gridSizeAux` away from `"auto-4l"` before downgrading.
 
 ## Using IRIS Vault
 
-**First-run guide.** The welcome dialog introduces uploading, attaching whole images or regions in the side pane, and browsing the gallery. Tab and Shift+Tab cycle within the dialog. It opens automatically only when the vault is empty and you haven’t dismissed it. An empty conversation in a populated vault doesn’t trigger it. Choose **Get started** or close the dialog to save `onboardingDismissed: true`. **Settings → Display → Show welcome guide again** reopens it without changing that preference.
-
-- **Side pane (`updateModelContext` available):** drop, paste (`Ctrl+V`), or pick images (up to 100 MiB each, streamed in 512 KiB chunks with SHA-256 verification). With a conversation connected, click the **＋** on an image to queue it, or click its number to remove the whole image without removing regions. For images that support pixel operations, open **Details**. Shift-drag or use **Region** to draw a region, then click **Queue area** to queue it. Other images can be queued whole only. Up to 8 whole images or regions can be queued per conversation; clearing the queue never deletes originals. After the model reads a queued item in the same conversation, the side pane silently clears delivered items without rewriting the composer input.
-- **Full page:** opens **Folders** at the vault root, or switch to **Overview** to browse the whole collection grouped by date, project, or size (or ungrouped). Search metadata first, then enable observation-text search when needed. Open **Health & Logs** to inspect storage, `crops/` slot occupancy (`used / limit`) and 5-second protection counts, warnings, and recent operations (annotated with zero-privacy `ref`, `source`, `cached`, `strategy` tags); both Health summary and on-demand App verification are strictly zero-write.
-- **Viewer:** opens on **Original** unless you opened a region. At 800px wide or less, use **Canvas** and **Info & Notes**. Click a numbered badge (or a tiny box without a number) to select its observation. Larger boxes let you zoom and drag through them. Scroll to zoom around the pointer. Double-click the image in Original or Model view to zoom in or fit. Shift-drag on the original to enter **Region**. The area outside the selection dims. With the canvas focused, hold Space and drag to pan, or drag with the middle button. Use [Model view](#model-view-in-details) to preview what the model sees and copy the selection prompt. Compare overview (`overview`) and verified (`verified-1:1`) bounding boxes against observations. Reveal originals in the OS file manager on Windows (`explorer.exe`) and macOS (`open -R`), or open the containing directory on Linux (`xdg-open`). Copy the raw path from Details if no launcher is available.
-
-**Grouping happens when you attach items.** For images that support pixel operations, the first attachment in each group suggests one call. Every item keeps its own `ref` and, for regions, `box`. Include only items still attached.
-
-- **Large image and its regions:** If all regions fit beside the scaled overview, use [`iris_overview({ref,focusBoxes})`](#overview-with-11-details). The selection can come first. If you remove the full image, use `iris_crop` instead.
-- **Regions only or no room beside the overview:** Two or more distinct regions of the same image share one `iris_crop({ref,boxes})` call if they total at most 32 tiles after splitting.
-- **Whole images:** Use `iris_sheet({refs,grid:"pack"})` for two or more images that can share 1:1 pages in queue order.
-
-The upload strip stays at **44px** once this conversation or gallery has shown images, even if a search returns no matches. A confirmed empty conversation with no history shows a larger invitation. Dragging a card expands the queue only on drop. With items queued, switching tabs keeps the combined height at 216px. In windows up to 540px high, the strip is 38px and the combined height is 170px. Upload progress takes extra space.
-
-### Reuse sent items
-
-With an empty queue, click **Sent** beside the upload strip. The same button switches between ▾ and ▴ without moving. Press **Esc** in the tray to collapse it and return focus to the button. With drafts queued, switch between **Queued** and **Sent**.
-
-**↺ Add** queues the whole image. If the only read was one region, **↺ Area** queues exactly that region and the thumbnail opens it. Both actions keep **Sent** open and highlight **Queued**. The card shows the local time for today and the date for older reads.
-
-**2 areas** means two distinct regions; **Full+1** means the whole image and one region. Choose **Areas** to open Details in **Overview**, then click a numbered amber outline or choose a number in **Sent**. On narrow screens the numbers may appear in a drop-down. Only **Queue area** or **Attach full image** changes the draft.
-
-With `includeHistory: true`, `iris_app_consumption` returns up to 64 recent reads in the current vault and conversation, newest first. The whole image and each distinct region count separately **before** grouping. Cards are sorted by the latest read for each image.
-
-**What survives a restart?** After a successful read that counts toward queue consumption, IRIS tries to save the conversation ID, image SHA-256, region (or whole image) and read time in the vault’s optional `conversation-history.json`. It keeps up to 256 conversations, 64 entries each, within 4 MiB. It drops older entries as needed. Titles come from the current index. The file contains no image bytes, source paths or chat messages.
-
-If a write fails, the model still gets the result. Unsaved entries can remain in server memory for up to 45 minutes. The queue uses separate, process-local read receipts with the same time limit. A saved history entry cannot remove an item from a new queue. You can [clear sent history](#vault-controls-and-deletion) for one conversation or the entire vault.
-
-### Model view in Details
-
-Open an image and click **Model view**. For a supported image over 2000 px on the long edge, select an area first to request a 1:1 detail. Changing or clearing the selection updates the preview and prompt together. The amber outlines are hidden in Model view; you can still switch regions using **Sent**. Exit to return to the original zoom and position, or to center a newly selected area. **Copy text** copies just the prompt body. Neither action queues the image.
-
-The header shows the rendering method and size. Hover over the method for cache status. The prompt starts collapsed on short screens or when the canvas pane is 520px wide or less. Expand it to read from the beginning; changing the selection resets the scroll position. Numbers in the prompt label refer to the queue, not to the sent-area outlines. If a layout change pushes your selection off-screen, the viewer pans it back into view. Images without a preview show no observation boxes.
-
-| Route | What you see |
-| --- | --- |
-| `direct` | The original image, with selection still available. |
-| `overview-focus` | A scaled overview with the selected area at 1:1 below it or to its right. |
-| `single` / `fold` | A single overview or a canvas of folded strips. Choose **Region** to draw a new box on the original. |
-| `unsupported` | Path and metadata only for the model. A browser preview does not imply pixel operations are supported. |
-
-The App calls `iris_app_image` with `tier: "model"`. It reuses a valid overview cache entry read-only or renders the overview in worker memory on a miss. Model view never writes to `crops/`, unlike [background pre-warming](#background-pre-warming).
+1. **Browse Library → Host → Session.** The full page starts at the library. One host still gets a folder. The side pane starts at **Library → current host → Current conversation**. Go up once to reach the host even before a conversation is linked; Home returns to the current conversation.
+2. **Find an image.** Root search includes hosts, conversations and Unlinked folders with host labels. Within a host, search its images and conversations. A single image can be linked on Antigravity and unlinked on Codex. Projects are filters, searchable metadata and an Overview grouping, not folders. Space-separated terms must all match.
+3. **Read Details.** Open a source or observation to visit that host’s conversation without switching your active chat. Use the wheel or double-click to zoom, drag to pan, and Shift-drag for a region. Click an observation badge to inspect its note. Back restores the gallery. Model view previews the route and prompt; it does not send the image.
+4. **Attach from the side pane.** Drop, paste or pick images up to 100 MiB each. Add a whole image with **＋** or choose **Queue area**. Reorder up to eight entries. The composer uses host context updates where supported. Changes to navigation alone never change the recipient.
 
 ### Selecting and opening cards
 
@@ -63,122 +78,19 @@ In both views, **click once to select** an image or folder. Selection is immedia
 | Space | Full page: toggle selection of the active card. Connected side pane: add missing whole images to the queue, or remove them if all are already queued. |
 | Rename or review deletion | F2 renames one image or conversation folder. Delete or `Cmd+Backspace` opens a deletion review for selected images. Neither action changes the external source file. |
 
-Right-click a selected card to keep the selection; right-click another card to select only that card. The menu stays open while you scroll. In the menu, ↑/↓ cycle through available actions, Enter runs one and Esc closes the menu and restores focus. The gallery leaves typing, dialogs and the native Enter/Space actions of buttons alone.
+Among folders, only conversations can be renamed. Clearing a local alias restores the automatic name without changing the ID. Host and Unlinked folders cannot be renamed. In Details, edit the user title, summary, tags or projects. Model updates preserve a nonempty user-written summary.
 
-With two or more cards selected, a bar appears at the **bottom center** of the results without pushing cards down. Notifications appear above it. Use the bar to manage the queue, add tags, review a permanent deletion or clear the selection. Available commands depend on the session and server. Only images participate in batch changes: a folder does **not** include its contents. In **Overview → Project**, copies of the same image can be selected independently but share a queue number and count as one record for changes.
+### Reuse sent items
 
-Drag images into the side-pane queue to add them, then drag the queued items to change their send order. If the queue fills, check the operation summary for skipped images. Clicking a queue thumbnail still opens the image or region directly.
+**Sent** groups up to 64 recent confirmed reads by image. Choose **↺ Add** for the whole image, **↺ Area** for one selection, or **Areas** to choose among several. A restart restores saved pointers, not the queue or delivery evidence. **Clear this chat** affects only the current host and conversation. **Health & Logs → Clear all sent history** affects all hosts in the vault. Neither deletes drafts, originals or notes.
 
-Switching Grid ↔ List or opening an image and returning keeps the selection. Sorting, paging, changing the search, filters, grouping, folder or tab, or switching conversations clears it. Clearing the selection does **not** empty the queue.
+### Background pre-warming
 
-### Moving between pages
+After host confirmation, IRIS may prepare overviews, crops and packs using free cache space only. **Cold ↻** retries one item or its entire group without resending the draft. Warming, browsing and local previews do not count as model reads.
 
-Use **Back** to retrace your steps. For example, on the full page, open Settings from an image, then choose **Cache → Open Health & Logs →**. Back once restores your settings category and directory draft; Back again restores the viewer's zoom, pan, selected region or observation, scroll position and unsaved metadata. Back from the viewer restores the gallery page without reloading it. Selecting an earlier page in the top bar returns directly to it, without creating a loop.
+### Vault controls and deletion
 
-- **Esc / Alt+←:** dismiss a hover preview first. An open dialog handles its own keys. In Details, each press takes one step: leave Model view, clear the selection, leave Region, then return to the gallery. The **×** beside a selection clears it without changing views. In the gallery, close filters before going back. Esc also dismisses a gallery menu, cancels a drag or inline rename, or clears the selection, one step at a time. In Folders, Alt+← then goes back through folder history.
-- **Refresh current view** beside the address bar reloads the active folder or search from its first page. It does not recheck the host, read settings, poll consumption or resubmit attachments. The top-bar refresh also checks the host and is available only in the gallery and viewer.
-- **Rename:** hover the address bar or a conversation folder in Grid view, or tab into either, to reveal the pencil. On touch devices and in folder list rows it stays visible.
-
-### Finding related images from Details
-
-- Click a **Source conversation** or **Review conversation** to open its whole IRIS folder across projects. This also works after **More observations**. In the side pane, a link to the active host conversation opens **Current conversation**. Browsing a different conversation never switches the send target or resubmits the queue.
-- The folder opens without your old search, filters or page number. Use the address bar’s **Back** button or **Alt+←** to restore the previous results and scroll position, even if you started in **Overview**. If you were already on the first page of that folder without a search or filters, no duplicate history entry is added.
-- **Unlinked local images** opens the corresponding folder under the vault root or a project. This link appears only if no source or observation links the image to a conversation. It works even with no sources. If another record is linked, a row without a conversation simply says **Unbound**.
-- **Copy conversation ID** copies the exact ID, not an alias. Older servers may show a copyable ID without a folder link. Neither copying nor opening a folder selects the observation.
-- In **Info & Notes**, hover over the file size for exact bytes. **Copy SHA** copies the full SHA-256; **Copy short ID** copies its first 12 characters (`shortId`). For an unambiguous image reference, **Copy ref=** copies `ref=` followed by all 64 characters. If clipboard access is blocked, use **Ctrl+C** in the dialog.
-
-### Reading the gallery
-
-The gallery uses two rows: controls above the address bar. Below 780px, **Sort and filter** (⇅) includes sorting. Below 440px, click the magnifier, press `/` or use **Ctrl/Cmd+F** to expand Search. Esc or the left arrow closes Search and discards only unsubmitted text. The **×** clears the input. A dot on the magnifier indicates an active query.
-
-The App and `iris_index` split a query on whitespace, require **every term** (AND), and rank matches by relevance tier. For example, `invoice April` finds only results matching both terms. Search metadata first. To include observation text, turn on deep search and press Enter after editing the query.
-
-- **Grid:** Columns are centered with 12px gaps. Full-page S/M/L widths are 168/200/248px. In the side pane, Small and Large stay at 156 and 220px. The default **Balanced (5M)** fits up to five 184px cards before adding more columns. **Clarity first (4L)** keeps cards at 220px once two fit. For example, at 629px of usable grid width, Balanced shows three 184px cards and Clarity first shows two 220px cards. Below 452px both use the same widths. The 4:3 image frame shows queue controls and region count at upper left, actions at upper right, review level (if available) at lower left and dimensions at lower right. Click the centered play control to load a GIF.
-- **Queue button:** In Grid and Overview, hover or tab into a card to reveal the unqueued **＋** (`.tile-queue`) and actions. Queued numbers stay visible. Touch devices show the controls by default.
-- **List:** Actions stay visible. Below 660px the title and statistics stack to leave more room for filenames. Below 320px of row width, the title and statistics stack beside a 32px thumbnail. Only the first shortcut remains, leaving the title readable even in a 260px pane.
-- **Long titles:** A single selected image title expands in Grid and List. During a drag selection, only the highlight changes until you release. In **Overview**, a floating label shows the selected title without moving the square tiles.
-- **Names and format:** A user title, AI title or meaningful filename takes precedence, in that order. The format pill comes from the image header, not the filename. A PNG named `011.png` shows `011` **PNG**, but a mislabeled PNG named `wrong.jpg` shows `wrong.jpg` **PNG**. Matching extensions on explicit titles are never removed.
-- **Generic names:** An automatically named `image.png` may appear as `Clipboard 12-26 00:19:49` in the gallery and viewer. Local time comes from the first archive date, then file modification time; missing time is omitted. Queue and composer labels preserve meaningful filenames and append dimensions to generic labels, e.g. `Clipboard 12-26 00:19:49 · 640×360`. Regions use their own dimensions. Composer labels have a 60-code-point limit. Original names and model instructions are unchanged.
-- **Statistics:** The left side shows local time as `MM/DD HH:mm:ss` (prepend `YYYY/` for other years; `—` if unknown), or file size when sorting by bytes. A timestamp that includes the year can be truncated beside the usage count on a narrow card. Turn off seconds in Settings for `MM/DD HH:mm` and shorter generic names. **Used n×** on the right is the record's `seenCount`, not the number of distinct conversations or thumbnail views. Missing counts on older servers are omitted. Deep-search matches keep their own snippet.
-
-## Vault controls and deletion
-
-These controls appear only when the connected server advertises them. Servers before v0.4.0 and sessions using `IRIS_APP_HTML` hide them. The model has no delete tool.
-
-- **Folders → Rename conversation:** set a vault-only alias (up to 80 characters). Clear it to restore automatic naming. The conversation ID and host title stay unchanged.
-- **Gallery → Rename:** select just one image or conversation folder, pause, then click its title again with the mouse. A double-click still opens it. For images, the editor selects the current display title, even when no custom title exists. Press Enter to save or Esc to cancel. Leaving the suggested name unchanged does not create a custom title. After saving, the gallery restores the scroll position and keeps the selection for cards still on the page.
-- **Gallery → Add tags:** to add tags to several images without replacing existing tags, select the images and choose **Add tags**. Review the result for each batch. If a save succeeds but refreshing fails, refresh the view before editing again.
-- **Image details → Edit:** replace the user title, summary, tags or projects. A saved nonempty summary is protected from model updates until you clear it. Truncated fields are read-only. If another editor saved first, reload and review before saving again.
-- **Full page → Health & Logs → Clear cache:** choose crops, thumbnails or both. Check the counts of cleared, protected, active, unsafe and failed entries. This skips recent files and never removes a note or original. Settings and Health show the effective limits and their sources. On `lockReleased:false`, keep the counts and [recover the lock offline](#recovery-and-troubleshooting) before continuing.
-- **Side pane → Sent → Clear this chat:** clears the current conversation’s sent history and collapses the list. It does not delete the host conversation.
-- **Full page → Health & Logs → Clear all sent history:** choose **Confirm clear** to remove sent history across the active vault, or press Esc in the prompt to cancel. The receipt counts conversations and entries, not image cards. Check **Clear sent history** (`history.clear`) in the activity log.
-
-Both history buttons require `historyClear: 1` and use the App-only `iris_app_manage` action `clearHistory` with scope `current` or `all`. Neither clears queued drafts, originals, notes or caches. A clear writes a marker even if the counts are zero, so earlier reads still in flight cannot repopulate the list. The `history.clear` event omits conversation IDs and image references.
-
-### Deleting a record
-
-Choose **Quick delete** on an image in Grid, List or Overview, or **Delete record** at the bottom of **Info & Notes**. Both open the same read-only preview. Check the dimensions, byte size, filenames, projects, conversation IDs and aliases, and source and observation counts. The short ID is for reference only. **Cancel** has initial focus.
-
-- **Ordinary record:** choose **Delete permanently** after reviewing the preview.
-- **Extra confirmation:** any observation, review level other than `none`, nonblank custom title, two or more conversations, or two or more projects triggers another step. The same applies if an older server omits the review level. Review both titles, choose **Continue**, then check the summary before choosing **Confirm permanent deletion**. An AI title alone does not trigger this step.
-
-**Multiple images:** select the images and press Delete, or choose permanent deletion from the selection bar or right-click menu. Review the preview for each image. The App skips records replaced since selection and stops sending confirmations if it detects another deletion outside the batch. Check the counts of deleted, failed, skipped and pending records. Refresh and review the remaining targets; never repeat a committed deletion.
-
-Confirmation removes the archived image, note and managed caches for **every conversation in this vault**, not the external source file. Unlike routine cache clearing, explicit deletion includes recent crops and clears **all** cached `iris_sheet` images and checksums, even for unrelated pages. Active foreground work, uploads, pending commits and unsafe files still block deletion. The preview expires after 120 seconds. If it expires, the record changes, or a confirmation is busy, review a fresh preview. Incomplete or oversized previews cannot be confirmed. Deletion never retries automatically.
-
-Whole images and regions are removed from all local drafts. IRIS also tries to remove the image’s sent-history references across conversations. If composer sync fails, retry the queue update, not deletion. The queue checks for deletions in other panes on open, resume and before sending. Reimporting the same image does not restore an old selection.
-
-## Background pre-warming
-
-Once the host has accepted the attachment and the side pane has recorded its read baseline, the App can prepare the same files the model would request. It waits for uploads and receipt checks to settle. Opening the viewer keeps queued work; removing an item, clearing the queue or switching conversations or vaults withdraws the corresponding requests.
-
-- **Grouped attachments:** prepare packed pages, multi-box crops or an overview with 1:1 details. The server checks available space using `AGY_IRIS_OVERVIEW_MAX_SIDE`. A plain overview never marks missing details ready. A matching foreground call can reuse work in progress.
-- **Ungrouped whole image:** prepare the default `auto` overview for eligible images over 2000 px on the long edge unless already marked `verified-1:1`. It uses `AGY_IRIS_OVERVIEW_MAX_SIDE` and never generates pages automatically.
-- **Single selection:** prepare the entire 1:1 box, even on a small or verified image. For example, a 1900×900 selection splits into two overlapping 980×900 tiles (`#1.1`, `#1.2`) stacked on **one** 1012×1904 sheet, byte-for-byte identical to the default foreground crop. The viewer’s local preview shows only the center.
-
-Pre-warming uses only available slots and bytes in `crops/`; it never evicts existing files. A full cache, unsupported image or failed background job leaves the normal foreground read available. When both sides negotiate `_meta["agy-iris/prewarm-result"]: 1`, queued cards show **Warming**, **Ready** or **Direct** at the bottom left. On cold fallback, **Cold ↻** replaces the badge. Click it to retry that item or its entire group, not other cold items. A cold group never retries automatically or splits into smaller jobs. Pre-warming never changes the original, notes, counts, composer text or read status. To turn it off, set **`AGY_IRIS_PREWARM=0`** in the MCP server environment and restart the server. This is not a Settings or `config.json` field.
-
-## Settings and vault path resolution
-
-Open **⚙ Settings**. Both the full page and side pane start on **Display**. With a tab focused, press ←, →, Home or End to switch between **Display**, **Vault** and **Cache**. Settings reads the effective cache limits without requesting health statistics or logs.
-
-Use **Copy vault path** to copy the active path, not a directory you are previewing. If clipboard access is unavailable, copy the selected text from the dialog. A launch argument or environment override hides the switch form. If a transfer or draft blocks a switch, the path stays visible and read-only. Use **Back to gallery** to check the queue. While away from the gallery, paste, drop and file selection cannot start new uploads; existing transfers continue.
-
-**Open Health & Logs →** is a full-page shortcut to cache maintenance. It never starts a cleanup. The overview separates protected crop slots from those eligible for eviction and shows crop and thumbnail byte usage. Hover over a byte amount or cleanup receipt for the exact value. In verification reports, errors open automatically; expand warnings to read them.
-
-The activity log sits beside the overview in wide windows. When the page has at most 870px of usable width or the window is at most 460px high, switch tabs with **←**, **→**, **Home** or **End**. Search loaded rows by short ID, error code, event, source or strategy. Space-separated words must all match. Esc clears the search. Even with no matches, **Load more** continues the same snapshot if more rows remain. Narrow logs use cards instead of the five-column table. Health loads on first entry and has its own refresh. A detour to Settings preserves filters, scroll positions and the cursor without restarting verification.
-
-Leaving Settings cancels directory checks and clears creation confirmation. After a detour to Health, preview the preserved path again before switching. Leaving Settings via Back ends the edit: reopening reads current preferences. Wait for a save to finish before navigating. A successful vault switch starts in the new gallery with no previous viewer or draft.
-
-**Display:** change language, hover delay, **Full-page card size**, **Side panel card size** or **Time & naming precision**. Display changes apply immediately without switching vaults or resending attachments. After saving, focus returns to the dropdown unless you’ve moved it elsewhere.
-
-**Vault directory:** enter an absolute path and preview it. Choose an existing Vault v1 directory, an empty directory, or explicitly confirm creating a missing one. Use a local filesystem supporting hard links. Finish uploads, resolve pending receipts, and send or clear drafts before switching. Switching reloads the gallery and **never moves or copies archived files**.
-
-### `config.json` v1
-
-v0.6.5 reads v0.4.6 through v0.6.4 settings without migration. Missing preferences use the defaults below; reading does not add them to the file. Older readers reject unknown fields, so v0.4.7 cannot read a file containing `onboardingDismissed`. If you chose `"auto-4l"`, change the side-pane grid back to `"medium"`, `"small"` or `"large"` before downgrading to v0.6.1 or earlier.
-
-| Field | Values and defaults |
-| --- | --- |
-| `schemaVersion` | `1` |
-| `revision` | Positive integer in a saved file; managed by IRIS to detect concurrent edits. |
-| `vaultDir` (optional) | Absolute directory; omitted until selected or adopted. |
-| `locale` | `"auto"` (default: Chinese for `zh*` hosts, otherwise English), `"zh"`, `"en"`. |
-| `hoverDwellMs` | `0` (off), `200`, `400` (default), `800`. |
-| `gridSizeGlobal` (optional) | Full-page Grid: `"small"`, `"medium"` (default), `"large"`. |
-| `gridSizeAux` (optional) | Side-pane Grid: `"small"`, `"medium"` (Balanced, default), `"auto-4l"` (Clarity first), `"large"`. |
-| `showSeconds` (optional) | `true` (default) or `false` for gallery times and generated names. |
-| `onboardingDismissed` (optional) | `false` (default) allows the guide to open on an empty vault. `true` disables automatic opening. |
-
-The CLI, MCP server, and App share `~/.agy-iris/config.json`. Set `AGY_IRIS_CONFIG` to an absolute file path to isolate configuration. Vault resolution order (highest priority first):
-
-1. Explicit `--vault` CLI flag or model tool `vaultDir`.
-2. `AGY_IRIS_VAULT` environment variable (vault selection becomes read-only in Settings).
-3. Saved `vaultDir` in the config file.
-4. On Windows only, a one-time check for the legacy vault.
-5. `~/.agy-iris-vault` on all platforms.
-
-Temporary overrides are never persisted. On first use without an override, Windows records its legacy or home-vault choice even if language preferences already exist. MCP `iris_index` and CLI `verify`, `index` and `note --read` resolve the path without saving that choice, taking a lock or writing a log. The installer never adopts archives; damaged legacy vaults or unavailable configured vaults are reported instead of silently replaced.
+**Quick delete** and **Delete record** show the same impact preview. Check all affected sessions and their aliases. Reviewed records, custom titles or multiple conversations or projects may require a second confirmation. Deletion removes the vault copy and its notes **for every host**, not the external source. There is no CLI or model delete command. A new association can invalidate the preview (`DELETE_CONFLICT`); review it again. Refresh on `SNAPSHOT_EXPIRED` after an external rename or deletion. A deleted record returns `IMAGE_NOT_FOUND` in Details.
 
 ## Model tools and CLI
 
@@ -192,10 +104,6 @@ Temporary overrides are never persisted. On first use without an override, Windo
 | `iris_note` | Read a note or batch-append 1–32 observations with evidence level (`overview` / `verified-1:1`) and coordinates. |
 
 The model tools reject unknown arguments (`additionalProperties: false`). Omit unused fields. For example, `iris_index({query:"invoice April"})` searches metadata. Add `includeObservations:true` to search notes too. Each result page fits in 8,000 UTF-8 bytes. The returned `ref` is a vault-unique SHA prefix and may be longer than the viewer’s 12-character short ID.
-
-**Read-only search.** `iris_index` is lock-free and makes zero disk writes for searches, statistics and cursor requests. It does not initialize a vault, persist settings, create a lock, repair pending writes or append a log. If a pending write or delete intent exists, it returns `PENDING_RECOVERY` or `DELETE_PENDING` (wait if a writer is currently active, or use the [offline recovery steps](#recovery-and-troubleshooting) if a previous write was interrupted; searching again will not repair it). Lock-acquiring write, render or rebuild operations return `VAULT_BUSY` on lock timeout.
-
-**Batch inspection.** Pass multiple SHA references to one `iris_inspect` to reuse an index snapshot for read-only lookups. Paths and metadata updates still follow the normal commit rules. Match results by zero-based `i`, even on partial failure. When `truncated:true`, the 8,000-byte response prioritizes per-item status, recovery instructions and routing information (which file to read and what precision it supports) over verbose diagnostics and metadata. Follow `relativeToVault:true` from the vault root. If details are missing, inspect just the relevant SHA rather than resubmitting a committed path. The log counts image `bytes` before response truncation, not the length of the JSON.
 
 ```sh
 node src/cli.mjs inspect ./table.png --project report
@@ -211,6 +119,8 @@ Replace `SHA_OR_PREFIX` with the returned `sha256` or a unique prefix (8–64 he
 
 Stop if the overview is legible for the task. For wide images and long strips, `layout:"auto"` weighs canvas fill and scale gain when choosing a single view or 2–6 folded strips. A fold is navigation only, never 1:1 evidence. Request `layout:"pages"` for continuous reading or use `iris_crop` for unclear details. Keep supplied boxes exact; for new boxes, group nearby targets with generous margins. Default `overlap` is 120 source pixels for `overview --layout fold`, 120 output pixels for `overview --layout pages`, and 60 source pixels for `crop`. A crop grid expands on both sides of each internal boundary.
 
+CLI `index`, `note --read` and `verify` are read-only. `iris_index` also takes no lock and writes no logs. For deep searches, follow `nextCursor` even after an empty page. Inspect each batch item’s `ok` and `overviewError`; use the SHA rather than repeating an import if a preview failed.
+
 ### Clipboard shortcuts
 
 Copy a bitmap (for example, a screenshot) or 1–20 local image files. Run one of these commands once per selection. Replace `agy-iris` with `node src/cli.mjs` in a checkout.
@@ -223,25 +133,7 @@ agy-iris clip --overview --format ref
 
 `clip` is CLI-only. It prefers files over a bitmap (up to 100 MiB), accepts no path arguments and never watches the clipboard. UNC and device paths, remote URIs and invalid file URIs count as failures, not skipped entries. For fast shortcuts the default is **no overview** (`--no-overview`). With `--overview`, select at most 3 entries; only supported images get previews. You can also set `--vault`, `--client` and `--conversation-id`. The source is automatic; `--via` is for `inspect` only.
 
-**Output.** `--format json` (default) returns the full report. `ref`, `path` and `markdown` print one short ID, archived original path or **Inline Verification Card** per successful item. A card like `![April totals](file:///C:/Charts/April.png)` displays the local original in compatible hosts without sending image tokens. Use forward slashes even on Windows. Display alone is not evidence of a new model read.
-
-**Copy-back.** `--copy` writes the selected text (paths for JSON) only after every item succeeds, including requested previews, with no pending recovery. Windows and macOS skip the write if the clipboard revision changed. Linux has no revision check; it uses the same Wayland or X11 clipboard and the system tool may stay running to serve the text.
-
-**Bind a key.** Substitute absolute paths to Node and the installed CLI:
-
-- Windows: set a shortcut target to `"C:\Program Files\nodejs\node.exe" "C:\IRIS\src\cli.mjs" clip --format markdown --copy` and assign a shortcut key.
-- macOS: in Shortcuts, add **Run Shell Script** with `/opt/homebrew/bin/node "$HOME/.gemini/config/plugins/agy-iris/src/cli.mjs" clip --format markdown --copy`.
-- Linux: bind `/usr/bin/node /opt/agy-iris/src/cli.mjs clip --format markdown --copy` in the window manager. Use `wl-paste`/`wl-copy` on Wayland or `xclip` on X11 (`xsel` is a write fallback).
-
-**Exit status.** `0` means full success. On `1`, check the JSON report or, in line mode, the JSON diagnostic on stderr. A capture error goes to stderr without initializing a vault. Copy failure leaves the archived originals intact; check `copyCode`/`copyError` in JSON mode (or `code`/`error` on stderr in line mode) rather than importing again. **Health & Logs → Clip from clipboard** shows the outcome without paths or clipboard contents.
-
-| Code | Meaning |
-| --- | --- |
-| `CLIPBOARD_EMPTY` | No supported image or file selection. |
-| `CLIPBOARD_UNAVAILABLE` / `CLIPBOARD_TOOL_MISSING` / `CLIPBOARD_UNSUPPORTED` | No accessible clipboard session, missing helper or unsupported OS. |
-| `CLIPBOARD_TOO_LARGE` | Image or metadata exceeds its budget. |
-| `CLIPBOARD_CHANGED` / `CLIPBOARD_FAILED` | Clipboard changed before copy-back, or the operation failed. |
-| `INVALID_CLIPBOARD_URI` | Rejected selection entry; check the corresponding row. |
+`--copy` writes only on full success (paths for JSON). A changed clipboard on Windows or macOS cancels copy-back. On Linux use `wl-paste`/`wl-copy` or `xclip`. Exit `1` includes partial imports and copy failures: check the report rather than importing again. Displaying a local card does not attest to a model read.
 
 ### Overview with 1:1 details
 
@@ -252,8 +144,6 @@ For a large screenshot, try `iris_overview({ref,focusBoxes:[{x:0,y:0,w:320,h:180
 
 ### Comparing images
 
-Use `iris_sheet` to find a screenshot by sight or compare images already in the vault. Unlike `iris_crop`, it puts **different originals** on one canvas.
-
 ```js
 iris_sheet({project:"report", query:"invoice April"})  // browse by index filters
 iris_sheet({cursor:nextCursor, grid:"2x2"})             // next four, with larger cells
@@ -261,38 +151,11 @@ iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"pack"}) // compare two saved ima
 iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"diff", threshold:0}) // exact comparison
 ```
 
-- **Browse:** Omit `refs`. The default `grid:"auto"` takes up to 12 items and picks the smallest grid that fits the page: `2x2`, `3x4`, `4x4` or `5x5`. A fixed grid defaults to its capacity. `auto` and `pack` both accept `limit` up to 25 and default to 12.
-- **Continue:** Pass the latest non-null `nextCursor` to `iris_sheet`, not `iris_index`. A bounded search of notes can return an empty page with no PNG and still have more to scan. Don’t repeat filters or use a cursor twice. Supplying `grid` without `limit` resets the page size to that grid’s default. Restart on `CURSOR_EXPIRED`.
-- **Compare:** Replace the example refs with 1–25 existing, unambiguous SHA prefixes (8–64 hex characters) within the chosen capacity (`diff` requires exactly two). Order and duplicates are preserved. Paths aren’t accepted. Don’t mix `refs` with filters, `limit` or a cursor. Import new files with `iris_inspect` first.
-
-Read each generated PNG in `sheets[]` at `outputPath`, or resolve `cropsDir/file` from the vault root when `relativeToVault:true`. **Equal cells are for navigation only** (`pixelExact:false`, `maxNoteLevel:"none"`). Match `#01`, `#02`, … to `slots[].ref`. A placeholder means no preview was available. For coarse browsing, try `MediaResolution:"medium"` when reading the PNG.
-
-**`grid:"pack"`** requires every image to support pixel operations. Match each `readId` to a whole image, using `dst` for unlabelled tiles. Images that can’t share a canvas stay in order as `standalone:true`: read `blobPath` directly, relative to the vault when indicated. Check each output’s `pixelExact` and `maxNoteLevel`. Only confirmed exact packed canvases contribute recent coverage for each distinct image, not standalone paths.
-
-**Find changes with `grid:"diff"`.** Pass `[before, after]` in that order. Both images must support pixel operations. The canvas shows them side by side or stacked, with a `#DIFF` panel for changes between same-size images. A pixel changes if any raw RGBA channel differs by more than `threshold` (integer 0–255, default 8, diff only). Use 0 for exact equality. `identical:true` means no change above the threshold; `maxDelta:0` means equal decoded pixels.
-
-- **Check alignment first.** `sizeMismatch:true` gives two previews only, with null comparison metrics and no crops. `orientationMismatch:true` flags different EXIF orientations, including a missing value on just one side. IRIS does not rotate the pixels, so this flag can accompany `identical:true`.
-- **Read the pairs.** Match `packedDiffRegions` by `diffId` and `side`. Only confirmed 1:1 crops count toward coverage, each for its own image and original `region`, never the overview or the highlighted boxes. If more than 35% of pixels change or no pair fits, use `iris_crop` on each ref for details.
-
-**Queue and Sent:** Only MCP sheet reads with explicit `refs`, `grid:"pack"` and a valid host conversation count. On confirmed delivery, each distinct image with both `pixelExact:true` and `fitsLosslessReadFile:true` counts once, including standalone originals. Oversized originals, browsing (even with `pack`), equal-cell grids, diffs and CLI calls do not count.
-
-```sh
-node src/cli.mjs sheet --project report --query "invoice April" --grid 3x4
-node src/cli.mjs sheet --refs bfb9471e,74aa1d38 --grid pack
-node src/cli.mjs sheet --refs bfb9471e,74aa1d38 --grid diff --threshold 0
-```
-
-CLI `sheet` accepts `--vault` and `--grid` in either mode. Browse with `--query`, `--project`, `--tag`, `--client`, `--conversation-id`, `--status`, `--since`, `--until`, `--sort-by`, `--include-observations` (requires a query) or `--limit`. The CLI is stateless: browse returns `hasMore`, not a reusable cursor. Narrow the filters or use MCP for subsequent pages.
+Use existing SHA references, not paths. Browse defaults to 12 items. Equal cells are previews only; `grid:"pack"` preserves original scale. Only explicit pack reads confirmed in a linked session can consume queue items and add to Sent. `diff` compares ordered before/after images, tolerating a per-channel RGBA delta of 8 by default. Check `sizeMismatch` and `orientationMismatch`. Only the paired 1:1 regions in `packedDiffRegions` can establish coverage, separately for each image.
 
 ### Reading a crop receipt
 
-Choose either `boxes` or `grid`. With `pack: true` (default, CLI `--pack`), two or more tiles after clipping and automatic splitting are candidates for 2D packing. Each sheet is at most 2000 × 2000 px. Pixels are copied at 1:1 without rotation. A tile that cannot share a sheet stays a standalone PNG. To request one PNG per tile, use `pack: false` (CLI `--no-pack`). This does **not** disable automatic splitting; use `autoTile: false` or `--no-auto-tile` for that.
-
-**Reading-Order Packing 2.0** prefers left-to-right, top-to-bottom request order, keeping related tiles together and balancing pages where possible. If that would require more outputs or distinct files than the compact layout, IRIS falls back to that layout. Positions can change; request IDs do not.
-
-With `idMode: "request-v1"`, each box or row-major grid cell gets a one-based `readId` for this call. If the second box splits, its tiles are numbered `#2.1`, `#2.2`, … in row-major order. The next box is still `#3`. Standalone PNGs also have a `readId` in the receipt, even with `pack: false`.
-
-For the two boxes above, `count: 1` means one output and `regionCount: 2` means two regions. Read `crops[0].outputPath` or join `cropsDir` and each `file` in a compact MCP receipt. Resolve `relativeToVault: true` from the vault root. A packed entry has `packed: true`, `pixelExact: true` and a map like this:
+Choose `boxes` or `grid`. Each box or row-major grid cell gets a request ID: if the second splits into `#2.1` and `#2.2`, the next is still `#3`. Match `readId`, not the sheet-local `slot`. Read `outputPath` or `cropsDir/file`, relative to the vault if `relativeToVault:true`. With `pack:false` or `--no-pack`, read separate PNGs.
 
 ```json
 {
@@ -303,9 +166,7 @@ For the two boxes above, `count: 1` means one output and `regionCount: 2` means 
 }
 ```
 
-Match the printed header to **`readId`**, not `slot`. The latter is the physical position on one sheet and restarts at `#1` on each sheet. Headers use double-size IDs when space permits. If a tile is too narrow to print an ID, locate it by `dst`, the sheet pixels excluding the header. Compact MCP receipts can drop `label` and `dst`, but prioritize keeping `dst` for these narrow tiles. If you still cannot identify a tile, request it separately.
-
-**Write notes with `region`**, the unrotated original coordinates, never `dst`. For a standalone entry, use its single `region`. MCP credits each delivered region separately, never the gaps between them.
+Write notes with `region` in original, unrotated coordinates. Use `dst` only to locate a tile on the sheet.
 
 ### Checking note coverage
 
@@ -322,54 +183,26 @@ Batch inspection omits scope for verified items. Check just the relevant SHA wit
 
 Scope measures the note’s claims, **not** pixel delivery. Even `full` can coexist with `cropEvidence: "unverified"`.
 
-For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, `focusRegions`, pixel-exact page cores, exact packed images or paired diff crops for that area in the same session and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
+For images that cannot be read losslessly in one pass, a new `verified-1:1` observation carries `cropEvidence`: `covered` means the server delivered matching 1:1 crops, `focusRegions`, pixel-exact page cores, exact packed images or paired diff crops for that area in the same server session, host and conversation within 15 minutes. `unverified` means coverage could not be established. Neither proves that a claim is correct, and missing evidence does not block saving.
 
-## Local architecture & build
+## Build and testing
 
-- Pure JavaScript with only `jpeg-js@0.4.4` and `pngjs@^7.0.0` at runtime.
-- Local files over 4 MiB are hashed in 256 KiB chunks during import. This saves memory without changing SHA-256 values or the 100 MiB decode limit.
-- The App targets 8 cached vault catalogs (32 MiB estimated total) and 4,096 navigation nodes per vault. It keeps up to 32 browsing snapshots (24 MiB estimated total) for 5 minutes of inactivity. A snapshot too large to retain still returns the current page. On `SNAPSHOT_EXPIRED`, refresh or narrow the search.
-- Stdio MCP (`src/mcp-entry.mjs`) exposes 6 model tools; a negotiated MCP Apps (`2025-11-25`) session adds 15 App-only tools (21 total, including `iris_app_manage`) and `ui://iris/app.html`. The App calls `iris_app_prewarm` only if `iris_app_open` advertises `_meta["agy-iris/prewarm"]: 1`, and requests terminal per-item status only if `_meta["agy-iris/prewarm-result"]: 1` is also advertised. Older v0.3.0/v0.3.1 servers degrade cleanly.
-- `npm run build:app` compiles `app/` into a self-contained `assets/app.html` with one inline script and one inline stylesheet. No remote assets, CDN, CSS `@import`, source maps, `localStorage` or `IndexedDB`. Override locally only when debugging via `IRIS_APP_HTML`.
-- The browser uses `app/mcp-client.mjs`, a dependency-free JSON-RPC 2.0 client. It requests MCP Apps protocol `2026-01-26` from the host. Fast tests compare its messages with the pinned official SDK. The SDK and Zod are development dependencies only: the browser build rejects bare imports and `node_modules/` inputs even if they contribute no bytes.
-- Both `npm run build:app` and `npm run build:app -- --check` report byte totals by component and the five largest JS and three largest CSS inputs. `npm test` requires **≤ 320 KiB (327,680 bytes)**, `MCP Apps SDK: 0 B`, `Zod: 0 B` and `Other vendor: 0 B`. CI’s zero-write check requires a byte-exact match and **< 480 KiB**. Local builds warn at 480 KiB (491,520 bytes) and fail above 512 KiB (524,288 bytes).
-- Vault v1 layout: `blobs/` (immutable originals), `notes/` (authoritative JSON), `index.json` (rebuildable projection), `thumbs/` (default 500 items / 128 MiB via `AGY_IRIS_MAX_THUMBS`, `AGY_IRIS_MAX_THUMB_BYTES`), and `crops/` (default 120 items via `AGY_IRIS_MAX_CROPS` and **256 MiB** via `AGY_IRIS_MAX_CROP_BYTES`). Separate files hold conversation aliases (`conversation-aliases.json`), sent history (`conversation-history.json`) and cache/deletion counters (`.iris-generations.json`).
-
-**Cache budgets.** Set `AGY_IRIS_MAX_CROP_BYTES` to a positive integer in bytes (default `268435456`) in the server environment and restart. Settings and Health & Logs show the file and byte limits and their sources, not editable preferences. Foreground rendering releases the vault lock during image processing. Each managed overview, page, crop or sheet uses one slot; its PNG and checksum both count toward the byte budget. Eviction starts with the oldest eligible files and protects recent results for five seconds. The current foreground batch alone can exceed a very small byte budget after all eligible evictions. A thumbnail hit skips the writer lock and directory scan; the next cold write enforces changed thumbnail limits.
-
-### Node.js tests
-
-After `npm ci`, choose a command from the repository root:
-
-| Command | Coverage |
-| --- | --- |
-| `npm test` | Fast checks (`test/*.test.mjs`), without historical upgrades. |
-| `npm run test:integration` | Integration checks (`test/*.integration.mjs`), including subprocesses, large fixtures and current-version deployments. |
-| `npm run test:upgrade` | Four parallel suites: 34 installer versions and 23 versions each for governance, recovery and rollback, plus v0.1.2 migration and rollback (105 cases). |
-| `npm run test:all` | Run fast, integration and upgrade in order. A failed suite does not stop the remaining suites; any failure fails the command. |
-
-Each suite uses a fresh temporary home, configuration and vault. The runner ignores inherited `AGY_IRIS_*`, `IRIS_UPGRADE_MATRIX` and `IRIS_APP_HTML` values. Missing Git objects fail the tests in a checkout or CI. Only local source exports without Git can skip historical cases or use fallback fixtures.
-
-All six CI jobs fetch full history and run the first three commands as separate steps on Ubuntu (Node.js 20/22/24), macOS (22) and Windows (22/24). They also check the bundle and simulate deployment. The staged `package.json` keeps only the `test`, `mcp` and `cli` scripts.
+`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 35 manifest releases, 24 vault writers and two pre-manifest cases (109 total).
 
 ### Offline browser tests
 
-The Edge scripts below run **separately** against the built `assets/app.html` in isolated contexts with mock hosts. They do not use an installed plugin or a live vault.
-
-Set `IRIS_PLAYWRIGHT` to an existing Playwright package directory and `IRIS_CHROMIUM` to the Edge executable. Only the gallery comparison requires the local `v0.2.4` tag. From the repository root:
+Set `IRIS_PLAYWRIGHT` to the local Playwright package directory and `IRIS_CHROMIUM` to the Edge executable. Build first. These tests use isolated mock hosts, not an installed plugin.
 
 ```sh
-npm run build:app
-npm run build:app -- --check
-node test/browser/edge-pointer.mjs       # marquee, stable drag, expansion on drop and reordering
-node test/browser/delete-governance.mjs  # single and batch deletion, queue sync
-node test/browser/edge-gallery.mjs       # gallery, packed prompts, settings, history, Health log, Model view and onboarding
-node test/browser/edge-ux-check.mjs      # packed queue reordering and group retry
+node test/browser/delete-governance.mjs
+node test/browser/edge-gallery.mjs
+node test/browser/edge-pointer.mjs
+node test/browser/edge-ux-check.mjs
 ```
 
 ## Recovery and troubleshooting
 
-- **Version notice or missing Settings:** restart Antigravity Desktop to load the matching MCP server. Older servers still serve the gallery, viewer, and uploads; unsupported Settings stay hidden.
+- **Version notice or missing Settings:** restart the host to load the matching MCP server. Older servers still serve the gallery, viewer, and uploads; unsupported Settings stay hidden.
 - **Settings conflict or invalid config:** reopen Settings after a concurrent edit. Back up malformed or newer-schema config files before repairing them. Reconnect disconnected storage or pick the intended vault in Settings.
 - **Uncertain upload status:** click **Check archive status** on the upload row to re-verify the same upload ID without re-uploading or duplicating counts. On `VAULT_BUSY`, wait for other writers to finish. `UPLOAD_RECEIPT_STALE` means the old receipt no longer proves that record exists. It cannot reattach a later import.
 - **Verification:** `node src/cli.mjs verify` is read-only. Inspect the JSON on stdout even on exit 1: a missing vault (`VAULT_NOT_FOUND`) or unsafe managed entry (`UNSAFE_VAULT_ENTRY`) produces `ok:false` and `errors`. Configuration and root-path safety failures go to stderr instead.
@@ -382,7 +215,7 @@ node test/browser/edge-ux-check.mjs      # packed queue reordering and group ret
 
 ### Interrupted deployment
 
-Managed installs (`v0.1.3`, `v0.2.0`–`v0.2.5`, `v0.3.0`–`v0.3.2`, `v0.4.0`–`v0.4.8`, `v0.5.0`–`v0.5.9`, `v0.6.0`–`v0.6.4`) can upgrade without a vault migration. Modified or unmanaged files block replacement. The installer treats `conversation-history.json` as vault data and refuses to overwrite it. Keep any permanent `v0.1.2` migration backup.
+Managed installations (including upgrades from v0.1.3–v0.6.5) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
 
@@ -395,4 +228,4 @@ If stdout reports `published:true` but cleanup or lock release failed, **do not 
 | `committed` | The new files match the plan. Finish cleanup only; do not roll back. |
 | `conflict` / `invalid` | The files changed unexpectedly or the evidence is insufficient. Preserve everything for manual inspection. |
 
-The installer compares directory identities and content digests, not just the last recorded step. A `stagingPath` alone is not proof of a usable backup. See [deployment and migration](../SPEC.md#5-部署与迁移).
+See the [specification](../SPEC.md) for the storage, protocol and publication contracts.

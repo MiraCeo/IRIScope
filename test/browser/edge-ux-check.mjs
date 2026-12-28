@@ -4,6 +4,9 @@ import { runQueueTest } from "./queue-fixture.mjs";
 
 await runQueueTest(async ({ page, f, mouse, tiles, rail, move, cards, ids, expected, delivered }) => {
   const strip = cards(rail);
+  assert.equal(await f.getAttribute("body", "data-surface"), "aux_pane");
+  assert.equal(await f.textContent("#crumbs"), "Vault›Codex›Current conversation");
+  assert.ok(await f.isHidden("#health-toggle"));
   let revision = 0;
   async function checkWarm(count, state) {
     await page.waitForFunction(n => window.warm.length >= n, count);
@@ -51,4 +54,4 @@ await runQueueTest(async ({ page, f, mouse, tiles, rail, move, cards, ids, expec
   await checkWarm(4, "ready");
 }, { prewarm: true });
 
-console.log("Passed: direct → sheet, one group retry without context update, drag reorder + fresh attempts, 0 HTTP, 0 storage");
+console.log("Passed: Codex fullscreen aux pane, direct → sheet, one group retry without context update, drag reorder + fresh attempts, 0 HTTP, 0 storage");

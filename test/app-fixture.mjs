@@ -4,10 +4,10 @@ import { App } from "../app/mcp-client.mjs";
 import { makeConsumptionReply, makeLegacyOpenReply } from "./fixtures/app-protocol-fixtures.mjs";
 
 const root = { kind: "root", name: "图片资料库", nodeId: "root" };
-const project = { kind: "project", group: "projects", name: "品牌", nodeId: "p", count: 4 };
-const thread = { kind: "conversation", group: "conversations", name: "样稿", nodeId: "pc",
+const hostFolder = { kind: "client", client: "agy", group: "clients", name: "Antigravity", nameKey: "client", current: true, nodeId: "p", count: 4 };
+const thread = { kind: "conversation", client: "agy", group: "conversations", name: "样稿", nodeId: "pc",
   count: 2, conversationId: "HISTORICAL", shortId: "HISTORIC" };
-const unlinked = { kind: "unlinked", group: "unlinked", name: "未关联", nodeId: "u", count: 1 };
+const unlinked = { kind: "unlinked", client: "agy", group: "unlinked", name: "未关联", nodeId: "u", count: 1 };
 const image = { format: "bmp", title: "手稿", sha256: "a".repeat(64), noteStatus: "none",
   width: 40, height: 20, bytes: 160, pixelOpsSupported: false };
 const find = (node, name) => node.className === name ? node :
@@ -165,7 +165,7 @@ function dom(t, visible = () => false, overrides = {}) {
   doc.scrollingElement = doc.documentElement;
   doc.documentElement.parentNode = doc;
   doc.documentElement.append(doc.body);
-  nodes["gallery-scroll"].append(nodes.unresolved, nodes["all-in-thread"], nodes.images, nodes.empty, nodes.pages);
+  nodes["gallery-scroll"].append(nodes.unresolved, nodes.images, nodes.empty, nodes.pages);
   nodes.pages.append(nodes.previous, nodes.range, nodes.more);
   nodes["search-open"].offsetWidth = 0; // Wide unless a test supplies a narrow layout.
   nodes["search-box"].append(nodes["search-close"], nodes.query, nodes["run-search"]);
@@ -225,7 +225,7 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
       if (id === undefined) return;
       let result;
       if (method === "ui/initialize") {
-        result = { protocolVersion: params.protocolVersion, hostContext: { locale: "zh-CN" },
+        result = { protocolVersion: params.protocolVersion, hostContext: { locale: "zh-CN", ...server.hostContext },
           hostInfo: { name: "mock", version: "1" }, hostCapabilities: { serverTools: {}, ...(aux && { updateModelContext: {} }) } };
       } else if (method === "ui/update-model-context") {
         updates.push({ host, params });
@@ -237,6 +237,7 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
             settingsRevision: server.settings.revision }) }));
         if (server.prewarm !== undefined) result._meta = { "agy-iris/prewarm": server.prewarm };
         if (server.prewarmResult !== undefined) (result._meta ??= {})["agy-iris/prewarm-result"] = server.prewarmResult;
+        if (server.openData) Object.assign(result.structuredContent.data, server.openData);
         barriers.incompleteOpen = false;
         if (barriers.failOpen) {
           barriers.failOpen = false;
@@ -301,8 +302,9 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
           })) : barriers.dense && args.groupBy ? Array.from({ length: 48 }, (_, i) => ({
             ...image, format: "png", pixelOpsSupported: true, sha256: String(i).padStart(64, "0"),
           })) : args.scope === "conversation" ? [] : args.view === "images" ? [image]
-            : args.nodeId === "p" ? [thread] : [project];
+            : args.nodeId === "p" ? [thread] : [hostFolder];
           result = ok(rows(items, { conversationScoped: args.scope === "conversation" && !!host, snapshotId,
+            breadcrumbs: args.scope === "conversation" || args.nodeId ? [root, hostFolder, ...(args.nodeId === "pc" ? [thread] : [])] : [root],
             ...(!aux && { total: 2, nextOffset: args.offset ? null : 1 }) }));
         }
       } else if (params.name === "iris_app_consumption") {
@@ -342,4 +344,4 @@ async function mountApp(t, { aux = false, initial = "A", server = { version: "0.
   };
 }
 
-export { root, project, thread, unlinked, image, find, rows, dom, mountApp };
+export { root, hostFolder, thread, unlinked, image, find, rows, dom, mountApp };

@@ -12,7 +12,7 @@ import { PillSet } from "../app/pills.mjs";
 import { executeAppTool } from "../src/app-router.mjs";
 import { tryThumbLock } from "../src/cache-maintenance.mjs";
 import { consumption, ConsumptionTracker } from "../src/consumption.mjs";
-import { HISTORY_FILE, readConversationHistory } from "../src/conversation-history.mjs";
+import { getHistoryConversation, HISTORY_FILE, readConversationHistory } from "../src/conversation-history.mjs";
 import { createMcpHandler, startStdioServer } from "../src/mcp-server.mjs";
 import { IrisVault } from "../src/vault.mjs";
 
@@ -28,9 +28,9 @@ const call = (name, args, id) => ({ jsonrpc: "2.0", id: ++rpcId, method: "tools/
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "iris-consumption-"));
-  const old = { AGY_IRIS_VAULT: process.env.AGY_IRIS_VAULT, AGY_IRIS_CONFIG: process.env.AGY_IRIS_CONFIG };
-  process.env.AGY_IRIS_VAULT = path.join(tmp, "vault");
-  process.env.AGY_IRIS_CONFIG = path.join(tmp, "config.json");
+  const old = { IRIS_VAULT: process.env.IRIS_VAULT, IRIS_CONFIG: process.env.IRIS_CONFIG };
+  process.env.IRIS_VAULT = path.join(tmp, "vault");
+  process.env.IRIS_CONFIG = path.join(tmp, "config.json");
   t.after(() => {
     for (const [key, value] of Object.entries(old)) {
       if (value === undefined) delete process.env[key];
@@ -208,7 +208,7 @@ test("history lock contention keeps stdout, queue credits and a local fallback u
   await read();
   assert.equal(local()[0].persisted, true);
   assert.deepEqual(consumption.history(vault.physicalKey, "A", 64, { includePersisted: false }), []);
-  assert.equal(readConversationHistory(vault.root).conversations.get("A").entries.length, 1);
+  assert.equal(getHistoryConversation(readConversationHistory(vault.root), "A").entries.length, 1);
   const persisted = await poll();
   assert.ok(persisted.consumed[0] > first.startedSeq);
   assert.deepEqual(persisted.history.map(row => row.sha256), [ref]);
@@ -227,7 +227,7 @@ test("one delivered legacy batch uses one history lock and one revision for a ph
   assert.equal(disk.revision, 1);
   assert.equal(disk.conversations.size, 2);
   for (const id of ["A", "B"]) {
-    assert.deepEqual(disk.conversations.get(id).entries.map(item => item.sha256), [ref]);
+    assert.deepEqual(getHistoryConversation(disk, id).entries.map(item => item.sha256), [ref]);
     assert.deepEqual(consumption.history(vault.physicalKey, id).map(row => row.persisted), [true]);
   }
 });

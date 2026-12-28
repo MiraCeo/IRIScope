@@ -4,13 +4,14 @@ import { randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { aliasIdentity, readAliases } from "./conversation-aliases.mjs";
+import { aliasIdentity, getAlias, readAliases } from "./conversation-aliases.mjs";
 import { readGenerations } from "./governance.mjs";
 import { nativePreviewEligible, needsImageProbe, pixelOpsSupported } from "./headers.mjs";
 import { classifyMetadata, fold, matchObservations, queryTokens, skippableNoteError, timestamp } from "./index-query.mjs";
 import { resolvePillName } from "./pill-source.mjs";
 import { InvalidParamsError, sha256Buffer, truncateUtf8Safe } from "./shared.mjs";
 import { indexVersion, indexWrites } from "./vault.mjs";
+import { clientDisplayLabel, normalizeClient, sessionKey } from "./vault-schema.mjs";
 
 export const imageSorts = ["firstSeenAt", "lastSeenAt", "fileMtime", "bytes", "name", "pixels", "conversationActivity"];
 export const folderSorts = ["activity", "count", "name"];
@@ -62,6 +63,8 @@ function estimate(value, seen = new Set(), depth = 0) {
   let bytes = 48;
   if (value instanceof Map) {
     for (const [key, entry] of value) bytes += 32 + estimate(key, seen, depth + 1) + estimate(entry, seen, depth + 1);
+  } else if (value instanceof Set) {
+    for (const entry of value) bytes += 24 + estimate(entry, seen, depth + 1);
   } else if (Array.isArray(value)) {
     for (const entry of value) bytes += 8 + estimate(entry, seen, depth + 1);
   } else {
@@ -223,19 +226,27 @@ async function readNote(vault, item, budget, signal, preserveCompleted = false) 
   }
 }
 
-function associations(note) {
+const indexedClients = item => item.clients?.length ? item.clients.map(normalizeClient) : ["agy"];
+
+export function associations(note, item) {
   if (!note) return null;
-  const links = new Map();
+  const clients = new Set(item.clients?.map(normalizeClient)), conversations = new Map();
   for (const records of [note.sources, note.observations]) {
-    for (const { conversationId: id, recordedAt } of records) {
-      if (!id?.trim()) continue;
+    for (const { client: raw, conversationId, recordedAt } of records) {
+      const client = normalizeClient(raw);
+      clients.add(client);
+      if (!conversationId?.trim()) continue;
+      const key = sessionKey(client, conversationId);
       const ms = timestamp(recordedAt);
-      if (!links.has(id) || (ms ?? -Infinity) > (timestamp(links.get(id)) ?? -Infinity)) {
-        links.set(id, ms === null ? null : recordedAt);
+      if (!conversations.has(key) || (ms ?? -Infinity) > (timestamp(conversations.get(key).activity) ?? -Infinity)) {
+        conversations.set(key, { client, conversationId, activity: ms === null ? null : recordedAt });
       }
     }
   }
-  return links;
+  if (!clients.size) clients.add("agy");
+  const unlinkedClients = new Set(clients);
+  for (const { client } of conversations.values()) unlinkedClients.delete(client);
+  return { clients, conversations, unlinkedClients };
 }
 
 function shortenIds(ids) {
@@ -263,7 +274,7 @@ async function build(vault, state, rev, force, signal) {
   const index = raw(vault, state, rev.version, force);
   const indexBytes = state.indexBytes;
   const previous = !force && !rev.pending.length && state.generation === rev.version ? state.catalog : null;
-  const links = new Map(), counts = new Map(), pending = new Set(rev.pending);
+  const links = new Map(), counts = new Map(), ids = new Set(), pending = new Set(rev.pending);
   let unresolvedCount = 0, budget = slice();
   for (const item of Object.values(index.items)) {
     const sha = item.sha256;
@@ -277,15 +288,18 @@ async function build(vault, state, rev, force, signal) {
         budget = slice();
         note = await readNote(vault, item, budget, signal);
       }
-      link = associations(note);
+      link = associations(note, item);
     }
     links.set(sha, link);
     if (!link) unresolvedCount++;
-    else for (const id of link.keys()) counts.set(id, (counts.get(id) ?? 0) + 1);
+    else for (const [key, { conversationId }] of link.conversations) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      ids.add(conversationId);
+    }
   }
   signal.throwIfAborted();
   checkRevision();
-  const catalog = { index, links, counts, shortIds: shortenIds(counts.keys()), unresolvedCount,
+  const catalog = { index, links, counts, shortIds: shortenIds(ids), unresolvedCount,
     stamp: rev.stamp, aliasIdentity: rev.aliases, catalogRev };
   // An older incremental build must not supersede a forced recheck.
   if (state.flight?.controller.signal !== signal) return catalog;
@@ -357,7 +371,7 @@ function touchNode(state, id) {
 
 // Charge both Map entries, including membership proof space even if the
 // opaque token was issued before its first membership check.
-const nodeBytes = node => 448 + 2 * (node.identity.length + (node.project?.length ?? 0) + (node.conversationId?.length ?? 0));
+const nodeBytes = node => 448 + 2 * (node.identity.length + (node.client?.length ?? 0) + (node.conversationId?.length ?? 0));
 
 // Never prune inside folders(): even rows beyond the wire page may be
 // requested again. Protect in-flight navigations across asynchronous reads.
@@ -366,7 +380,6 @@ function pruneNodes(state, activeNodeId, output, issued) {
   const keep = new Set(issued);
   keep.add(activeNodeId);
   function protect(data) {
-    keep.add(data?.conversationNodeId);
     for (const crumb of data?.breadcrumbs ?? []) keep.add(crumb.nodeId);
   }
   function protectPage(page) {
@@ -387,15 +400,15 @@ function pruneNodes(state, activeNodeId, output, issued) {
   }
 }
 
-// Tokens carry membership only. A subset's title must never be written to
-// the whole-conversation node, even when issued as a navigation shortcut.
-function issue(state, { kind, project, conversationId, whole }, memberSha) {
-  const identity = JSON.stringify([kind, project, conversationId, whole]);
+// Tokens carry membership only. Display titles and facets never change the
+// address shared by search results, breadcrumbs and provenance shortcuts.
+function issue(state, { kind, client, conversationId }, memberSha) {
+  const identity = JSON.stringify([kind, client, conversationId]);
   let nodeId = state.ids.get(identity);
   if (!nodeId) {
     nodeId = key();
     state.ids.set(identity, nodeId);
-    const node = { kind, project, conversationId, whole, nodeId, identity };
+    const node = { kind, client, conversationId, nodeId, identity };
     state.nodes.set(nodeId, node);
     state.nodeBytes += nodeBytes(node);
   } else touchNode(state, nodeId);
@@ -419,8 +432,9 @@ export function detailNodeIssuer(vault) {
     return id;
   };
   return {
-    conversation: id => address({ kind: "conversation", conversationId: id, whole: true }),
-    unlinked: project => address({ kind: "unlinked", project, conversationId: null }),
+    client: client => address({ kind: "client", client }),
+    conversation: (client, conversationId) => address({ kind: "conversation", client, conversationId }),
+    unlinked: client => address({ kind: "unlinked", client }),
   };
 }
 
@@ -433,21 +447,26 @@ export function resolveConversationNode(vault, nodeId) {
   if (!item || vault.pendingFiles().some(file => path.basename(file, ".json") === node.memberSha)) fail("INVALID_ALIAS_NODE");
   try {
     const note = vault.loadNoteDoc(node.memberSha, { forApp: true });
-    const projects = new Set(note.projects.filter(p => p.trim()));
-    if (matchesAppHeader(note, item) && inNode(node, projects, associations(note))) return node.conversationId;
+    if (matchesAppHeader(note, item) && inNode(node, item, associations(note, item))) {
+      return { client: node.client, conversationId: node.conversationId };
+    }
   } catch (err) {
     if (!skippableNoteError(err)) throw err;
   }
   fail("INVALID_ALIAS_NODE");
 }
 
+function clientNode(state, client) {
+  const node = { kind: "client", client };
+  return { ...node, ...nodeName(node), nodeId: issue(state, node) };
+}
+
 function breadcrumbs(state, node, best, resolveTitle) {
-  const path = [root];
-  if (node.project && node.kind !== "project") {
-    const parent = { kind: "project", project: node.project };
-    path.push({ kind: parent.kind, name: label(node.project), nodeId: issue(state, parent) });
-  }
-  if (node !== root) path.push({ kind: node.kind, ...nodeName(node, best, resolveTitle), nodeId: node.nodeId });
+  if (node === root) return [root];
+  const path = [root, clientNode(state, node.client)];
+  if (node.kind !== "client") path.push({
+    kind: node.kind, client: node.client, ...nodeName(node, best, resolveTitle), nodeId: node.nodeId,
+  });
   return path;
 }
 
@@ -457,7 +476,7 @@ const title = item => item.userTitle.trim() || item.aiTitle.trim() || item.origi
 // title. A huge, unrelated metadata field must not replace it with the SHA.
 const compactTitle = text => truncateUtf8Safe(text, 640, "…");
 const orderKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const groupRank = { projects: 0, conversations: 1, unlinked: 2 };
+const groupRank = { clients: 0, conversations: 1, unlinked: 2 };
 const sizeBuckets = [["small", "Small"], ["medium", "Medium"], ["large", "Large"]];
 const sizeRank = bytes => bytes >= 2_000_000 ? 2 : bytes >= 500_000 ? 1 : 0;
 function sortRows(rows, { sortBy, order, folder, tokens, groupBy }) {
@@ -524,7 +543,8 @@ function prefer(best, member) {
 // filters. If no meaningful title exists, the latest member wins the tie.
 // Generated labels use stable English fallbacks for search and sorting, not
 // the App's transient language. Never interpret a project/title as a key.
-function searchNames(descriptor) {
+function searchNames(descriptor, client) {
+  if (descriptor.nameKey === "client") return [client, clientDisplayLabel(client)];
   const out = [descriptor.name];
   if (descriptor.nameKey === "unlinked") out.push("未关联对话的本地图片");
   else if (descriptor.nameKey === "untitled") out.push("未命名对话");
@@ -539,10 +559,10 @@ function searchNames(descriptor) {
   return out;
 }
 
-function nodeName({ kind, project, conversationId }, best, resolveTitle) {
-  if (kind === "project") return { name: label(project) };
+function nodeName({ kind, client, conversationId }, best, resolveTitle) {
+  if (kind === "client") return { nameKey: "client", name: label(clientDisplayLabel(client)) };
   if (kind === "unlinked") return { nameKey: "unlinked", name: "Unlinked local images" };
-  const alias = resolveTitle?.(conversationId);
+  const alias = resolveTitle?.(conversationId, client);
   if (alias) return { name: alias, alias };
   if (best?.text) return { name: best.text };
   if (!Number.isFinite(best?.ms)) return { nameKey: "untitled", name: "Untitled conversation" };
@@ -550,28 +570,30 @@ function nodeName({ kind, project, conversationId }, best, resolveTitle) {
   return { nameKey: "dated", nameMs: best.ms, name: "Conversation " + (date.getMonth() + 1) + "/" + date.getDate() };
 }
 
-function facets(item, projects, args) {
-  return (!args.project || projects.has(args.project)) &&
-    (!args.client || item.clients.some(c => fold(c) === fold(args.client.trim()))) &&
+function facets(item, args) {
+  return (!args.project || item.projects.some(p => p.trim() && p === args.project)) &&
     (!args.tag || item.tags.some(t => fold(t) === fold(args.tag))) &&
     (!args.noteStatus || item.noteStatus === args.noteStatus);
 }
 
-function inNode(node, projects, links) {
-  if (node.project && !projects.has(node.project)) return false;
-  if (node.kind === "project" || node.kind === "root") return true;
-  if (!node.whole && !node.project && projects.size) return false;
-  return node.kind === "conversation" ? links?.has(node.conversationId) : links?.size === 0;
+function inNode(node, item, links) {
+  if (node.kind === "root") return true;
+  if (node.kind === "client") return indexedClients(item).includes(node.client);
+  if (node.kind === "conversation") return links?.conversations.has(sessionKey(node.client, node.conversationId));
+  return links?.unlinkedClients.has(node.client);
 }
 
-function folders(state, catalog, node, args, { host, tokens }, resolveTitle) {
+function folders(state, catalog, node, args, { hostClient, hostConversationId, tokens }, resolveTitle) {
   const buckets = new Map();
-  let present = !node.project;
-  const add = (kind, project, conversationId, item, activity, visible, whole) => {
-    const identity = JSON.stringify([kind, project, conversationId, whole]);
+  const clientFacet = args.client && fold(args.client.trim());
+  let present = node === root || node.client === hostClient;
+  const add = (kind, client, conversationId, item, activity, visible) => {
+    if (node.client && node.client !== client) return;
+    if (args.client && clientFacet !== fold(client)) return;
+    const identity = JSON.stringify([kind, client, conversationId]);
     let row = buckets.get(identity);
     if (!row) {
-      row = { identity, kind, project, conversationId, whole, members: [] };
+      row = { identity, kind, client, conversationId, members: [] };
       buckets.set(identity, row);
     }
     const member = candidate(item, activity);
@@ -582,31 +604,31 @@ function folders(state, catalog, node, args, { host, tokens }, resolveTitle) {
     row.members.push(member);
   };
   for (const item of Object.values(catalog.index.items)) {
-    const projects = new Set(item.projects.filter(p => p.trim()));
-    if (node.project && !projects.has(node.project)) continue;
-    present = true;
-    const visible = facets(item, projects, args);
-    if (!node.project) {
-      for (const p of projects) {
-        if (visible && (!args.project || args.project === p)) add("project", p, null, item, item.lastSeenAt, true);
-      }
-      if (projects.size && !tokens.length) continue;
-    }
     const links = catalog.links.get(item.sha256);
+    const clients = links?.clients ?? new Set(indexedClients(item));
+    if (node.client && !clients.has(node.client)) continue;
+    present = true;
+    const visible = facets(item, args);
+    if (node === root) {
+      for (const client of clients) add("client", client, null, item, item.lastSeenAt, visible);
+      if (!tokens.length) continue;
+    }
     if (!links) continue;
-    if (visible && !links.size && (node.project || !projects.size)) add("unlinked", node.project, null, item, item.lastSeenAt, true);
-    for (const [id, when] of links) add("conversation", node.project, id, item, when, visible, !node.project && tokens.length ? true : undefined);
+    for (const client of links.unlinkedClients) add("unlinked", client, null, item, item.lastSeenAt, visible);
+    for (const { client, conversationId, activity } of links.conversations.values()) {
+      add("conversation", client, conversationId, item, activity, visible);
+    }
   }
   const rows = [];
   for (const row of buckets.values()) {
-    const { kind, conversationId, project, members } = row;
+    const { kind, client, conversationId, members } = row;
     if (!members.length) continue;
     members.sort(recentFirst);
     const activity = members[0].ms === -Infinity ? null : members[0].activity;
     const descriptor = nodeName(row, row.best, resolveTitle);
     const { name } = descriptor;
     if (tokens.length) {
-      const names = kind === "project" ? [project] : searchNames(descriptor);
+      const names = searchNames(descriptor, client);
       if (conversationId) names.push(conversationId);
       const fields = names.map(fold);
       if (!tokens.every(token => fields.some(field => field.includes(token)))) continue;
@@ -617,28 +639,35 @@ function folders(state, catalog, node, args, { host, tokens }, resolveTitle) {
       if (item !== row.lead.item) chosen.push(item);
     }
     const entry = {
-      kind, ...descriptor, group: kind === "unlinked" ? kind : kind + "s", activity, count: members.length,
+      kind, client, ...descriptor, group: kind === "unlinked" ? kind : kind + "s", activity, count: members.length,
       nodeId: issue(state, row, row.lead.item.sha256), covers: chosen.map(cover),
-      ...(conversationId && { conversationId, shortId: catalog.shortIds.get(conversationId), current: conversationId === host }),
+      ...(kind === "client" && { current: client === hostClient }),
+      ...(conversationId && { conversationId, shortId: catalog.shortIds.get(conversationId),
+        current: client === hostClient && conversationId === hostConversationId }),
     };
     rows.push({ name, count: entry.count, activity, identity: row.identity, sha256: row.sha256, entry });
   }
   return { rows, present };
 }
 
-function images(catalog, node, args, conversation, { tokens, deep }) {
+function images(catalog, node, args, { conversationId, conversationClient, tokens, deep }) {
   const rows = [];
+  const clientFacet = args.client && fold(args.client.trim());
+  const key = conversationId && sessionKey(conversationClient, conversationId);
   let intersection = 0, best;
+  if (key && !catalog.counts.has(key)) return { rows, intersection, best };
   for (const item of Object.values(catalog.index.items)) {
-    const projects = new Set(item.projects.filter(p => p.trim()));
     const links = catalog.links?.get(item.sha256);
-    if (!inNode(node, projects, links) || (conversation && !links?.has(conversation))) continue;
+    // CURRENT and a conversation node both select exactly one session.
+    // Do not rebuild a potentially large legacy session key per image.
+    const conversation = key && links?.conversations.get(key);
+    if (key ? !conversation : !inNode(node, item, links)) continue;
     intersection++;
-    if (node.kind === "conversation") best = prefer(best, candidate(item, links.get(conversation)));
-    if (!facets(item, projects, args)) continue;
+    if (node.kind === "conversation") best = prefer(best, candidate(item, conversation.activity));
+    if (!facets(item, args) || (args.client && !indexedClients(item).some(c => fold(c) === clientFacet))) continue;
     const { tier, missing } = classifyMetadata(item, tokens);
     if (tier === 4 && !deep) continue;
-    rows.push({ sha256: item.sha256, item, tier, missing, conversationActivity: conversation ? links.get(conversation) : undefined });
+    rows.push({ sha256: item.sha256, item, tier, missing, conversationActivity: conversation?.activity });
   }
   return { rows, intersection, best };
 }
@@ -720,7 +749,7 @@ function albumRow(page, row, compact = false) {
     ...(hit && { hit: { ...hit } }) };
 }
 
-function options(args, host) {
+function options(args, { client: hostClient, conversationId: hostConversationId }) {
   const { view = "images", scope = "conversation", nodeId = "root", groupBy,
     order = groupBy === "project" ? "asc" : "desc" } = args;
   const folder = view === "folders";
@@ -735,25 +764,29 @@ function options(args, host) {
   if (scope !== "all" && (folder || args.nodeId !== undefined)) invalid("Browsing nodes requires scope: all");
   if (folder && args.searchIn === "all") invalid("Detailed search requires an image query");
   if (args.refresh && args.snapshotId) invalid("Start refresh without a snapshot");
-  const identity = JSON.stringify([host, view, scope, nodeId, groupBy, order, sortBy, tokens, deep,
+  const identity = JSON.stringify([hostClient, hostConversationId, view, scope, nodeId, groupBy, order, sortBy, tokens, deep,
     args.project, args.client, args.tag, args.noteStatus]);
-  return { scope, nodeId, folder, groupBy, sortBy, order, tokens, deep, identity, host };
+  return { scope, nodeId, folder, groupBy, sortBy, order, tokens, deep, identity, hostClient, hostConversationId };
 }
 
 async function freeze(vault, args, page, signal) {
-  const { state, scope, nodeId, folder, groupBy, sortBy, deep, host } = page;
+  const { state, scope, nodeId, folder, groupBy, sortBy, deep, hostClient, hostConversationId } = page;
   const node = nodeId === "root" ? root : touchNode(state, nodeId);
-  if (!node || (folder && !["root", "project"].includes(node.kind))) invalid("Unknown or incompatible node");
+  if (!node || (folder && !["root", "client"].includes(node.kind))) invalid("Unknown or incompatible node");
   const scoped = scope === "conversation";
-  const conversation = page.conversation = scoped ? host : node.conversationId;
-  if (sortBy === "conversationActivity" && !scoped && !conversation) invalid("Requires a conversation");
-  const data = page.data = { conversationScoped: scoped && !!host, breadcrumbs: [root] };
-  if (scoped && !host) return;
+  page.conversationClient = scoped ? hostClient : node.client;
+  page.conversationId = scoped ? hostConversationId : node.conversationId;
+  if (sortBy === "conversationActivity" && !scoped && !page.conversationId) invalid("Requires a conversation");
+  const data = page.data = { conversationScoped: scoped && !!hostConversationId };
+  if (scoped) {
+    data.breadcrumbs = [root, clientNode(state, hostClient)];
+    if (!hostConversationId) return;
+  }
 
-  // Plain all/project image lists must not open thousands of unrelated notes
+  // Plain all/client image lists must not open thousands of unrelated notes
   // before the first deep-search slice. Only membership queries need links.
   let catalog;
-  if (folder || conversation || node.kind === "unlinked" || (args.refresh && !groupBy)) {
+  if (folder || page.conversationId || node.kind === "unlinked" || (args.refresh && !groupBy && node === root)) {
     catalog = await catalogFor(vault, state, args.refresh, signal);
   } else {
     // An album refresh must not do an association scan and then read each
@@ -771,7 +804,7 @@ async function freeze(vault, args, page, signal) {
   if (folder || node.kind === "conversation") {
     const aliases = appAliases(vault, catalog.aliasIdentity);
     data.aliasRevision = aliases.revision;
-    resolveTitle = id => aliases.entries.get(id);
+    resolveTitle = (id, client) => getAlias(aliases, id, client);
   }
   if (catalog.links) data.unresolvedCount = catalog.unresolvedCount;
   // An issued node outlives an edit. Only unfiltered membership may
@@ -782,27 +815,21 @@ async function freeze(vault, args, page, signal) {
     page.rows = rows;
     if (!present) data.nodeMissing = true;
   } else {
-    const { rows, intersection, best } = images(catalog, node, args, conversation, page);
+    const { rows, intersection, best } = images(catalog, node, args, page);
     page.rows = rows;
-    if (node !== root && !intersection) data.nodeMissing = true;
-    // A previously issued folder can stay open while its old lead moves
-    // to another project. Refresh the membership proof with the breadcrumb.
+    if (node !== root && !intersection && !(node.kind === "client" && node.client === hostClient)) data.nodeMissing = true;
+    // Refresh the membership proof even when filters hide the current lead.
     if (best) node.memberSha = best.item.sha256;
-    data.breadcrumbs = breadcrumbs(state, node, best, resolveTitle);
-    const total = conversation && catalog.counts.get(conversation);
-    if (node.project && total > intersection) {
-      data.conversationTotal = total;
-      data.conversationNodeId = issue(state, { kind: "conversation", conversationId: conversation, whole: true }, best?.item.sha256);
-    }
+    if (!scoped) data.breadcrumbs = breadcrumbs(state, node, best, resolveTitle);
   }
-  // Both root and project pages render group headers. Mixed search renders
+  // Both root and host pages render group headers. Mixed search renders
   // a single sorted folder stream, never one stream per group.
   if (groupBy === "project") {
     page.rows = projectRows(page.rows);
     if (deep) page.decisions = new Map();
   } else sortRows(page.rows, page);
   if (folder) {
-    data.groupCounts = { projects: 0, conversations: 0, unlinked: 0 };
+    data.groupCounts = { clients: 0, conversations: 0, unlinked: 0 };
     for (const { entry } of page.rows) data.groupCounts[entry.group]++;
   }
   if (!deep) page.scanned = page.matched = page.rows.length;
@@ -813,7 +840,7 @@ async function freeze(vault, args, page, signal) {
 const detached = s => Buffer.from(s, "utf8").toString("utf8");
 function findHit(note, page, row) {
   const { match, hit } = matchObservations(note.observations, page.tokens, row.missing,
-    { conversationId: page.conversation });
+    { client: page.conversationClient, conversationId: page.conversationId });
   if (!hit) return { match };
   const { obs, text } = hit;
   return { match, hit: { id: detached(label(obs.id)), text: detached(text),

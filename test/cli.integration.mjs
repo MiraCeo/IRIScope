@@ -24,7 +24,7 @@ test("CLI resolves --vault ahead of the environment without persisting either ov
   const file = path.join(home, "prefs", "config.json");
   const explicit = path.join(home, "explicit"), saved = path.join(home, "saved");
   const env = { ...process.env, HOME: home, USERPROFILE: home,
-    AGY_IRIS_CONFIG: file, AGY_IRIS_VAULT: path.join(home, "env") };
+    IRIS_CONFIG: file, IRIS_VAULT: path.join(home, "env") };
   const preference = JSON.stringify({ schemaVersion: 1, revision: 3, locale: "en", hoverDwellMs: 0, vaultDir: saved });
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, preference);
@@ -32,7 +32,7 @@ test("CLI resolves --vault ahead of the environment without persisting either ov
   fs.writeFileSync(ref, PNG.sync.write(new PNG({ width: 1, height: 1 })));
   const inspect = async (...args) => JSON.parse(await runNode(home, [CLI_PATH, "inspect", ref, ...args], undefined, env));
   assert.equal((await inspect("--vault", explicit)).vaultDir, explicit);
-  assert.equal((await inspect()).vaultDir, env.AGY_IRIS_VAULT);
+  assert.equal((await inspect()).vaultDir, env.IRIS_VAULT);
   assert.equal(fs.existsSync(saved), false);
   assert.equal(fs.readFileSync(file, "utf8"), preference);
 });
@@ -87,7 +87,7 @@ test("overview CLI: explicit layouts, overlap units, precision and structured pa
   const ref = path.join(tmp, "strip.png");
   fs.writeFileSync(ref, PNG.sync.write(new PNG({ width: 10, height: 4473 })));
   const args = [CLI_PATH, "overview", ref, "--vault", vault, "--max-side", "256"];
-  const env = { ...process.env, AGY_IRIS_MAX_CROPS: "32" };
+  const env = { ...process.env, IRIS_MAX_CROPS: "32" };
   const stderr = path.join(tmp, "stderr");
   const reject = flags => {
     const fd = fs.openSync(stderr, "w");
@@ -280,7 +280,7 @@ function commandFixture(t, maxCrops = 120, nodeArgs = []) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-iris-cli-boundary-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const vaultDir = path.join(tmp, "vault");
-  const env = { ...process.env, AGY_IRIS_VAULT: vaultDir, AGY_IRIS_MAX_CROPS: String(maxCrops) };
+  const env = { ...process.env, IRIS_VAULT: vaultDir, IRIS_MAX_CROPS: String(maxCrops) };
   const execute = (entry, args) => {
     const files = ["stdout", "stderr"].map(name => path.join(tmp, name));
     const fds = files.map(file => fs.openSync(file, "w"));
@@ -308,19 +308,17 @@ function commandFixture(t, maxCrops = 120, nodeArgs = []) {
 }
 
 // Run the real parser, config, vault, log and process exit path without
-// consulting the host's legacy vault or reading/replacing a live clipboard.
+// reading/replacing a live clipboard.
 function clipFixture(t) {
   const fixture = commandFixture(t);
   const { tmp, env, execute } = fixture;
   env.HOME = env.USERPROFILE = tmp;
-  env.AGY_IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
+  env.IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
   const entry = path.join(tmp, "clip.mjs");
   fs.writeFileSync(entry, `
     import fs from "node:fs";
     import { main } from ${JSON.stringify(new URL("../src/cli.mjs", import.meta.url).href)};
     import { ClipboardError } from ${JSON.stringify(new URL("../src/clipboard.mjs", import.meta.url).href)};
-    const { lstatSync } = fs;
-    fs.lstatSync = (file, ...args) => file === "D:\\\\agy-iris-vault" ? undefined : lstatSync(file, ...args);
     const { captured, failCopy } = JSON.parse(process.env.CLIP_FIXTURE);
     const calls = { reads: 0, cleaned: 0, writes: [] };
     await main(process.argv.slice(2), {
@@ -363,16 +361,16 @@ test("CLI clip defaults, flag scopes and counts reject invalid input before inge
   assert.throws(() => runClip({}, capture(3), { overview: true }), /at most 3/);
 });
 
-test("CLI clip captures before config adoption and logs read failures only in initialized vaults", t => {
+test("CLI clip captures before config resolution and logs read failures only in initialized vaults", t => {
   const { clip, vaultDir, env, png } = clipFixture(t);
   const empty = clip(null, ["--copy"]);
   assert.deepEqual([empty.status, empty.out, empty.err.code, empty.writes], [1, "", "CLIPBOARD_EMPTY", []]);
   assert.equal(fs.existsSync(vaultDir), false);
-  delete env.AGY_IRIS_VAULT;
+  delete env.IRIS_VAULT;
   assert.equal(clip(null).err.code, "CLIPBOARD_EMPTY");
-  assert.equal(fs.existsSync(path.join(env.HOME, ".agy-iris-vault")), false);
-  assert.equal(fs.existsSync(path.dirname(env.AGY_IRIS_CONFIG)), false);
-  env.AGY_IRIS_VAULT = vaultDir;
+  assert.equal(fs.existsSync(path.join(env.HOME, ".iris-vault")), false);
+  assert.equal(fs.existsSync(path.dirname(env.IRIS_CONFIG)), false);
+  env.IRIS_VAULT = vaultDir;
 
   const vault = new IrisVault(vaultDir);
   const filePath = png("init", 12);
@@ -380,8 +378,8 @@ test("CLI clip captures before config adoption and logs read failures only in in
   assert.equal(clip(null, ["--format=path"]).err.code, "CLIPBOARD_EMPTY");
   const [event] = readOperations(vault).items;
   assert.deepEqual([event.event, event.ok, event.code, event.source], ["clip", false, "CLIPBOARD_EMPTY", "cli"]);
-  fs.mkdirSync(path.dirname(env.AGY_IRIS_CONFIG));
-  fs.writeFileSync(env.AGY_IRIS_CONFIG, "{");
+  fs.mkdirSync(path.dirname(env.IRIS_CONFIG));
+  fs.writeFileSync(env.IRIS_CONFIG, "{");
   assert.equal(clip(null).err.code, "CLIPBOARD_EMPTY");
   assert.equal(clip({ kind: "image", filePath }).err.code, "CONFIG_INVALID");
 });
@@ -483,8 +481,8 @@ test("CLI clip copy failures leave a committed archive, nonzero exit and exact s
 
 test("CLI verify diagnoses configured roots without creating a vault or bypassing config boundaries", t => {
   const { tmp, vaultDir, env, spawn } = commandFixture(t);
-  delete env.AGY_IRIS_VAULT;
-  const config = env.AGY_IRIS_CONFIG = path.join(tmp, "prefs.json");
+  delete env.IRIS_VAULT;
+  const config = env.IRIS_CONFIG = path.join(tmp, "prefs.json");
   const doc = { schemaVersion: 1, revision: 1, vaultDir, locale: "auto", hoverDwellMs: 400 };
   fs.writeFileSync(config, JSON.stringify(doc));
   function verify(code) {
@@ -626,19 +624,17 @@ test("CLI rejects sheet paths, mixed selection modes and crop-only flags without
   ]) assert.throws(() => parseArgs(args), args.join(" "));
 });
 
-test("CLI verify, index and note reads never lock, log, adopt or replay pending edits", t => {
+test("CLI verify, index and note reads never lock, log or replay pending edits", t => {
   const { tmp, vaultDir, png, spawn, env } = commandFixture(t, 120, ["--import", "./read-only.mjs"]);
   const vault = new IrisVault(vaultDir);
   const file = png("pending", 12);
   const { sha256, notePath } = vault.ingestFile(file, { conversationId: "C" });
-  const config = env.AGY_IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
+  const config = env.IRIS_CONFIG = path.join(tmp, "prefs", "config.json");
   env.HOME = env.USERPROFILE = tmp;
   // Detect even swallowed log failures and locks created then immediately released.
-  // Model an absent legacy directory on Windows without probing the host.
   fs.writeFileSync(path.join(tmp, "read-only.mjs"), `
     import fs from "node:fs";
-    const { lstatSync, openSync } = fs;
-    fs.lstatSync = (file, ...args) => file === "D:\\\\agy-iris-vault" ? undefined : lstatSync(file, ...args);
+    const { openSync } = fs;
     const deny = () => process.exit(86);
     for (const op of ["mkdirSync", "rmdirSync", "renameSync", "linkSync", "unlinkSync",
       "writeFileSync", "appendFileSync", "truncateSync", "rmSync", "utimesSync"]) fs[op] = deny;
@@ -672,26 +668,26 @@ test("CLI verify, index and note reads never lock, log, adopt or replay pending 
   assert.deepEqual([vault.indexPath, notePath].map(p => fs.readFileSync(p)), before);
   for (const p of [vault.lockPath, vault.logsDir, config]) assert.equal(fs.existsSync(p), false);
 
-  delete env.AGY_IRIS_VAULT;
+  delete env.IRIS_VAULT;
   assert.equal(spawn("index").out.totalItems, 0);
   assert.equal(spawn("note", file, "--read").status, 1);
   assert.equal(fs.existsSync(path.dirname(config)), false);
-  assert.equal(fs.existsSync(path.join(tmp, ".agy-iris-vault")), false);
+  assert.equal(fs.existsSync(path.join(tmp, ".iris-vault")), false);
 });
 
 test("read-only CLI index and note still reject missing or malformed configured vaults", t => {
   const { tmp, vaultDir, env, spawn } = commandFixture(t);
-  delete env.AGY_IRIS_VAULT;
-  env.AGY_IRIS_CONFIG = path.join(tmp, "prefs.json");
+  delete env.IRIS_VAULT;
+  env.IRIS_CONFIG = path.join(tmp, "prefs.json");
   const doc = JSON.stringify({ schemaVersion: 1, revision: 1, vaultDir, locale: "auto", hoverDwellMs: 400 });
-  fs.writeFileSync(env.AGY_IRIS_CONFIG, doc);
+  fs.writeFileSync(env.IRIS_CONFIG, doc);
   const check = () => {
     for (const args of [["index"], ["note", "deadbeef", "--read"]]) {
       const { status, err } = spawn(...args);
       assert.equal(status, 1);
       assert.equal(err.code, "VAULT_INVALID");
     }
-    assert.equal(fs.readFileSync(env.AGY_IRIS_CONFIG, "utf8"), doc);
+    assert.equal(fs.readFileSync(env.IRIS_CONFIG, "utf8"), doc);
   };
   check();
   assert.equal(fs.existsSync(vaultDir), false);
@@ -813,11 +809,11 @@ test("CLI preserves path whitespace, full JSON and nonzero exits on partial arch
 
 test("CLI and MCP expose identical late CACHE_BUSY diagnostics; retry by SHA never re-ingests", t => {
   const { tmp, vaultDir, spawn, png } = commandFixture(t, 1);
-  const previous = process.env.AGY_IRIS_MAX_CROPS;
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  const previous = process.env.IRIS_MAX_CROPS;
+  process.env.IRIS_MAX_CROPS = "1";
   t.after(() => {
-    if (previous === undefined) delete process.env.AGY_IRIS_MAX_CROPS;
-    else process.env.AGY_IRIS_MAX_CROPS = previous;
+    if (previous === undefined) delete process.env.IRIS_MAX_CROPS;
+    else process.env.IRIS_MAX_CROPS = previous;
   });
   const other = path.join(tmp, "second-vault");
   const warm = png("warm", 120);

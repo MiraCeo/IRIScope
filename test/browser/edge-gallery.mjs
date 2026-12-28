@@ -23,10 +23,11 @@ console.log(out);
 
 // Synthetic MCP host and generated fixtures only. Use the shipped script,
 // CSP, iframe transport, decoders and layout without opening any local file.
-function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true, matrix = false, provenance,
+function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true, matrix = false, provenance, cold,
   historyROI, historyClear, sent, model, metadataOnly, emptyVault, emptyThread, markRegions }) {
   const frame = document.createElement("iframe");
   frame.style = "position:fixed;inset:0;width:100%;height:100%;border:none";
+  if (cold) frame.style.width = frame.style.height = "0px";
   const colors = ["#2b628c", "#267e7a", "#df9852", "#9d685f", "#667ac6"];
   if (matrix) colors[1] = "#fff";
   const thumbs = colors.map((color, i) => {
@@ -71,8 +72,11 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
     Object.assign(images[11], filename("Map.png"));
     window.warm = [];
   } else if (aux && innerWidth === 360) images[0].originalNames = ["长".repeat(246) + ".png"];
+  const client = cold ? "codex" : "agy";
+  const hostNode = { kind: "client", group: "clients", client, nameKey: "client", nodeId: "host-node",
+    covers: images.slice(0, 4), count: images.length, activity: date, current: true };
   const folders = images.slice(0, 24).map((it, i) => ({
-    kind: "conversation", group: "conversations", nodeId: "node-" + i, name: it.title,
+    kind: "conversation", client, group: "conversations", nodeId: "node-" + i, name: it.title,
     conversationId: String(i).padStart(8, "0") + "-1234-4123-8888-e1e210abcdef", shortId: "id-" + i,
     covers: images.slice(i, i + i % 4 + 1), count: i + 3, activity: date, current: !i,
   }));
@@ -93,18 +97,22 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
   window.conversation = provenance?.source.conversationId ?? "A";
   if (provenance) images[0].sha256 = provenance.sha256;
   window.failures = [];
+  window.order = [];
   addEventListener("message", ({ data, source: from }) => {
     const { id, method, params } = data;
-    if (from !== frame.contentWindow || id === undefined) return;
+    if (from !== frame.contentWindow) return;
+    if (cold) window.order.push(params?.name ?? method);
+    if (id === undefined) return;
     const reply = result => from.postMessage({ jsonrpc: "2.0", id, result }, "*");
     const ok = (data, meta) => reply({ content: [], structuredContent: { ok: true, data },
-      _meta: { "antigravity.google/conversation_id": window.conversation, "agy-iris/vault": "fixture", ...meta } });
+      _meta: { "iris/client": client, [cold ? "openai/conversation_id" : "antigravity.google/conversation_id"]: window.conversation,
+        "agy-iris/vault": "fixture", ...meta } });
     if (method === "ui/initialize") {
       window.version = params.appInfo.version;
       return reply({
         protocolVersion: params.protocolVersion, hostInfo: { name: "offline", version: "1" },
-        hostCapabilities: { serverTools: {}, ...(aux && { updateModelContext: {} }) },
-        hostContext: { theme: dark ? "dark" : "light", locale },
+        hostCapabilities: { serverTools: {}, ...(aux && !cold && { updateModelContext: {} }) },
+        hostContext: { theme: dark ? "dark" : "light", locale, ...(cold && { displayMode: "fullscreen" }) },
       });
     }
     if (method === "ui/update-model-context") {
@@ -122,7 +130,8 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
     const a = params.arguments;
     switch (params.name) {
       case "iris_app_open": return ok({ conversationId: window.conversation, version: mismatch ? "older" : window.version,
-        vaultEpoch: 1, settingsRevision: settings.revision, capabilities: { settings: true } },
+        hostClient: client, ...(cold && { surface: "aux_pane" }),
+        vaultEpoch: 1, settingsRevision: settings.revision, capabilities: { settings: true, fileView: !cold } },
         { "agy-iris/governance": { aliases: 1, cacheClear: 1, metadata: 1, ...(canDelete && { delete: 1 }),
           ...(historyClear && { historyClear }) },
           ...(matrix && { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1, "agy-iris/crop-gen": 1 }) });
@@ -209,18 +218,19 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
           Object.assign(album[2], { format: "gif", browserPreviewEligible: true });
         }
         const scoped = a.scope === "conversation";
+        const atRoot = !scoped && !a.nodeId;
         const data = {
-          items: emptyVault || a.query === "empty" || scoped && (!window.conversation || window.emptyThread) ? [] : a.view === "folders" ? folders :
+          items: emptyVault || a.query === "empty" || scoped && (!window.conversation || window.emptyThread) ? [] :
+            a.view === "folders" ? atRoot && !a.query ? [hostNode] : folders :
             a.groupBy ? album.slice(0, 48) : images,
           nextOffset: null, conversationScoped: scoped && !!window.conversation, aliasRevision: 1,
-          breadcrumbs: [{ kind: "root", nodeId: "root" }, ...folders.filter(folder => folder.nodeId === a.nodeId)],
-          groupCounts: { projects: 0, conversations: 24, unlinked: 0 },
+          breadcrumbs: [{ kind: "root", nodeId: "root" }, ...(atRoot ? [] : [hostNode]), ...folders.filter(folder => folder.nodeId === a.nodeId)],
+          groupCounts: { clients: +atRoot, conversations: atRoot ? 0 : 24, unlinked: 0 },
         };
-        if (provenance && a.nodeId) {
+        if (provenance && a.nodeId && a.nodeId !== hostNode.nodeId) {
           const { source, first, more, unlinked } = provenance;
           if (a.nodeId === unlinked) data.breadcrumbs.push(
-            { kind: "project", nodeId: "p".repeat(24), name: "Offline project" },
-            { kind: "unlinked", nodeId: unlinked, nameKey: "unlinked" });
+            { kind: "unlinked", client, nodeId: unlinked, nameKey: "unlinked" });
           else {
             const thread = [source, first, more].find(item => item.nodeId === a.nodeId);
             if (!thread) window.failures.push(a.nodeId);
@@ -238,7 +248,9 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
         }
         const total = data.items.length;
         if (a.limit === 1) data.items = data.items.slice(0, 1);
-        return ok({ ...data, total });
+        if (cold === "layout-first" && calls.list === 1) window.releaseList = () => ok({ ...data, total });
+        else ok({ ...data, total });
+        return;
       }
       case "iris_app_image": {
         window.imageCalls++;
@@ -257,9 +269,12 @@ function host({ source, aux, dark, mismatch, locale = "zh-CN", canDelete = true,
           return;
         }
         const base64 = thumbs[parseInt(a.sha256, 16) % thumbs.length], bytes = atob(base64).length;
-        return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
+        const send = () => ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes, eof: true, mimeType: "image/png",
           renderedSize: { width: 320, height: 180 }, scale: { p: 1, q: focus && a.sha256 === images[0].sha256 ? 12 : 2 },
           exifOrientation: a.sha256 === images[0].sha256 && window.lastList.groupBy ? 6 : 1 });
+        if (cold === "layout-first" && a.tier === "preview") window.releasePreview = send;
+        else send();
+        return;
       }
       case "iris_app_detail": {
         if (window.holdDetail) { window.reading = true; return; }
@@ -323,6 +338,14 @@ async function closeOffline(context) {
 }
 
 const openCard = tile => tile.locator(".tile-open").dblclick();
+async function openHost(f) {
+  const host = f.locator('.folder[data-id="host-node"]');
+  assert.equal(await host.locator(".tile-title").textContent(), "Antigravity");
+  assert.equal(await host.locator(".alias-rename").count(), 0);
+  await openCard(host);
+  await f.locator(".folder-thread").first().waitFor({ state: "attached" });
+  assert.equal(await f.locator("#crumbs [aria-current]").textContent(), "Antigravity");
+}
 async function toggleQueue(tile) {
   await tile.hover();
   await tile.locator(".tile-queue").click();
@@ -360,7 +383,7 @@ async function noOverflow(f, selectors) {
 const provenance = {
   sha256: "abcdef0123456789".repeat(4),
   source: { conversationId: "ceafd100-18a0-42f1-abcd-e1e210abcdef", nodeId: "s".repeat(24), alias: "LongAlias".repeat(7),
-    client: "fixture", originalName: "source.png", recordedAt: "2026-12-24T08:00:00Z" },
+    client: "agy", originalName: "source.png", recordedAt: "2026-12-24T08:00:00Z" },
   first: { conversationId: "ceafd101-18a0-42f1-abcd-e1e210abcdef", nodeId: "f".repeat(24) },
   more: { conversationId: "ceafd102-18a0-42f1-abcd-e1e210abcdef", nodeId: "m".repeat(24) },
   legacy: "ceafd103-18a0-42f1-abcd-e1e210abcdef", unlinked: "u".repeat(24),
@@ -535,11 +558,11 @@ async function checkProvenance(aux, locale, dark) {
     await jump(sessions.last().locator(".viewer-folder"), provenance.more.nodeId, "Review");
     await open(1);
     const unlinked = f.locator("details .viewer-folder");
-    assert.equal(await unlinked.innerText(), zh ? "未关联对话" : "Unlinked local images");
+    assert.equal(await unlinked.innerText(), zh ? "未关联对话" : "Unlinked");
     assert.equal(await sessions.locator(".viewer-folder").count(), 1);
     assert.equal(await f.locator("#viewer .copy-id, #viewer button button").count(), 0);
     await jump(unlinked, provenance.unlinked, zh ? "未关联对话的本地图片" : "Unlinked local images");
-    assert.ok((await f.textContent("#crumbs")).includes("Offline project"));
+    assert.ok((await f.textContent("#crumbs")).includes("Antigravity"));
     assert.deepEqual(await page.evaluate(() => window.failures), []);
     assert.deepEqual(errors, []);
     report.provenance.push({ tag, widths, sends });
@@ -570,6 +593,12 @@ async function checkTouch({ aux, locale, canDelete, tag }) {
     const f = page.frameLocator("iframe");
     await f.locator(".tile").first().waitFor();
     if (aux) await f.locator("#up").tap();
+    else {
+      const hostTile = f.locator('.folder[data-id="host-node"] .tile-open');
+      await hostTile.tap();
+      await hostTile.tap();
+    }
+    await f.locator(".folder-thread").first().waitFor({ state: "attached" });
     const folder = f.locator("[data-layout=grid] .folder").first();
     await folder.waitFor();
     assert.ok(await folder.evaluate(el => !el.matches(":hover,:focus-within")));
@@ -918,7 +947,7 @@ async function checkMatrix({ aux, locale, canDelete, tag }) {
       await first.waitFor();
       await resize();
       await f.click("#up");
-    }
+    } else await openHost(f);
     await f.waitForSelector(".folder");
     await sweep("folders");
     await selectCard(page, f.locator(".folder").first());
@@ -1079,7 +1108,10 @@ async function checkDesktop(aux) {
     await page.frameLocator("iframe").locator(".tile").first().waitFor();
     const f = page.frames()[1], tiles = f.locator("#images .tile:not(.folder)"), first = tiles.first();
     const paint = () => f.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-    if (!aux) await openCard(f.locator(".folder").first());
+    if (!aux) {
+      await openHost(f);
+      await openCard(f.locator(".folder").first());
+    }
     await first.waitFor();
     const metric = first.locator(".tile-info"), title = first.locator(".tile-title");
     assert.equal(await metric.textContent(), "12/26 00:19:49");
@@ -1205,7 +1237,7 @@ async function check(width, height, aux) {
   const checkAlbum = async () => {
     assert.deepEqual(await f.locator("#scope button").allTextContents(), ["文件夹", "总览"]);
     assert.equal(await f.isVisible("#home"), aux);
-    assert.equal(await f.textContent("#crumbs"), aux ? "资料库›当前对话" : "资料库");
+    assert.equal(await f.textContent("#crumbs"), aux ? "资料库›Antigravity›当前对话" : "资料库");
     assert.ok(await f.evaluate(() => {
       const address = document.getElementById("address"), style = getComputedStyle(address);
       return style.backgroundColor !== "rgba(0, 0, 0, 0)" && parseFloat(style.borderRadius) >= 6 &&
@@ -1387,7 +1419,7 @@ async function check(width, height, aux) {
       await f.waitForSelector(id ? "#empty strong:text('当前对话还没有图片')" : "#empty strong:text('尚未关联对话')");
       await paint();
       assert.equal(await f.isVisible("#home"), !!id);
-      assert.equal(await f.textContent("#crumbs"), "资料库›当前对话");
+      assert.equal(await f.textContent("#crumbs"), "资料库›Antigravity›当前对话");
       assert.equal(await page.evaluate(() => window.lastList.scope), "conversation");
       assert.equal(await page.evaluate(() => "nodeId" in window.lastList), false);
       assert.equal(await f.isDisabled("#back"), true);
@@ -1423,6 +1455,13 @@ async function check(width, height, aux) {
     const album = await checkAlbum();
     if (aux && width === 360 && height === 720) await checkEmpty();
     if (aux) await f.click("#up");
+    else {
+      assert.equal(await f.textContent(".group"), "宿主端 1");
+      assert.equal(await f.textContent(".folder-current"), "当前宿主");
+      await openHost(f);
+    }
+    await f.waitForSelector(".folder-thread", { state: "attached" });
+    assert.equal(await f.textContent("#crumbs"), "资料库›Antigravity");
     await f.waitForSelector(".tile-mosaic img");
     await paint();
     const grid = await measure();
@@ -1699,6 +1738,7 @@ async function checkWorkspace(width, height) {
     assert.equal(await page.evaluate(() => window.calls.health + window.calls.logs), 0);
     let before, settingsCalls;
     if (desktop) {
+      await openHost(f);
       await openCard(f.locator(".folder").first());
       await openCard(f.locator(".tile:not(.folder)").first());
       await f.waitForSelector(".viewer-stage img");
@@ -2197,7 +2237,10 @@ async function checkClearAll(page, f, { dark }) {
 }
 
 async function checkToolbar(page, f, { aux }) {
-  if (!aux) await openCard(f.locator(".folder").first());
+  if (!aux) {
+    await openHost(f);
+    await openCard(f.locator(".folder").first());
+  }
   const tile = f.locator("#images .tile:not(.folder)").first();
   await tile.waitFor();
   const query = f.locator("#query"), open = f.locator("#search-open"), close = f.locator("#search-close");
@@ -2315,6 +2358,117 @@ async function checkView(f, current, backend = true) {
 
 async function waitZoom(f, percent) {
   await f.waitForFunction(value => document.querySelector(".viewer-reading").textContent === value, percent);
+}
+
+// Resize the actual host iframe, not just the outer page. The two orders
+// exercise delayed list data and image decode independently of layout.
+async function checkColdMount(cold) {
+  const context = await offlineContext(1280, 937), page = await context.newPage(), errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const observation = { x: 80, y: 40, w: 120, h: 60 };
+  const layoutFirst = cold === "layout-first";
+  try {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(host, { source: html, aux: true, cold, markRegions: [observation] });
+    await page.waitForFunction(() => window.calls.list === 1);
+    const f = page.frames()[1], tile = f.locator(".tile").first();
+    const resize = async (width, height = 937) => {
+      await page.locator("iframe").evaluate((frame, [w, h]) => {
+        frame.style.width = w + "px";
+        frame.style.height = h + "px";
+        return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      }, [width, height]);
+      assert.deepEqual(await f.evaluate(() => [innerWidth, innerHeight]), [width, height]);
+      if (width && height) await f.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    const restore = async () => {
+      await resize(0, 0);
+      await resize(1280);
+    };
+    assert.deepEqual(await page.evaluate(() => window.order.slice(0, 6)), [
+      "ui/initialize", "ui/notifications/initialized", "iris_app_open", "iris_app_settings", "iris_app_consumption", "iris_app_list",
+    ]);
+    assert.equal(await f.getAttribute("body", "data-surface"), "aux_pane");
+    assert.equal(await f.locator("#health > *").count(), 0);
+    if (!layoutFirst) await tile.waitFor({ state: "attached" });
+    await resize(0, 0);
+    await resize(0);
+    await resize(360);
+    if (layoutFirst) await page.evaluate(() => window.releaseList());
+    await tile.locator("img").waitFor();
+    assert.equal(await f.textContent("#crumbs"), "资料库›Codex›当前对话");
+    assert.ok(await f.isVisible("#search-open"));
+    await resize(1280);
+    await restore();
+    assert.ok(await f.isVisible("#query"));
+    assert.ok(await f.locator("body").evaluate(el => el.classList.contains("fixed")));
+    assert.deepEqual(await page.evaluate(() => [window.calls.open, window.calls.list]), [1, 1]);
+
+    // Enter the Viewer programmatically while the iframe is still invisible.
+    await resize(0, 0);
+    await tile.locator(".tile-open").dispatchEvent("dblclick");
+    const stage = f.locator(".viewer-stage"), image = stage.locator("img");
+    await stage.waitFor({ state: "attached" });
+    if (layoutFirst) await page.waitForFunction(() => !!window.releasePreview);
+    else await image.waitFor({ state: "attached" });
+    await resize(0);
+    assert.equal(await f.textContent(".viewer-reading"), "");
+    await resize(360);
+    if (layoutFirst) await page.evaluate(() => window.releasePreview());
+    await image.waitFor();
+    const checkMark = async () => {
+      const [img, mark] = await stage.evaluate(el => ["img", ".viewer-mark"].map(s => el.querySelector(s).getBoundingClientRect().toJSON()));
+      const z = img.width / 640;
+      assert.ok(z > 0 && Number.isFinite(z));
+      for (const k of ["x", "y", "width", "height"]) {
+        const actual = k === "x" || k === "y" ? mark[k] - img[k] : mark[k];
+        assert.ok(Math.abs(actual - observation[k[0]] * z) < .1, cold + " observation " + k + " " + JSON.stringify({ img, mark }));
+      }
+    };
+    await checkMark();
+    await resize(1280);
+    await waitZoom(f, "100%");
+    await checkMark();
+    await f.click('.viewer-toolbar [aria-label="放大"]');
+    await waitZoom(f, "125%");
+    const box = await stage.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 38, y + 24, { steps: 4 });
+    await page.mouse.up();
+    await f.click('.viewer-views [aria-label="框选区域"]');
+    const before = await image.boundingBox();
+    assert.ok(Math.abs(before.x + before.width / 2 - x - 38) < 1);
+    const select = async () => {
+      const x = Math.round(before.x + 300), y = Math.round(before.y + 150);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 100, y + 75, { steps: 5 });
+      await page.mouse.up();
+      const left = Math.floor((x - before.x) / 1.25), top = Math.floor((y - before.y) / 1.25);
+      const w = Math.ceil((x + 100 - before.x) / 1.25) - left, h = Math.ceil((y + 75 - before.y) / 1.25) - top;
+      await f.waitForFunction(text => document.querySelector(".viewer-status").textContent === text,
+        "选区 (" + left + ", " + top + ") · " + w + " × " + h);
+      await f.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    await select();
+    const outline = await f.locator(".viewer-outline").boundingBox();
+    await resize(0, 0);
+    await stage.dispatchEvent("wheel", { deltaY: -240 });
+    await resize(1280);
+    await waitZoom(f, "125%");
+    assert.deepEqual(await image.boundingBox(), before);
+    assert.deepEqual(await f.locator(".viewer-outline").boundingBox(), outline);
+    await checkMark();
+    await select();
+    assert.deepEqual(await page.evaluate(() => window.failures), []);
+    assert.deepEqual(errors, []);
+    report.release.push({ tag: "cold-mount-" + cold });
+    console.log("Codex cold mount", cold, "Gallery + Viewer, observation, ROI and pan/zoom");
+  } catch (error) {
+    console.error(cold, errors, await page.evaluate(() => [window.order.slice(0, 12), window.failures]));
+    throw error;
+  } finally { await closeOffline(context); }
 }
 
 async function checkCanvas(page, f) {
@@ -3137,6 +3291,7 @@ async function checkHealthLogs(page, f, { locale }) {
 }
 
 try {
+  for (const cold of ["data-first", "layout-first"]) await checkColdMount(cold);
   for (const aux of [false, true]) {
     await checkRelease("toolbar-" + (aux ? "aux" : "global"),
       { aux, locale: aux ? "en-US" : "zh-CN", width: 1440, matrix: true }, checkToolbar);

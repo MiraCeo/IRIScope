@@ -4,7 +4,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { createAliasEditor } from "../app/governance.mjs";
 import { setLocale } from "../app/i18n.mjs";
 import { createViewer } from "../app/viewer.mjs";
-import { dom, find, fire, image, mountApp, project, root, thread, unlinked } from "./app-fixture.mjs";
+import { dom, find, fire, image, mountApp, hostFolder, root, thread, unlinked } from "./app-fixture.mjs";
 
 const rename = node => find(node, "btn icon-only alias-rename");
 const save = dialog => find(dialog, "btn primary alias-save");
@@ -20,7 +20,7 @@ test("direct folder rename uses the same issued conversation and revision checks
     writes.push([name, args]);
     return args;
   }, null, () => {});
-  for (const item of [project, unlinked, { kind: "current" }, { ...thread, nodeId: undefined }]) {
+  for (const item of [hostFolder, unlinked, { kind: "current" }, { ...thread, nodeId: undefined }]) {
     editor.edit(item, 1);
   }
   for (const rev of [undefined, -1, "1"]) editor.edit(thread, rev);
@@ -50,8 +50,8 @@ async function mount(t, aliases) {
         const data = result.structuredContent.data;
         const item = { ...thread, alias: state.label, name: state.label || thread.name };
         data.aliasRevision = state.revision;
-        if (args.nodeId === project.nodeId) data.items = [item, unlinked];
-        if (args.nodeId === thread.nodeId) data.breadcrumbs = [root, project, item];
+        if (args.nodeId === hostFolder.nodeId) data.items = [item, unlinked];
+        if (args.nodeId === thread.nodeId) data.breadcrumbs = [root, hostFolder, item];
       }
       if (name !== "iris_app_manage") return result;
       writes.push(args);
@@ -77,7 +77,7 @@ async function mount(t, aliases) {
     }
     return el;
   });
-  assert.equal(rename(mounted.n.images), undefined, "project nodes are not renameable");
+  assert.equal(rename(mounted.n.images), undefined, "host nodes are not renameable");
   await openCard(mounted.n);
   return { ...mounted, state, writes, dialog: () => dialog };
 }
@@ -218,7 +218,7 @@ test("source and review controls isolate literal IDs, with or without aliases an
     copyPath: (...args) => copies.push(args), onOpenFolder: (...args) => jumps.push(args),
     call: async () => ({ ...image, image, sources: [row], observations: [row], obsTotal: 1 }) });
   for (const alias of [undefined, "设置"]) for (const nodeId of [token, undefined]) {
-    row = { conversationId: id, alias, nodeId, text: "Inspect", level: "overview" };
+    row = { client: "codex", conversationId: id, alias, nodeId, text: "Inspect", level: "overview" };
     await viewer.open(image.sha256);
     const review = find(panel, "viewer-review"), card = find(review, "viewer-card");
     assert.equal(card.tagName, "BUTTON");
@@ -239,7 +239,7 @@ test("source and review controls isolate literal IDs, with or without aliases an
       if (link) {
         link.onclick();
         const [target, signal] = jumps.pop();
-        assert.deepEqual(target, { kind: "conversation", nodeId, conversationId: id, name: alias ?? id });
+        assert.deepEqual(target, { kind: "conversation", client: "codex", nodeId, conversationId: id, name: alias ?? id });
         assert.equal(signal.aborted, false);
       }
     }
@@ -265,13 +265,18 @@ test("unbound rows use only the image's unlinked token, including with zero sour
     const aside = find(panel, "viewer-info");
     for (const section of [find(aside, "viewer-review"), aside.querySelector("details")]) {
       const link = find(section, "viewer-folder");
-      assert.equal(link.children.at(-1).textContent, "Unlinked local images");
+      assert.equal(link.children.at(-1).textContent, "Unlinked");
       link.onclick();
-      assert.deepEqual(jumps.pop(), { kind: "unlinked", nodeId: unlinkedNodeId });
+      assert.deepEqual(jumps.pop(), { kind: "unlinked", client: undefined, nodeId: unlinkedNodeId });
     }
     assert.equal(find(panel, "copy-id"), undefined);
     assert.equal(find(find(aside, "viewer-card"), "viewer-folder"), undefined);
   }
+  delete data.unlinkedNodeId;
+  data.sources = [{ client: "codex", nodeId: unlinkedNodeId }];
+  await viewer.open(image.sha256);
+  find(panel, "viewer-folder").onclick();
+  assert.deepEqual(jumps.pop(), { kind: "unlinked", client: "codex", nodeId: unlinkedNodeId });
   viewer.close();
 });
 
@@ -293,6 +298,6 @@ test("compact observation with server-issued nodeId and omitted oversized conver
   assert.equal(find(review, "copy-id"), undefined);
   assert.equal(find(review.children[0], "viewer-folder"), undefined);
   link.onclick();
-  assert.deepEqual(jumps.pop(), { kind: "conversation", nodeId: compactToken, nameKey: "untitled" });
+  assert.deepEqual(jumps.pop(), { kind: "conversation", client: undefined, nodeId: compactToken, nameKey: "untitled" });
   viewer.close();
 });

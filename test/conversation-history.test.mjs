@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { previewVault, resolveConfig } from "../src/config.mjs";
 import {
-  HISTORY_FILE, MAX_CLEARED_CONVERSATIONS, MAX_HISTORY_BYTES, MAX_HISTORY_CONVERSATIONS,
+  getHistoryConversation, historySessionKey, HISTORY_FILE, MAX_CLEARED_CONVERSATIONS, MAX_HISTORY_BYTES, MAX_HISTORY_CONVERSATIONS,
   MAX_HISTORY_PER_CONVERSATION, appendConversationHistoryLocked, clearConversationHistoryLocked,
   effectiveClearEpoch, historyIdentity, purgeShaFromHistoryLocked, readClearEpoch,
   readConversationHistory,
@@ -74,7 +74,7 @@ test("corruption warns without poisoning the CAS; only explicit clear-all may re
 
 test("selection and verification reject links and directories, while an active vault can still read CAS data", t => {
   const { home, root, file, vault, read, append, clear, ingest } = fixture(t);
-  const id = ingest(), opts = { home, env: {}, adopt: false, legacyDir: path.join(home, "legacy") };
+  const id = ingest(), opts = { home, env: {} };
   const outside = path.join(home, "outside");
   fs.mkdirSync(outside);
   const target = path.join(outside, "external.json");
@@ -187,28 +187,28 @@ test("one durable write merges batches by SHA and ROI with stable ties, pure poi
   assert.equal(publish.mock.callCount(), 1);
   const entries = [item(1, 9), item(2, 9), item(2, 9, roi)];
   assert.deepEqual(result, { ok: true, changed: true, revision: 1, persisted: [
-    { conversationId: id, items: entries }, { conversationId: "__proto__", items: [item(2, 8)] },
+    { client: "agy", conversationId: id, items: entries }, { client: "agy", conversationId: "__proto__", items: [item(2, 8)] },
   ] });
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), JSON.parse(doc({ conversations: [
     { conversationId: id, updatedAt: 9, entries }, { conversationId: "__proto__", updatedAt: 8, entries: [item(2, 8)] },
   ] })));
   append([batch(id, [item(1, 4), item(2, 10)])]);
-  assert.deepEqual(read().conversations.get(id).entries, [item(2, 10), item(1, 9), item(2, 9, roi)]);
+  assert.deepEqual(getHistoryConversation(read(), id).entries, [item(2, 10), item(1, 9), item(2, 9, roi)]);
   assert.deepEqual(purge(sha(2)), { changed: true, removedEntries: 3, removedConversations: 1, revision: 3 });
-  assert.deepEqual([...read().conversations.values()], [{ conversationId: id, updatedAt: 9, entries: [item(1, 9)] }]);
+  assert.deepEqual([...read().conversations.values()], [{ client: "agy", conversationId: id, updatedAt: 9, entries: [item(1, 9)] }]);
 });
 
 test("64-pointer limit keeps newest distinct entries; the 256-conversation LRU uses updatedAt then ID", t => {
   const { append, read } = fixture(t);
   const entries = Array.from({ length: 66 }, (_, i) => item(i)).reverse();
   const { persisted } = append([batch("old", [...entries, item(65, 1)])]);
-  assert.deepEqual(persisted, [{ conversationId: "old", items: entries.slice(0, 64) }]);
-  assert.deepEqual(read().conversations.get("old").entries, entries.slice(0, 64));
+  assert.deepEqual(persisted, [{ client: "agy", conversationId: "old", items: entries.slice(0, 64) }]);
+  assert.deepEqual(getHistoryConversation(read(), "old").entries, entries.slice(0, 64));
   const batches = Array.from({ length: 255 }, (_, i) => batch(String(i).padStart(3, "0"), [item(1, 100)]));
   append(batches.reverse());
   assert.equal(read().conversations.size, 256);
   append([batch("old", [item(1, 200)]), batch("new", [item(2, 150)])]);
-  const keys = [...read().conversations.keys()];
+  const keys = [...read().conversations.values()].map(row => row.conversationId);
   assert.equal(keys.length, 256);
   assert.deepEqual(keys.slice(0, 4), ["old", "new", "000", "001"]);
   assert.equal(keys.at(-1), "253");
@@ -225,7 +225,7 @@ test("every clear rotates the epoch, including on a missing file, without distur
   assert.equal(readClearEpoch(root, "b"), 0);
   const first = append([batch("a", [item(1)]), batch("b", [item(2)]), batch("a", [item(3), item(4)], 1)]);
   assert.equal(first.revision, 2);
-  assert.deepEqual(read().conversations.get("a").entries, [item(4), item(3)]);
+  assert.deepEqual(getHistoryConversation(read(), "a").entries, [item(4), item(3)]);
   assert.deepEqual(clear("current", "a"), {
     ok: true, action: "clearHistory", scope: "current", changed: true, clearedEntries: 2, clearedConversations: 1, revision: 3,
   });
@@ -233,7 +233,7 @@ test("every clear rotates the epoch, including on a missing file, without distur
   const before = historyIdentity(root);
   assert.deepEqual(append([batch("a", [item(1)], 1)]), { ok: true, changed: false, revision: 3, persisted: [] });
   assert.equal(historyIdentity(root), before);
-  assert.deepEqual([...read().conversations.keys()], ["b"]);
+  assert.deepEqual([...read().conversations.values()].map(row => row.conversationId), ["b"]);
   append([batch("a", [item(1), item(3)], 2)]);
   assert.deepEqual(clear("all"), {
     ok: true, action: "clearHistory", scope: "all", changed: true, clearedEntries: 3, clearedConversations: 2, revision: 5,
@@ -254,11 +254,11 @@ test("evicting the oldest of 513 clear markers raises the global floor and canno
   clear("current", "extra");
   const disk = read();
   assert.equal(disk.clearedConversations.size, 512);
-  assert.equal(disk.clearedConversations.has("0"), false);
+  assert.equal(disk.clearedConversations.has(historySessionKey("agy", "0")), false);
   assert.equal(disk.clearAllEpoch, 1);
   assert.equal(effectiveClearEpoch(disk, "extra"), 513);
   assert.equal(effectiveClearEpoch(disk, "1"), 2);
   assert.equal(append([batch("0", [item(1)])]).changed, false);
   assert.equal(append([batch("0", [item(2)], 1)]).changed, true);
-  assert.deepEqual(read().conversations.get("0").entries, [item(2)]);
+  assert.deepEqual(getHistoryConversation(read(), "0").entries, [item(2)]);
 });

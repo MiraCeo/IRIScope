@@ -162,7 +162,7 @@ test("inspect: strip threshold excludes ruler margins; forced decode failures ke
   assert.equal(unsupported.overviewPath, undefined);
   assert.equal(unsupported.overviewError, undefined);
   assert.ok(fs.existsSync(forced.overviewPath));
-  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "1024";
+  process.env.IRIS_OVERVIEW_MAX_SIDE = "1024";
   const [threshold, below] = inspect([png("three", 2100, 700), png("below", 2100, 701)]);
   assert.equal(threshold.isLongStrip, true);
   assert.equal(below.isLongStrip, false);
@@ -170,11 +170,11 @@ test("inspect: strip threshold excludes ruler margins; forced decode failures ke
 
 test("fold differentiates scaled pages and page limits; crop keeps user boxes exact", t => {
   const { png, inspect } = fixture(t);
-  process.env.AGY_IRIS_OVERVIEW_MAX_SIDE = "512";
+  process.env.IRIS_OVERVIEW_MAX_SIDE = "512";
   const [scaled] = inspect([png("scaled", 530, 3900)]);
   assert.equal(scaled.pagesPixelExact, false);
   assert.match(scaled.recommendation, /never verified-1:1.*\(scaled\)\./);
-  process.env.AGY_IRIS_MAX_CROPS = "1";
+  process.env.IRIS_MAX_CROPS = "1";
   const [limited] = inspect([scaled.sha256]);
   assert.equal(limited.bandsOmitted, true);
   assert.match(limited.recommendation, /never verified-1:1\. Page limit exceeded\./);
@@ -326,7 +326,7 @@ test("Stdio MCP: real entrypoint, negotiated session, batches, errors, provenanc
     tool(14, "iris_inspect", { paths: Array(20).fill(sha) }),
   ];
   const output = await runNode(tmp, [ENTRY_PATH], input.map(m => JSON.stringify(m)).join("\r\n") + "\n", {
-    ...process.env, AGY_IRIS_VAULT: path.join(tmp, "vault"),
+    ...process.env, IRIS_VAULT: path.join(tmp, "vault"),
   });
   // No stray stdout, including replies to notifications. Each line must be one JSON value.
   const replies = output.trimEnd().split(/\r?\n/).map(line => JSON.parse(line));

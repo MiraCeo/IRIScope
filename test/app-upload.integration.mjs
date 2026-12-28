@@ -48,7 +48,7 @@ test("G03: recovery in another process defers behind a normal live vault owner a
   vault.withLock(() => {
     const owner = fs.readdirSync(vault.lockPath);
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", peer, vault.root, uploadId], {
-      env: { ...process.env, AGY_IRIS_VAULT: vault.root }, windowsHide: true, stdio: "inherit", timeout: 10_000,
+      env: { ...process.env, IRIS_VAULT: vault.root }, windowsHide: true, stdio: "inherit", timeout: 10_000,
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0);

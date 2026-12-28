@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { readAliases } from "../src/conversation-aliases.mjs";
+import { aliasKey, getAlias, readAliases } from "../src/conversation-aliases.mjs";
 import { previewVault } from "../src/config.mjs";
 import { readOperations } from "../src/operation-log.mjs";
 import { IrisVault } from "../src/vault.mjs";
@@ -10,6 +10,12 @@ import { runNode } from "./run-node.mjs";
 import {
   read, all, missing, doc, rename, write, fingerprint, thread, manual, fixture, folders,
 } from "./fixtures/conversation-aliases-fixtures.mjs";
+
+async function hostFolders(list, client = "agy") {
+  const root = await list(folders);
+  const host = root.items.find(row => row.kind === "client" && row.client === client);
+  return { ...folders, nodeId: host.nodeId };
+}
 
 test("inclusive 8192-entry and 4 MiB limits are enforced both on read and on the serialized write", t => {
   const { vault, file } = fixture(t);
@@ -45,15 +51,12 @@ test("folder and breadcrumb alias precedence preserves node IDs, projects, short
   const { list, call, failure } = session();
   const root = await list(folders);
   assert.equal(root.aliasRevision, 0);
-  const p = root.items.find(i => i.kind === "project");
-  const single = root.items.find(i => i.conversationId === thread);
-  assert.equal(single.name, "AI fallback");
-  const inside = { ...folders, nodeId: p.nodeId };
-  const pc = (await list(inside)).items[0];
+  const inside = await hostFolders(list);
+  const pc = (await list(inside)).items.find(row => row.conversationId === thread);
   assert.equal(pc.name, "Manual title");
   const prior = await list({ ...all, nodeId: pc.nodeId });
-  assert.equal(prior.conversationTotal, 3);
-  const whole = prior.conversationNodeId;
+  assert.equal(prior.total, 3);
+  const whole = pc.nodeId;
   assert.ok(!fs.existsSync(file));
   const renameFile = fs.renameSync;
   const spy = t.mock.method(fs, "renameSync", (from, to) => {
@@ -66,44 +69,47 @@ test("folder and breadcrumb alias precedence preserves node IDs, projects, short
   const receipt = await call("manage", rename(pc.nodeId, "  " + manual + " "), '"\\长'.repeat(50000));
   assert.deepEqual(receipt, { ok: true, action: "setAlias", nodeId: pc.nodeId, label: manual, aliasRevision: 1, changed: true });
   assert.ok(spy.mock.calls.some(c => c.arguments[1] === file));
-  assert.deepEqual([...readAliases(vault.root).entries], [[thread, manual]]);
+  assert.deepEqual([...readAliases(vault.root).entries], [[aliasKey("agy", thread), manual]]);
   assert.deepEqual(await failure("list", { ...folders, snapshotId: root.snapshotId }), { code: "SNAPSHOT_EXPIRED" });
-  const updated = await list(folders);
+  const updated = await list(inside);
   assert.equal(updated.aliasRevision, 1);
-  assert.deepEqual(updated.items.find(i => i.nodeId === single.nodeId), { ...single, name: manual, alias: manual });
+  assert.deepEqual(updated.items.find(i => i.nodeId === whole), { ...pc, name: manual, alias: manual });
   assert.equal(updated.items.find(i => i.conversationId === thread.toLowerCase()).name, "design-4.png");
-  assert.deepEqual((await list(inside)).items[0], { ...pc, name: manual, alias: manual });
+  assert.equal((await list({ ...inside, project: "P" })).items[0].count, 2);
   const [match] = (await list({ ...folders, query: "private-alias" })).items;
   assert.equal(match.nodeId, whole);
   assert.equal(match.count, 3);
   assert.equal(match.name, manual);
-  assert.equal((await list({ ...inside, query: thread })).items[0].name, manual);
-  for (const [nodeId, expected] of [[pc.nodeId, [a, b]], [whole, [standalone, a, b]], [single.nodeId, [standalone]]]) {
-    const page = await list({ ...all, nodeId });
+  assert.equal((await list({ ...inside, query: thread })).items.find(i => i.nodeId === whole).name, manual);
+  for (const [project, expected] of [["P", [a, b]], [undefined, [standalone, a, b]]]) {
+    const nodeId = whole;
+    const page = await list({ ...all, nodeId, ...(project && { project }) });
     assert.deepEqual(new Set(page.items.map(i => i.sha256)), new Set(expected));
     assert.equal(page.aliasRevision, 1);
-    assert.deepEqual(page.breadcrumbs.at(-1), { kind: "conversation", nodeId, name: manual, alias: manual });
+    assert.deepEqual(page.breadcrumbs.at(-1), { kind: "conversation", client: "agy", nodeId, name: manual, alias: manual });
   }
   assert.deepEqual(await failure("manage", rename(whole, manual)), { code: "ALIAS_CONFLICT", aliasRevision: 1 });
-  assert.equal((await call("manage", rename(single.nodeId, manual, 1))).changed, false);
-  assert.equal((await list({ ...folders, snapshotId: updated.snapshotId })).aliasRevision, 1);
+  assert.equal((await call("manage", rename(whole, manual, 1))).changed, false);
+  assert.equal((await list({ ...inside, snapshotId: updated.snapshotId })).aliasRevision, 1);
   assert.equal((await call("manage", rename(whole, "", 1))).aliasRevision, 2);
-  assert.deepEqual((await list(inside)).items[0], pc);
+  assert.deepEqual((await list(inside)).items.find(row => row.nodeId === whole), pc);
   assert.equal((await list({ ...folders, query: manual })).total, 0);
 });
 
 test("only a live conversation node issued for this physical vault authorizes setAlias; never use the host as fallback", async t => {
-  const { file, vault, other, ingest, session } = fixture(t);
+  const { appResource, file, vault, other, ingest, session } = fixture(t);
   const sha = ingest(1, { conversationId: thread });
   ingest(2, { project: "P" });
   ingest(3);
   ingest(4, { conversationId: thread }, "other.png", other);
   const { list, app, failure } = session();
-  const nodes = (await list(folders)).items;
+  const inside = await hostFolders(list);
+  const nodes = (await list(inside)).items;
   const conversation = nodes.find(n => n.kind === "conversation");
-  const foreign = (await session(other).list(folders)).items[0];
-  assert.deepEqual(nodes.map(n => n.kind), ["project", "conversation", "unlinked"]);
-  for (const nodeId of [nodes[0].nodeId, nodes[2].nodeId, "q".repeat(24), foreign.nodeId]) {
+  const peerList = session(other).list;
+  const foreign = (await peerList(await hostFolders(peerList))).items[0];
+  assert.deepEqual(nodes.map(n => n.kind), ["conversation", "unlinked"]);
+  for (const nodeId of [inside.nodeId, nodes[1].nodeId, "q".repeat(24), foreign.nodeId]) {
     assert.deepEqual(await failure("manage", rename(nodeId, manual)), { code: "INVALID_ALIAS_NODE" });
   }
   const args = rename(conversation.nodeId, manual);
@@ -111,10 +117,10 @@ test("only a live conversation node issued for this physical vault authorizes se
     assert.equal((await app("manage", { ...args, ...extra })).error.code, -32602);
   }
   assert.deepEqual(await failure("manage", { ...args, vaultEpoch: 2 }), { code: "VAULT_CHANGED" });
-  process.env.IRIS_APP_HTML = "external.html";
+  appResource.file = "external.html";
   assert.equal((await app("open", {})).result._meta["agy-iris/governance"].aliases, 0);
   assert.deepEqual(await failure("manage", args), { code: "GOVERNANCE_DISABLED" });
-  delete process.env.IRIS_APP_HTML;
+  delete appResource.file;
   const note = vault.loadNoteDoc(sha);
   note.sources[0].conversationId = "replacement";
   vault.withLock(() => vault.saveNoteDoc(note));
@@ -128,13 +134,16 @@ test("reopening a conversation after its representative moved refreshes the memb
   const lead = ingest(1, { conversationId: thread, userTitle: "Initial representative" });
   const remaining = ingest(2, { conversationId: thread });
   const { list, call } = session();
-  const [node] = (await list(folders)).items;
+  const [node] = (await list(await hostFolders(list))).items;
   assert.equal(node.covers[0].sha256, lead);
-  vault.updateMeta(lead, { project: "New project" });
+  const moved = vault.loadNoteDoc(lead);
+  moved.sources[0].conversationId = "other";
+  vault.withLock(() => vault.saveNoteDoc(moved));
+  vault.rebuildIndex();
   const page = await list({ ...all, nodeId: node.nodeId });
   assert.deepEqual(page.items.map(i => i.sha256), [remaining]);
   await call("manage", rename(node.nodeId, manual, page.aliasRevision));
-  assert.equal(readAliases(vault.root).entries.get(thread), manual);
+  assert.equal(getAlias(readAliases(vault.root), thread), manual);
 });
 
 test("a legacy conversation ID larger than a frame cannot strand a detail page or become a misleading partial ID", async t => {
@@ -161,7 +170,7 @@ test("detail labels are App-only; neither iris_index, notes, operations nor rebu
   const noteFile = vault.absPath(vault.noteRelPath(sha256));
   const before = [read(vault.indexPath), read(noteFile)];
   const { list, call, failure, rpc } = session();
-  const nodes = (await list(folders)).items;
+  const nodes = (await list(await hostFolders(list))).items;
   const id = cid => nodes.find(n => n.conversationId === cid).nodeId;
   await call("manage", rename(id(thread), manual));
   await call("manage", rename(id("__proto__"), "private verification", 1));
@@ -207,7 +216,8 @@ test("an external alias-only commit expires cached pages and updates dates, sear
   const { vault, ingest, session, home, env } = fixture(t);
   ingest(1, { conversationId: thread }, "image.png");
   const { list, failure, call } = session();
-  const first = await list(folders);
+  const inside = await hostFolders(list);
+  const first = await list(inside);
   const [{ nameKey, nodeId }] = first.items;
   assert.equal(nameKey, "dated");
   const page = await list({ ...all, nodeId });
@@ -215,7 +225,7 @@ test("an external alias-only commit expires cached pages and updates dates, sear
   const child = [
     'import { IrisVault } from "' + new URL("../src/vault.mjs", import.meta.url).href + '";',
     'import { setConversationAliasLocked } from "' + new URL("../src/conversation-aliases.mjs", import.meta.url).href + '";',
-    "const v = new IrisVault(process.env.AGY_IRIS_VAULT);",
+    "const v = new IrisVault(process.env.IRIS_VAULT);",
     "v.withLock(() => setConversationAliasLocked(v.root, " + JSON.stringify({
       conversationId: thread, expectedAliasRevision: 0, label: manual,
     }) + "));",
@@ -223,8 +233,8 @@ test("an external alias-only commit expires cached pages and updates dates, sear
   await runNode(home, ["--input-type=module", "-"], child, env);
   assert.equal(read(vault.indexPath), index);
   assert.equal((await failure("list", { ...all, nodeId, snapshotId: page.snapshotId })).code, "SNAPSHOT_EXPIRED");
-  assert.equal((await failure("list", { ...folders, snapshotId: first.snapshotId })).code, "SNAPSHOT_EXPIRED");
-  const current = await list(folders);
+  assert.equal((await failure("list", { ...inside, snapshotId: first.snapshotId })).code, "SNAPSHOT_EXPIRED");
+  const current = await list(inside);
   assert.equal(current.items[0].name, manual);
   assert.equal(current.items[0].nameKey, undefined);
   assert.equal(current.items[0].nodeId, nodeId);
@@ -232,7 +242,7 @@ test("an external alias-only commit expires cached pages and updates dates, sear
   assert.equal((await list({ ...folders, query: manual })).total, 1);
   assert.deepEqual(await failure("manage", rename(nodeId, "clobber")), { code: "ALIAS_CONFLICT", aliasRevision: 1 });
   await call("manage", rename(nodeId, "", 1));
-  assert.equal((await list(folders)).items[0].nameKey, "dated");
+  assert.equal((await list(inside)).items[0].nameKey, "dated");
 });
 
 test("corrupt aliases fall back to automatic names, warn in CLI and zero-write App verify, and survive rebuild", async t => {
@@ -243,10 +253,11 @@ test("corrupt aliases fall back to automatic names, warn in CLI and zero-write A
   assert.equal((await audit()).ok, true);
   assert.equal(fs.existsSync(file), false);
   write(vault, thread, manual);
-  assert.equal((await list(folders)).items[0].name, manual);
+  const inside = await hostFolders(list);
+  assert.equal((await list(inside)).items[0].name, manual);
   fs.writeFileSync(file, "{truncated");
   const before = fingerprint(file);
-  const page = await list(folders);
+  const page = await list(inside);
   assert.equal(page.aliasRevision, 0);
   assert.equal(page.items[0].name, "Automatic name");
   assert.equal((await call("detail", { sha256 })).sources[0].alias, undefined);
@@ -281,7 +292,7 @@ test("linked companions are never followed by reads, writes, selection or verifi
   const { home, file, vault, ingest, opts, other, session } = fixture(t);
   ingest(1, { conversationId: thread });
   const { list, call, failure } = session();
-  const [{ nodeId }] = (await list(folders)).items;
+  const [{ nodeId }] = (await list(await hostFolders(list))).items;
   const outside = path.join(home, "external");
   fs.mkdirSync(outside);
   const target = path.join(outside, "external.json");

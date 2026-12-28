@@ -19,17 +19,14 @@ const privateText = "PRIVATE-METADATA-🔒";
 // Exercise negotiated tools and model receipts on the same disposable vault.
 function fixture(t, meta = {}) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-manual-")));
-  const html = process.env.IRIS_APP_HTML;
-  delete process.env.IRIS_APP_HTML;
+  const appResource = {};
   t.after(() => {
-    if (html === undefined) delete process.env.IRIS_APP_HTML;
-    else process.env.IRIS_APP_HTML = html;
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
   const vault = new IrisVault(path.join(home, "vault"));
   const configPath = path.join(home, "preferences", "config.json");
-  const configOptions = { home, env: {}, configPath, vaultDir: vault.root, legacyDir: path.join(home, "legacy") };
-  const { handlePayload: run, close } = createMcpHandler({ configOptions });
+  const configOptions = { home, env: {}, configPath, vaultDir: vault.root };
+  const { handlePayload: run, close } = createMcpHandler({ appResource, configOptions });
   t.after(close);
   let id = 0;
   run({ jsonrpc: "2.0", method: "initialize", id: ++id, params: {
@@ -67,7 +64,7 @@ function fixture(t, meta = {}) {
     assert.equal(frame.result.isError, false);
     return JSON.parse(frame.result.content[0].text);
   }
-  return { vault, configPath, sha256, file, note, revision, request, patch, detail, app, list, model, rpc, ingest };
+  return { appResource, vault, configPath, sha256, file, note, revision, request, patch, detail, app, list, model, rpc, ingest };
 }
 
 test("manual replacement and clear preserve the entire non-editable note, original and index statistics", async t => {
@@ -246,7 +243,7 @@ test("explicit ownership even for identical AI text blocks only the supplied sum
 });
 
 test("full SHA only, no local import; epoch, override and lock ordering fence the real App handler", async t => {
-  const { vault, app, file, sha256, configPath, request, patch, revision } = fixture(t);
+  const { appResource, vault, app, file, sha256, configPath, request, patch, revision } = fixture(t);
   const before = revision();
   const args = request({ summary: "Manual" });
   for (const key of ["resolveRef", "findRef", "updateMeta", "probeLocalFile"]) {
@@ -261,11 +258,11 @@ test("full SHA only, no local import; epoch, override and lock ordering fence th
   assert.equal(await code({ ...args, sha256: "0".repeat(64) }), "IMAGE_NOT_FOUND");
   assert.equal(await code({ ...args, vaultEpoch: 2 }), "VAULT_CHANGED");
   const capabilities = async () => (await app("open", {})).result._meta["agy-iris/governance"];
-  process.env.IRIS_APP_HTML = path.join(vault.root, "override.html");
+  appResource.file = path.join(vault.root, "override.html");
   assert.equal((await capabilities()).metadata, 0);
   assert.equal(await code(args), "GOVERNANCE_DISABLED");
   assert.equal(revision(), before);
-  delete process.env.IRIS_APP_HTML;
+  delete appResource.file;
   assert.equal((await capabilities()).metadata, 1);
   const commit = IrisVault.prototype.commitLocked;
   let locked = false;
@@ -347,11 +344,11 @@ test("real metadata.patch logs contain only the verified short ref, never draft 
   ]);
 });
 
-test("fresh Explorer and Overview pages distinguish missing nodes from empty filtered results after a move", async t => {
+test("project edits preserve the host and session paths even when the previous project filter becomes empty", async t => {
   const { list, patch, ingest, sha256 } = fixture(t, { conversationId: "thread", project: "Team", tags: ["cold"] });
   const second = ingest(2, { project: "team" });
-  const project = (await list(folders)).items.find(row => row.name === "Team");
-  const folder = { ...folders, nodeId: project.nodeId };
+  const host = (await list(folders)).items.find(row => row.client === "agy");
+  const folder = { ...folders, nodeId: host.nodeId };
   const thread = (await list(folder)).items[0];
   const intersection = { ...all, nodeId: thread.nodeId };
   const album = { ...all, groupBy: "project" };
@@ -366,12 +363,13 @@ test("fresh Explorer and Overview pages distinguish missing nodes from empty fil
   assert.equal((await list({ ...album, query: "updated" })).items[0].title, "Updated");
   assert.equal((await list({ ...intersection, tag: "WARM" })).items[0].title, "Updated");
   await patch({ projects: ["team"] });
-  for (const args of [folder, intersection, { ...all, nodeId: project.nodeId, query: "updated" }]) {
-    const missing = await list(args);
-    assert.equal(missing.nodeMissing, true);
-    assert.equal(missing.items.length, 0);
+  for (const args of [folder, intersection, { ...all, nodeId: host.nodeId, query: "updated" }]) {
+    const empty = await list({ ...args, project: "Team" });
+    assert.equal(empty.nodeMissing, undefined);
+    assert.equal(empty.items.length, 0);
+    assert.ok((await list({ ...args, project: "team" })).items.length);
   }
-  assert.deepEqual((await list(folders)).items.map(row => [row.name, row.count]), [["team", 2]]);
+  assert.deepEqual((await list(folders)).items.map(row => [row.name, row.count]), [["Antigravity", 2]]);
   assert.deepEqual(new Set((await list(album)).items.map(row => row.sha256)), new Set([sha256, second]));
 });
 

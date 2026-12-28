@@ -19,7 +19,7 @@ const foreground = new Set();
 const activeUnlocks = new Set(), unlockBarriers = new Map();
 const lockDiagnostics = [];
 const ttl = 60_000, capacity = 16;
-const enabled = () => process.env.AGY_IRIS_PREWARM !== "0";
+const enabled = () => process.env.IRIS_PREWARM !== "0";
 const generation = config => [physicalKey(config.configPath), config.vaultEpoch, config.overridden];
 const keyOf = (config, source, { name, width, height }, { cropGen, deleteGen }) =>
   JSON.stringify([config.physicalKey, ...generation(config), cropGen, deleteGen, name, width, height, source]);

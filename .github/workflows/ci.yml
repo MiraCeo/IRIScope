@@ -96,8 +96,8 @@ jobs:
             ...process.env,
             HOME: root,
             USERPROFILE: root,
-            AGY_IRIS_CONFIG: join(root, "config", "config.json"),
-            AGY_IRIS_VAULT: join(root, "vault"),
+            IRIS_CONFIG: join(root, "config", "config.json"),
+            IRIS_VAULT: join(root, "vault"),
           };
           const run = (args) => {
             const res = spawnSync(process.execPath, args, { env, stdio: "inherit" });

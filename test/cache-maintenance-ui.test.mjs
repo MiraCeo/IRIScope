@@ -178,7 +178,7 @@ for (const [vaultSource, zh, en] of [
     assert.equal(n["vault-blocked"].hidden, true);
     assert.equal(n["vault-dir"].readOnly, vaultOverridden);
     if (vaultOverridden) {
-      assert.match(n["vault-override"].textContent, vaultSource === "env" ? /AGY_IRIS_VAULT/ : /launch argument/);
+      assert.match(n["vault-override"].textContent, vaultSource === "env" ? /IRIS_VAULT/ : /launch argument/);
       assert.equal(n["vault-preview"].disabled, true);
       assert.equal(n["vault-switch"].disabled, true);
       await n["vault-preview"].onclick();

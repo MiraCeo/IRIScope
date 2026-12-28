@@ -25,8 +25,7 @@ export function body(frame, error = false) {
 export function fixture(t, scan = {}, tracker = new CropEvidenceTracker()) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-mcp-sheet-")));
   const vault = new IrisVault(path.join(dir, "vault"));
-  const configOptions = { home: dir, vaultDir: vault.root, configPath: path.join(dir, "prefs", "config.json"),
-    legacyDir: path.join(dir, "legacy"), env: {} };
+  const configOptions = { home: dir, vaultDir: vault.root, configPath: path.join(dir, "prefs", "config.json"), env: {} };
   const records = tracker && t.mock.method(tracker, "record");
   const sheetQueries = new SheetQueries({ scan: { now: () => 0, ...scan } });
   const { handlePayload: run, close } = createMcpHandler({ configOptions, sheetQueries, evidenceTracker: tracker });

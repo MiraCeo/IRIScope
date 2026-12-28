@@ -1,5 +1,6 @@
 // Volatile evidence of delivered original pixels, independent of consumption
 // watermarks. Nothing here reads a file, renders an image or writes a log.
+import { normalizeClient } from "./vault-schema.mjs";
 import { DeliveryFence } from "./consumption.mjs";
 
 const ttl = 15 * 60 * 1000;
@@ -8,7 +9,7 @@ const perKey = 128, globalLimit = 4096;
 function key(binding) {
   if (!binding) return;
   const { sessionKey, physicalVaultKey, conversationId, sha256, sourceIdentity } = binding;
-  const parts = [sessionKey, physicalVaultKey, conversationId, sha256, sourceIdentity];
+  const parts = [sessionKey, physicalVaultKey, normalizeClient(binding.client), conversationId, sha256, sourceIdentity];
   if (parts.every(part => typeof part === "string" && part.trim())) return JSON.stringify(parts);
 }
 

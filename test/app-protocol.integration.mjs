@@ -17,9 +17,9 @@ import { rpc, tool, init, ready, app, size, session, setup } from "./fixtures/ap
 
 test("prewarm reports positional terminal states for singles and packed images, including duplicate entries", async t => {
   const { vault, ingest } = setup(t);
-  const old = process.env.AGY_IRIS_PREWARM;
-  process.env.AGY_IRIS_PREWARM = "1";
-  t.after(() => { if (old === undefined) delete process.env.AGY_IRIS_PREWARM; else process.env.AGY_IRIS_PREWARM = old; });
+  const old = process.env.IRIS_PREWARM;
+  process.env.IRIS_PREWARM = "1";
+  t.after(() => { if (old === undefined) delete process.env.IRIS_PREWARM; else process.env.IRIS_PREWARM = old; });
   const { handlePayload: run, closePrewarm } = createMcpHandler({ queueRead: () => assert.fail("read slot") });
   t.after(closePrewarm);
   run(init()); run(ready);

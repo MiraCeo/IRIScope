@@ -111,7 +111,7 @@ export function governanceHandler(handlers, action) {
 }
 
 export function GOVERNANCE_CAPABILITIES(handlers) {
-  const has = action => !process.env.IRIS_APP_HTML && !!governanceHandler(handlers, action);
+  const has = action => !!governanceHandler(handlers, action);
   return {
     aliases: Number(has("setAlias")), metadata: Number(has("patchMetadata")),
     delete: Number(has("previewDelete") && has("confirmDelete")), cacheClear: Number(has("clearCache")),

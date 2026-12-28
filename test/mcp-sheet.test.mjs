@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
 import { consumption } from "../src/consumption.mjs";
-import { readConversationHistory } from "../src/conversation-history.mjs";
+import { getHistoryConversation, readConversationHistory } from "../src/conversation-history.mjs";
 import { bumpGenerationLocked } from "../src/governance.mjs";
 import { executeTool, serializeSheet } from "../src/mcp-server.mjs";
 import { SHEET_GRIDS } from "../src/sheet.mjs";
@@ -72,8 +72,8 @@ test("only confirmed refs + pack credit each distinct full image once for the ho
   assert.deepEqual(markers(filter), [null, null]);
   const disk = readConversationHistory(vault.root);
   assert.equal(disk.revision, 1);
-  assert.deepEqual([...disk.conversations.keys()], [host]);
-  const entries = disk.conversations.get(host).entries;
+  assert.deepEqual([...disk.conversations.values()].map(row => row.conversationId), [host]);
+  const entries = getHistoryConversation(disk, host).entries;
   assert.deepEqual(entries.map(({ sha256, region }) => ({ sha256, region })),
     expected.sort((x, y) => x.sha256.localeCompare(y.sha256)));
   for (const [i, item] of [a, b].entries()) {
@@ -97,7 +97,7 @@ test("refs + pack pins consumption independently of optional crop evidence", asy
   const [first, second] = consumption.query(vault.physicalKey, host, [a, b]).consumed;
   assert.ok(first > 0);
   assert.equal(second, null);
-  assert.deepEqual(readConversationHistory(vault.root).conversations.get(host).entries.map(e => e.sha256), [a.sha256]);
+  assert.deepEqual(getHistoryConversation(readConversationHistory(vault.root), host).entries.map(e => e.sha256), [a.sha256]);
 });
 
 test("pack checks each pinned source identity, recovery and deletion generation at confirmation", async t => {
@@ -112,7 +112,7 @@ test("pack checks each pinned source identity, recovery and deletion generation 
   const before = markers();
   assert.equal(before[0], null);
   assert.ok(before[1] > 0);
-  assert.deepEqual(readConversationHistory(vault.root).conversations.get(host).entries.map(it => it.sha256), [b.sha256]);
+  assert.deepEqual(getHistoryConversation(readConversationHistory(vault.root), host).entries.map(it => it.sha256), [b.sha256]);
 
   const recovering = stage(args, host);
   const refresh = IrisVault.refreshOutputGroups;
@@ -146,7 +146,7 @@ test("direct-only pack is credited without managed paths and only with a current
   const [first, second] = consumption.query(vault.physicalKey, host, [a, b]).consumed;
   assert.ok(first > 0);
   assert.equal(second, null);
-  assert.deepEqual(readConversationHistory(vault.root).conversations.get(host).entries.map(it => it.sha256), [a.sha256]);
+  assert.deepEqual(getHistoryConversation(readConversationHistory(vault.root), host).entries.map(it => it.sha256), [a.sha256]);
   assert.equal(records.mock.callCount(), 0);
 });
 
@@ -178,7 +178,7 @@ test("only managed sheet PNGs participate in output review; expiry has no single
   const [first, second, third] = markers();
   assert.ok(first > 0 && second === first);
   assert.equal(third, null);
-  assert.equal(readConversationHistory(vault.root).conversations.get(host).entries.length, 2);
+  assert.equal(getHistoryConversation(readConversationHistory(vault.root), host).entries.length, 2);
 });
 
 test("sheet logs report only reviewed cache diagnostics, never refs, paths, titles or conversation filters", async t => {

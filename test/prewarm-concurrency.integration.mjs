@@ -71,9 +71,9 @@ function fixture(t, maxCrops = 120, bytes = smallPng) {
   const home = fs.realpathSync.native(tmp);
   const a = path.join(home, "A"), b = path.join(home, "B"), file = path.join(home, "in.png");
   const configPath = path.join(home, "prefs", "config.json");
-  const options = { home, configPath, legacyDir: path.join(home, "legacy"), env: {} };
-  for (const [key, value] of Object.entries({ AGY_IRIS_PREWARM: "1", AGY_IRIS_MAX_CROPS: String(maxCrops),
-    AGY_IRIS_OVERVIEW_MAX_SIDE: "1000", AGY_IRIS_CONFIG: configPath, AGY_IRIS_VAULT: a })) {
+  const options = { home, configPath, env: {} };
+  for (const [key, value] of Object.entries({ IRIS_PREWARM: "1", IRIS_MAX_CROPS: String(maxCrops),
+    IRIS_OVERVIEW_MAX_SIDE: "1000", IRIS_CONFIG: configPath, IRIS_VAULT: a })) {
     const old = process.env[key];
     process.env[key] = value;
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
@@ -306,7 +306,7 @@ for (const stage of ["beforeStart", "nextIndex"]) {
         t.mock.method(IrisVault.prototype, "publishCold", function(...args) {
           const result = publishCold.apply(this, args);
           // Stop dispatch after the first publish but keep the old flight's finally pending.
-          if (reason === "disabled") process.env.AGY_IRIS_PREWARM = "0";
+          if (reason === "disabled") process.env.IRIS_PREWARM = "0";
           else full = true;
           published.release(result.published);
           return { ...result, pendingUnlock: unlock.promise, lockPath: this.lockPath };
@@ -315,7 +315,7 @@ for (const stage of ["beforeStart", "nextIndex"]) {
         let replacement;
         try {
           assert.equal(await published.promise, true);
-          process.env.AGY_IRIS_PREWARM = "1";
+          process.env.IRIS_PREWARM = "1";
           full = false;
           const next = gate(t);
           await f.replace([f.item(secondTile)], 1, randomUUID());
@@ -751,7 +751,7 @@ for (const lockTarget of ["vault", "config"]) {
   test("P1-01: 7 transient unlock EBUSY failures on " + lockTarget + " lock recover asynchronously without stranding Settings", async t => {
     resetPrewarmDiagnostics();
     const f = fixture(t);
-    delete process.env.AGY_IRIS_VAULT;
+    delete process.env.IRIS_VAULT;
     const target = lockTarget === "vault" ? f.vault.lockPath : f.configPath + ".lock";
     const injected = injectUnlockFailure(t, target, 7);
     const result = await f.watch([f.item()]);
@@ -1008,7 +1008,7 @@ test("R2-P2-06: vault async unlock recovery does not mask permanent config lock 
 test("R3-P1-02: single transient EBUSY on initial lock identity lstat or pre-release owner check recovers cleanly", async t => {
   resetPrewarmDiagnostics();
   const f = fixture(t);
-  delete process.env.AGY_IRIS_VAULT;
+  delete process.env.IRIS_VAULT;
   const realLstat = fs.lstatSync;
   let injected = false;
   const mock = t.mock.method(fs, "lstatSync", (p, opts) => {
@@ -1095,7 +1095,7 @@ const unlockScenarios = [
     assert.ok(elapsed < 3000, `expected fast async unlock + cache hit, took ${elapsed}ms`);
   }],
   ["R3-P1-01: two independent flights and Settings share the async unlock barrier (zero 10s starvation)", async (t, f, hold) => {
-    delete process.env.AGY_IRIS_VAULT;
+    delete process.env.IRIS_VAULT;
     const boxes = [box(1, 5), box(11, 7)];
     const resume = await hold(boxes[0]);
     await f.replace([f.item(boxes[1])], 1, randomUUID());
@@ -1135,7 +1135,7 @@ const unlockScenarios = [
     const cfg2 = path.join(home2, "prefs", "config.json");
     fs.mkdirSync(path.dirname(cfg2));
     fs.writeFileSync(cfg2, JSON.stringify({ schemaVersion: 1, vaultDir: vB, revision: 1, locale: "auto", hoverDwellMs: 400 }));
-    const opts2 = { home: home2, configPath: cfg2, legacyDir: path.join(home2, "legacy"), env: {} };
+    const opts2 = { home: home2, configPath: cfg2, env: {} };
     const h2 = createMcpHandler({ configOptions: opts2 });
     t.after(h2.close);
     h2.handlePayload(init); h2.handlePayload(ready);
@@ -1156,7 +1156,7 @@ const unlockScenarios = [
     assert.equal(Object.keys(new IrisVault(vC).loadIndexRaw().items).length, 0);
   }],
   ["R5-P1-01: configured default vault binds read-only during config.json.lock async unlock and never redirects to a switched vault", async (t, f, hold) => {
-    delete process.env.AGY_IRIS_VAULT;
+    delete process.env.IRIS_VAULT;
     const freshFile = path.join(path.dirname(f.file), "r5-p1-01.png");
     const png = new PNG({ width: 120, height: 80 });
     png.data.fill(77);
@@ -1206,7 +1206,7 @@ const unlockScenarios = [
     assert.match(r2.result.content[0].text, /CURSOR_EXPIRED/);
   }],
   ["R6-P1-02: ingest_begin omitting optional vaultEpoch during vault unlock is rejected with VAULT_CHANGED if vault switches", async (t, f, hold) => {
-    delete process.env.AGY_IRIS_VAULT;
+    delete process.env.IRIS_VAULT;
     const resume = await hold();
     await resume();
     // Submit ingest_begin WITHOUT vaultEpoch while Vault A's lock is asynchronously unlocking,

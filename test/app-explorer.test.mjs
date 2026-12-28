@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
 import test from "node:test";
-import { root, project, thread, unlinked, image, find, rows, dom, mountApp, fire, selectCard, openCard, toggleQueue } from "./app-fixture.mjs";
+import { root, hostFolder, thread, unlinked, image, find, rows, dom, mountApp, fire, selectCard, openCard, toggleQueue } from "./app-fixture.mjs";
 import { createGallery } from "../app/explorer.mjs";
 import { createEdits } from "../app/edits.mjs";
 
@@ -32,21 +32,21 @@ const alt = async key => {
   return event.defaultPrevented;
 };
 
-test("aux opens virtual CURRENT, never infers a project and keeps the issued current intersection separate", async t => {
+test("aux opens virtual CURRENT with an issued host parent, distinct from an issued conversation", async t => {
   let hasImages = false, linked = true;
   const same = { ...thread, current: true };
   const { nodes: n, calls, gallery } = setup(t, args => {
     if (args.scope === "conversation") return rows(hasImages ? [image] : [], {
-      conversationScoped: linked, breadcrumbs: [root],
+      conversationScoped: linked, breadcrumbs: [root, hostFolder],
     });
-    if (args.nodeId === "pc") return rows([image], { breadcrumbs: [root, project, same] });
-    return args.nodeId === "p" ? rows([same], { breadcrumbs: [root, project] }) : rows([project]);
+    if (args.nodeId === "pc") return rows([image], { breadcrumbs: [root, hostFolder, same] });
+    return args.nodeId === "p" ? rows([same], { breadcrumbs: [root, hostFolder] }) : rows([hostFolder]);
   }, { aux: true, hasConversation: () => linked });
   await gallery.refresh();
   assert.equal(n.folders.attributes["aria-pressed"], "true");
   assert.equal(n.overview.attributes["aria-pressed"], "false");
   assert.equal(n.conversation, undefined);
-  assert.equal(pathText(n), "资料库›当前对话");
+  assert.equal(pathText(n), "资料库›Antigravity›当前对话");
   assert.equal(n.crumbs.firstChild.firstChild.tagName, "SPAN");
   assert.equal(n.crumbs.firstChild.title, "资料库");
   assert.equal(n.home.hidden, false);
@@ -59,9 +59,12 @@ test("aux opens virtual CURRENT, never infers a project and keeps the issued cur
   assert.equal(calls.length, 1, "the active node and tab are inert");
   hasImages = true;
   await gallery.refresh();
-  assert.equal(pathText(n), "资料库›当前对话");
+  assert.equal(pathText(n), "资料库›Antigravity›当前对话");
   assert.equal(n.empty.hidden, true);
   assert.ok(calls.every(a => a.scope === "conversation" && a.view === "images" && !("nodeId" in a)));
+  await n.up.onclick();
+  assert.equal(pathText(n), "资料库›Antigravity");
+  assert.equal(calls.at(-1).nodeId, hostFolder.nodeId);
   await n.up.onclick();
   assert.equal(pathText(n), "资料库");
   assert.equal(n.up.disabled, true);
@@ -69,10 +72,10 @@ test("aux opens virtual CURRENT, never infers a project and keeps the issued cur
   const beforeClick = calls.length;
   selectCard(n.images);
   assert.equal(find(n.images, "tile-open").parentNode.dataset.selected, "true");
-  assert.equal(calls.length, beforeClick, "a single click selects without entering the project");
+  assert.equal(calls.length, beforeClick, "a single click selects without entering the host folder");
   await openCard(n.images);
   await openCard(n.images);
-  assert.equal(pathText(n), "资料库›品牌›样稿");
+  assert.equal(pathText(n), "资料库›Antigravity›样稿");
   assert.equal(calls.at(-1).nodeId, "pc");
   assert.equal(calls.at(-1).scope, "all");
   assert.equal(await alt("ArrowUp"), true);
@@ -82,7 +85,7 @@ test("aux opens virtual CURRENT, never infers a project and keeps the issued cur
   await n.home.onclick();
   assert.equal(n.forward.disabled, true);
   assert.equal(calls.at(-1).scope, "conversation");
-  assert.equal(pathText(n), "资料库›当前对话");
+  assert.equal(pathText(n), "资料库›Antigravity›当前对话");
   await n.crumbs.children[0].onclick();
   assert.equal(pathText(n), "资料库");
   assert.equal(calls.at(-1).nodeId, undefined);
@@ -98,6 +101,30 @@ test("aux opens virtual CURRENT, never infers a project and keeps the issued cur
   assert.equal(calls.at(-1).view, "folders");
   assert.equal(pathText(n), "资料库");
   assert.ok(calls.every(a => a.nodeId !== "current"));
+});
+
+test("before the Current list settles, Up never fabricates a host token; unlinked Current hydrates its parent", async t => {
+  let release;
+  const host = { ...hostFolder, client: "codex", nodeId: "opaque" };
+  const { nodes: n, calls, gallery } = setup(t, args => {
+    if (args.scope !== "conversation") return rows(args.nodeId ? [] : [host]);
+    const result = rows([], { conversationScoped: false, breadcrumbs: [root, host] });
+    if (release) return result;
+    return new Promise(resolve => { release = () => resolve(result); });
+  }, { aux: true, hostClient: "codex" });
+  const loading = gallery.refresh();
+  await tick();
+  assert.equal(pathText(n), "资料库›Codex›当前对话");
+  await n.up.onclick();
+  assert.equal(calls.at(-1).nodeId, undefined);
+  assert.equal(calls.at(-1).view, "folders");
+  release();
+  await loading;
+  assert.equal(pathText(n), "资料库");
+  await n.back.onclick();
+  await n.up.onclick();
+  assert.equal(calls.at(-1).nodeId, host.nodeId);
+  assert.equal(pathText(n), "资料库›Codex");
 });
 
 test("symmetric history keeps layout, alternate, pagination, filters and draft independently of the overview", async t => {
@@ -214,7 +241,7 @@ function jump(gallery, target, scrollTop) {
 }
 const jumpPage = args => rows([image], {
   total: 2, nextOffset: args.offset ? null : 1, snapshotId: args.groupBy ?? args.nodeId ?? "root",
-  breadcrumbs: args.nodeId === unlinked.nodeId ? [root, project, unlinked] : [root, thread],
+  breadcrumbs: args.nodeId === unlinked.nodeId ? [root, hostFolder, unlinked] : [root, thread],
 });
 
 test("Viewer jump uses the saved frame and returns to a private Overview snapshot and its prior folder", async t => {
@@ -234,7 +261,7 @@ test("Viewer jump uses the saved frame and returns to a private Overview snapsho
   assert.equal(calls.length, before + 1, "no old resume or duplicate first read");
   assert.equal(n.gallery.hidden, false);
   assert.equal(n.images.dataset.layout, "list");
-  assert.equal(pathText(n), "资料库›品牌›未关联");
+  assert.equal(pathText(n), "资料库›Antigravity›未关联");
   assert.equal(n["gallery-scroll"].scrollTop, 0);
   assert.equal(n.tag.value + n.query.value, "");
   await n.overview.onclick();
@@ -253,7 +280,7 @@ test("Viewer jump uses the saved frame and returns to a private Overview snapsho
   await n.forward.onclick();
   assert.equal(calls.at(-1).nodeId, unlinked.nodeId);
   await n.up.onclick();
-  assert.equal(calls.at(-1).nodeId, project.nodeId);
+  assert.equal(calls.at(-1).nodeId, hostFolder.nodeId);
 });
 
 for (const invalidate of ["metadataChanged", "recordsDeleted"]) {
@@ -315,8 +342,8 @@ test("missing issued jump walks canonical parents, evicted jump falls back once,
   }, { notify: text => notices.push(text) });
   await gallery.refresh();
   await jump(gallery, unlinked, 12);
-  assert.equal(calls.at(-1).nodeId, project.nodeId);
-  assert.equal(pathText(n), "资料库›品牌");
+  assert.equal(calls.at(-1).nodeId, hostFolder.nodeId);
+  assert.equal(pathText(n), "资料库›Antigravity");
   assert.match(notices.pop(), /文件夹.*不可用/);
   missing = false;
   const start = calls.length;
@@ -435,7 +462,7 @@ test("capture receives scoped scan metadata only for the active read, including 
   const { gallery, nodes: n } = setup(t, args => {
     if (args.query === "fail") throw new Error("offline");
     if (args.searchIn) return new Promise(done => { resolve = done; });
-    return rows(args.query || args.tag || args.nodeId ? [] : [project]);
+    return rows(args.query || args.tag || args.nodeId ? [] : [hostFolder]);
   }, { onHasItems: (has, meta) => seen.push([has, meta]) });
   const scan = { root: true, filtered: false, stopped: false, error: false };
   await gallery.refresh();
@@ -464,14 +491,14 @@ test("UX-P1-01: superseded metadata cannot restore selection or compact state in
   const compact = [];
   const { gallery, nodes: n } = setup(t, args => {
     if (args.nodeId) return rows([]);
-    if (!compact.length) return rows([project]);
+    if (!compact.length) return rows([hostFolder]);
     return new Promise(resolve => { release = resolve; });
   }, { onHasItems: has => compact.push(has) });
   await gallery.refresh();
   selectCard(n.images);
   const pending = gallery.metadataChanged();
   await openCard(n.images);
-  release(rows([project]));
+  release(rows([hostFolder]));
   await pending;
   assert.deepEqual(compact, [true, false]);
   assert.equal(gallery.pointer.getSelectedIds().size, 0);
@@ -614,7 +641,7 @@ test("compact toolbar: deep and filters float at each breakpoint, sort alone sta
 });
 
 test("UX-P1-05: focus leaving facets closes without stealing focus; Escape dismisses only the top layer", async t => {
-  const { gallery, nodes: n } = setup(t, () => rows([project]));
+  const { gallery, nodes: n } = setup(t, () => rows([hostFolder]));
   await gallery.refresh();
   n.facets.append(n.filters);
   n.filters.append(n.tag);
@@ -644,7 +671,7 @@ test("UX-P1-05: focus leaving facets closes without stealing focus; Escape dismi
 });
 
 test("UX-P2: repeated arrows move, repeated commands do not; Cmd navigation and Find leave inputs alone", async t => {
-  const { gallery, nodes: n, calls } = setup(t, a => rows(a.nodeId ? [thread] : [project, thread]));
+  const { gallery, nodes: n, calls } = setup(t, a => rows(a.nodeId ? [thread] : [hostFolder, thread]));
   await gallery.refresh();
   const [a, b] = gallery.pointer.getCards();
   a.tile.rect = { left: 10, top: 50 };
@@ -677,7 +704,7 @@ test("UX-P2: repeated arrows move, repeated commands do not; Cmd navigation and 
   assert.ok(!key(n.back, "[", { metaKey: true, ctrlKey: true }));
   assert.ok(!key(n.back, "[", { metaKey: true, repeat: true }));
   assert.equal(await cmd("["), undefined);
-  assert.equal(await cmd("]"), project.nodeId);
+  assert.equal(await cmd("]"), hostFolder.nodeId);
   assert.equal(await cmd("ArrowUp"), undefined);
   assert.equal(n.forward.disabled, true, "parent navigation creates a new history entry");
 });
@@ -685,7 +712,7 @@ test("UX-P2: repeated arrows move, repeated commands do not; Cmd navigation and 
 test("pagination depends on the server cursor, not on a full page; both directions reset the inner scroll", async t => {
   let single = true;
   const { nodes: n, gallery } = setup(t, ({ limit, offset }) => single ?
-    rows(Array(limit).fill(project)) : rows([project], { total: 2, nextOffset: offset ? null : 1 }));
+    rows(Array(limit).fill(hostFolder)) : rows([hostFolder], { total: 2, nextOffset: offset ? null : 1 }));
   await gallery.refresh();
   assert.equal(n.pages.hidden, true);
   assert.equal(n.range.textContent, "");
@@ -706,7 +733,7 @@ test("first visible anchor survives hidden loading and reflow; stale detail and 
   let block, release;
   const { nodes: n, gallery } = setup(t, () => {
     if (block) return new Promise(resolve => { release = resolve; });
-    return rows([project, thread]);
+    return rows([hostFolder, thread]);
   });
   const pane = n["gallery-scroll"];
   await gallery.refresh();
@@ -765,7 +792,7 @@ test("P2-02: a grid anchor clipped by 100px remains visible in a 46px list row w
 });
 
 test("short windows and cramped content use document scroll; recovery requires 24px of headroom", async t => {
-  const { nodes: n, gallery } = setup(t, () => rows([project]));
+  const { nodes: n, gallery } = setup(t, () => rows([hostFolder]));
   const pane = n["gallery-scroll"];
   const fit = (height, room) => {
     window.innerHeight = height;
@@ -775,6 +802,8 @@ test("short windows and cramped content use document scroll; recovery requires 2
     return document.body.classList.fixed;
   };
   await gallery.refresh();
+  assert.equal(fit(540, 150), true);
+  assert.equal(fit(0, 0), true);
   assert.equal(fit(540, 150), true);
   assert.equal(fit(650, 149), false);
   assert.equal(fit(650, 173), false);
@@ -790,13 +819,13 @@ test("short windows and cramped content use document scroll; recovery requires 2
 test("folders: root groups, per-view sorting, path parent vs history, independent mixed-search cursors", async t => {
   const { nodes: n, calls, gallery } = setup(t, args => {
     if (args.view === "images") return rows([image], {
-      breadcrumbs: args.nodeId === "pc" ? [root, project, thread] : [root, project],
-      conversationTotal: args.nodeId === "pc" ? 6 : null, conversationNodeId: "c",
+      breadcrumbs: args.nodeId === "pc" ? [root, hostFolder, thread] : [root, hostFolder],
       snapshotId: "i", nextOffset: args.offset ? null : 1, total: 2,
     });
-    if (args.nodeId === "p") return rows([thread], { snapshotId: "f", breadcrumbs: [root, project] });
-    return rows([project, thread, unlinked], { breadcrumbs: [root], unresolvedCount: 1,
-      groupCounts: { projects: 1, conversations: 1, unlinked: 1 } });
+    if (args.nodeId === "p") return rows(args.query ? [thread] : [thread, unlinked],
+      { snapshotId: "f", breadcrumbs: [root, hostFolder], groupCounts: { clients: 0, conversations: 1, unlinked: 1 } });
+    return rows([hostFolder], { breadcrumbs: [root], unresolvedCount: 1,
+      groupCounts: { clients: 1, conversations: 0, unlinked: 0 } });
   });
   await gallery.refresh();
   assert.equal(calls[0].view, "folders");
@@ -806,7 +835,8 @@ test("folders: root groups, per-view sorting, path parent vs history, independen
   assert.equal(n.crumbs.children[0].textContent, "资料库");
   assert.equal(n.unresolved.hidden, false);
   assert.deepEqual(n.images.children.filter(el => el.className === "group").map(el => el.textContent),
-    ["项目 1", "对话 1", "未关联对话 1"]);
+    ["宿主端 1"]);
+  assert.equal(find(n.images, "folder-current").textContent, "当前宿主");
   n.sortBy.value = "count";
   await n.sortBy.onchange();
   await n.order.onclick();
@@ -814,13 +844,16 @@ test("folders: root groups, per-view sorting, path parent vs history, independen
   assert.equal(calls.at(-1).sortBy, "count");
   await openCard(n.images);
   assert.equal(calls.at(-1).nodeId, "p");
-  assert.match(n.query.placeholder, /品牌/);
+  assert.match(n.query.placeholder, /Antigravity/);
+  assert.deepEqual(n.images.children.filter(el => el.className === "group").map(el => el.textContent),
+    ["对话 1", "未关联对话 1"]);
   n.tag.value = "插画";
   await type(n, "样稿");
   assert.deepEqual(calls.slice(-2).map(a => [a.view, a.nodeId, a.tag, a.query]), [
     ["images", "p", "插画", "样稿"], ["folders", "p", "插画", "样稿"],
   ]);
   assert.ok(find(n.images, "tile folder") && find(n.images, "tile"));
+  assert.equal(n.local.textContent, "此宿主");
   n.sortBy.value = "bytes";
   await n.sortBy.onchange();
   await n.more.onclick();
@@ -829,7 +862,7 @@ test("folders: root groups, per-view sorting, path parent vs history, independen
   await openCard(n.images);
   assert.equal(calls.at(-1).nodeId, "pc");
   assert.equal(n.query.value, "");
-  assert.equal(n["all-in-thread"].textContent, "查看此对话全部 6 张 →");
+  assert.equal(pathText(n), "资料库›Antigravity›样稿");
   assert.ok(n.sortBy.children.some(o => o.value === "conversationActivity"));
   await n.back.onclick();
   assert.deepEqual(calls.slice(-2).map(a => [a.view, a.snapshotId, a.offset]), [["images", "i", 1], ["folders", "f", 0]]);
@@ -846,8 +879,7 @@ test("folders: root groups, per-view sorting, path parent vs history, independen
   assert.equal(n.query.value, "");
   document.dispatchEvent(Object.assign(new Event("keydown"), { altKey: true, key: "ArrowLeft" }));
   await tick();
-  await n["all-in-thread"].onclick();
-  assert.equal(calls.at(-1).nodeId, "c");
+  assert.equal(calls.at(-1).nodeId, "pc");
   assert.equal(calls.at(-1).scope, "all");
   await gallery.refresh(true);
   assert.equal(calls.at(-1).refresh, true);
@@ -871,22 +903,23 @@ test("P2-03: refreshed breadcrumb and search hint follow the current node name, 
 });
 
 test("P2-04: split groups repeat their heading on each page; mixed folder matches keep server order", async t => {
-  const second = { ...project, name: "二", nodeId: "p2" };
+  const second = { ...hostFolder, client: "codex", name: "Codex", nodeId: "p2" };
   const { nodes: n, gallery } = setup(t, args => {
     if (args.view === "images") return rows([]);
-    if (args.query) return rows([thread, project]);
-    const groupCounts = { projects: 2, conversations: 1, unlinked: 1 };
-    return args.offset ? rows([second, thread, unlinked], { groupCounts, total: 4 }) :
-      rows([project], { groupCounts, total: 4, nextOffset: 1 });
+    if (args.query) return rows([thread, hostFolder, { ...unlinked, client: "codex" }]);
+    const groupCounts = { clients: 2, conversations: 0, unlinked: 0 };
+    return args.offset ? rows([second], { groupCounts, total: 2 }) :
+      rows([hostFolder], { groupCounts, total: 2, nextOffset: 1 });
   });
   const rendered = () => n.images.children.map(child => child.className === "group" ?
     child.textContent : find(child, "tile-title").textContent);
   await gallery.refresh();
-  assert.deepEqual(rendered(), ["项目 2", "品牌"]);
+  assert.deepEqual(rendered(), ["宿主端 2", "Antigravity"]);
   await n.more.onclick();
-  assert.deepEqual(rendered(), ["项目 2", "二", "对话 1", "样稿", "未关联对话 1", "未关联"]);
+  assert.deepEqual(rendered(), ["宿主端 2", "Codex"]);
   await type(n, "稿");
-  assert.deepEqual(rendered(), ["文件夹 · 2", "样稿", "品牌", "图片 · 0"]);
+  assert.deepEqual(rendered(), ["文件夹 · 3", "样稿", "Antigravity", "未关联", "图片 · 0"]);
+  assert.deepEqual(n.images.querySelectorAll(".folder-host").map(el => el.textContent), ["Antigravity", "Codex"]);
 });
 
 test("P2-05: hiding the document and opening details cancel in-flight scans; only the last resume restarts at the confirmed offset", async t => {
@@ -942,7 +975,7 @@ test("P2-05: tab hiding cancels both mixed requests and the debounce; hidden ref
   t.mock.method(globalThis, "clearTimeout", fn => timers.delete(fn));
   const { nodes: n, calls, gallery } = setup(t, args => {
     if (stalled) return new Promise(resolve => late.push(resolve));
-    return rows(args.view === "folders" ? [project] : [image]);
+    return rows(args.view === "folders" ? [hostFolder] : [image]);
   });
   const visibility = hidden => {
     document.hidden = hidden;
@@ -1367,7 +1400,6 @@ test("address refresh is list-only with a live queue and supersedes a pending to
   const { n, samples, barriers, reads, updates, lists } = await mountApp(t, { aux: true, server });
   await n.up.onclick();
   await openCard(n.images);
-  await openCard(n.images);
   await toggleQueue(n.images);
   assert.equal(n.capture.dataset.queued, "true");
   const effects = () => [samples.length, barriers.settings.length, reads.length, updates.length];
@@ -1689,7 +1721,7 @@ for (const last of hostSignals) {
       assert.deepEqual(updates.map(u => [u.host, u.params.content.length]), clear ? [["A", 1]] : []);
       assert.equal(n.capture.dataset.queued, String(clear));
       assert.ok(n.back.disabled && n.forward.disabled);
-      assert.equal(pathText(n), "资料库›当前对话");
+      assert.equal(pathText(n), "资料库›Antigravity›当前对话");
       assert.equal(lists.at(-1).scope, "conversation");
       assert.equal(lists.at(-1).snapshotId, undefined);
       await n.overview.onclick();
@@ -1853,7 +1885,7 @@ test("6.3 P1-01: both opens miss B under full saturation; a click in B cannot be
   assert.deepEqual(updates, []);
   assert.equal(n.capture.dataset.queued, "false", "do not keep a B edit in the A draft");
   await clicked;
-  assert.equal(pathText(n), "资料库›当前对话");
+  assert.equal(pathText(n), "资料库›Antigravity›当前对话");
   assert.ok(n.back.disabled && n.forward.disabled);
   assert.equal(lists.at(-1).scope, "conversation");
   assert.equal(lists.at(-1).snapshotId, undefined);
@@ -1994,7 +2026,7 @@ for (const aux of [false, true]) {
     await tick();
     assert.equal(n.folders.attributes["aria-pressed"], "true");
     assert.ok(n.back.disabled && n.forward.disabled);
-    assert.equal(pathText(n), aux ? "资料库›当前对话" : "资料库");
+    assert.equal(pathText(n), aux ? "资料库›Antigravity›当前对话" : "资料库");
     assert.ok(barriers.images.slice(1).every(({ id }) => cancelled.includes(id)));
     assert.equal(barriers.reveals.length, 2);
     barriers.reveals[1].finish();
@@ -2023,7 +2055,6 @@ test("aux history never redirects selection or watermark; a genuine A → B → 
   const folder = find(n.images, "tile-open");
   assert.equal(folder.attributes["aria-pressed"], "false");
   await openCard(folder);
-  await openCard(n.images);
   assert.equal(n["send-hint"], undefined);
   assert.deepEqual(lists.slice(-3).map(req => req.nodeId), [undefined, "p", "pc"]);
   assert.ok(lists.every(req => !Object.hasOwn(req, "conversationId")));

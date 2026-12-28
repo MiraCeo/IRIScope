@@ -39,12 +39,12 @@ test("crop bytes: positive safe limits, independent precedence and request forwa
   const defaults = { limit: 268_435_456, source: "default" };
   assert.equal(DEFAULT_MAX_CROP_BYTES, defaults.limit);
   assert.deepEqual(resolveCachePolicy({}, {}).cropBytes, defaults);
-  const env = { AGY_IRIS_MAX_CROP_BYTES: " 4096 " };
+  const env = { IRIS_MAX_CROP_BYTES: " 4096 " };
   assert.deepEqual(resolveCachePolicy({}, env).cropBytes, { limit: 4096, source: "env" });
   assert.deepEqual(resolveCachePolicy({ maxCropBytes: 1 }, env).cropBytes, { limit: 1, source: "explicit" });
   for (const invalid of [0, -1, "3.5", "", true, "bad", Infinity, 2 ** 53]) {
     assert.deepEqual(resolveCachePolicy({ maxCropBytes: invalid }, env).cropBytes, { limit: 4096, source: "env" });
-    assert.deepEqual(resolveCachePolicy({}, { AGY_IRIS_MAX_CROP_BYTES: invalid }).cropBytes, defaults);
+    assert.deepEqual(resolveCachePolicy({}, { IRIS_MAX_CROP_BYTES: invalid }).cropBytes, defaults);
   }
   const { vault } = fixture(t);
   assert.equal(IrisVault.forRequest(vault.root, { maxCropBytes: 17 }).maxCropBytes, 17);

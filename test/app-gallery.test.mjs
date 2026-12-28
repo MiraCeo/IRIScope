@@ -35,6 +35,8 @@ test("fileView: the App client accepts the lightweight extension schema, validat
   });
   t.after(() => app.close());
   const blobUri = "file:///D:/Temporary%20Vault/blobs/00/test.png";
+  await assert.rejects(openFileView(app, { blobUri }, { supported: false }), /不支持/);
+  assert.equal(requests.length, 0);
   await openFileView(app, { blobUri });
   assert.deepEqual(requests[0], { method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView", uri: blobUri } });
   await assert.rejects(openFileView(app, { blobUri }), /打开原图失败/);

@@ -35,7 +35,7 @@ function singletons(tmp) {
   const sessions = [];
   // Share the real five-second wait, but use independent streams and vaults
   // for every version, tool and outcome. No request below is a JSON-RPC array.
-  for (const protocolVersion of ["2025-11-25", "2025-03-26", "2024-11-05"]) {
+  for (const protocolVersion of ["2026-07-28", "2025-11-25", "2025-03-26", "2024-11-05"]) {
     const initVersion = { ...init, params: { ...init.params, protocolVersion } };
     const cases = [];
     for (const name of ["iris_crop", "iris_overview", "iris_inspect"]) {
@@ -140,7 +140,7 @@ describe("stdio delivery after more than five seconds of backpressure", () => {
     assert.equal(readOperations(other).items[0].ok, true);
   });
 
-  test("all three protocols revalidate singleton crop, overview and inspect after cross-process eviction", () => {
+  test("all four protocols revalidate singleton crop, overview and inspect after cross-process eviction", () => {
     for (const { replies, cases } of sessions) {
       assert.deepEqual(replies.slice(1).map(r => r.id), cases.map(c => c.id));
       for (const [i, c] of cases.entries()) {

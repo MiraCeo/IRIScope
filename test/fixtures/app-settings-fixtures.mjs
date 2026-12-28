@@ -49,7 +49,7 @@ function fixture(t) {
   fs.mkdirSync(path.dirname(file));
   fs.mkdirSync(a);
   fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, revision: 1, vaultDir: a, locale: "auto", hoverDwellMs: 400 }));
-  const opts = { env: { AGY_IRIS_CONFIG: file }, legacyDir: path.join(home, "legacy"), home };
+  const opts = { env: { IRIS_CONFIG: file }, home };
   const ingest = (n, dir = a) => {
     const file = path.join(home, n + ".png");
     fs.writeFileSync(file, PNG.sync.write(new PNG({ width: n, height: n })));

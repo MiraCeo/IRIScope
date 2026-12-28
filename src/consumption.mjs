@@ -1,5 +1,6 @@
 // Best-effort, process-local watermarks, never a vault record or an operation log.
 import { randomUUID } from "node:crypto";
+import { sessionKey } from "./vault-schema.mjs";
 import { managedPath, sourceFileIdentity } from "./shared.mjs";
 
 const ttl = 45 * 60 * 1000;
@@ -11,9 +12,14 @@ export function conversationKey(raw) {
   return id && Buffer.byteLength(id) <= 4096 && !/[\x00-\x1f\x7f\uD800-\uDFFF\uFFFD]/u.test(id) ? id : null;
 }
 
-function key(vault, conversation, { sha256, region }) {
+function sessionId(session) {
+  const conversationId = typeof session === "string" ? session : session?.conversationId;
+  return conversationId ? sessionKey(session?.client, conversationId) : null;
+}
+
+function key(vault, sk, { sha256, region }) {
   const area = region ? `roi:${region.x},${region.y},${region.w},${region.h}` : "full";
-  return JSON.stringify([vault, conversation, sha256.toLowerCase(), area]);
+  return JSON.stringify([vault, sk, sha256.toLowerCase(), area]);
 }
 
 function cloneRegion(region) {
@@ -94,11 +100,12 @@ export class ConsumptionTracker {
   }
 
   allowsHistory(vault, conversation, startedSeq) {
-    const floor = this.#clearConvSeq.get(vault)?.get(conversation) ?? this.#clearAllSeq.get(vault) ?? 0;
+    const floor = this.#clearConvSeq.get(vault)?.get(sessionId(conversation)) ?? this.#clearAllSeq.get(vault) ?? 0;
     return startedSeq > floor;
   }
 
   record(vault, conversation, startedSeq, items, sources, { clearEpoch = 0 } = {}) {
+    const sk = sessionId(conversation);
     const consumedAt = this.#now();
     this.#expire(consumedAt);
     const historyHidden = !this.allowsHistory(vault, conversation, startedSeq);
@@ -107,11 +114,11 @@ export class ConsumptionTracker {
       if (!this.allows(vault, item.sha256, startedSeq)) continue;
       const source = sources?.get(item.sha256);
       if (sources && !current(vault, source)) continue;
-      const id = key(vault, conversation, item);
+      const id = key(vault, sk, item);
       // A slow, earlier delivery cannot supersede a later start.
       if (this.#recent.get(id)?.startedSeq >= startedSeq) continue;
       this.#recent.delete(id);
-      this.#recent.set(id, { vault, conversation, sha256: item.sha256, region: cloneRegion(item.region),
+      this.#recent.set(id, { vault, sessionKey: sk, sha256: item.sha256, region: cloneRegion(item.region),
         startedSeq, consumedAt, source, persisted: false, historyHidden, clearEpoch });
       this.#nextExpiry = Math.min(this.#nextExpiry, consumedAt + ttl);
       if (this.#recent.size > limit) this.#recent.delete(this.#recent.keys().next().value);
@@ -120,8 +127,9 @@ export class ConsumptionTracker {
   }
 
   markPersisted(vault, conversation, items, startedSeq) {
+    const sk = sessionId(conversation);
     for (const item of items) {
-      const entry = this.#recent.get(key(vault, conversation, item));
+      const entry = this.#recent.get(key(vault, sk, item));
       if (entry && entry.startedSeq <= startedSeq) entry.persisted = true;
     }
   }
@@ -129,27 +137,30 @@ export class ConsumptionTracker {
   // Clear only the history view. Even pre-clear reads awaiting stdout must
   // still be credited by query(), independently of the history clear floor.
   clearHistory(vault, conversation = null) {
-    if (conversation === null) {
+    const sk = sessionId(conversation);
+    if (conversation !== null && !sk) return;
+    if (sk === null) {
       this.#clearAllSeq.set(vault, this.#fence.seq);
       this.#clearConvSeq.delete(vault);
     } else {
       if (!this.#clearConvSeq.has(vault)) this.#clearConvSeq.set(vault, new Map());
-      this.#clearConvSeq.get(vault).set(conversation, this.#fence.seq);
+      this.#clearConvSeq.get(vault).set(sk, this.#fence.seq);
     }
     for (const entry of this.#recent.values()) {
-      if (entry.vault === vault && (conversation === null || entry.conversation === conversation)) {
+      if (entry.vault === vault && (sk === null || entry.sessionKey === sk)) {
         entry.historyHidden = true;
       }
     }
   }
 
   history(vault, conversation, max = 64, { includePersisted = true } = {}) {
-    if (!conversation) return [];
+    const sk = sessionId(conversation);
+    if (!sk) return [];
     this.#expire(this.#now());
     // Don't refresh LRU order or advance the delivery fence. Check identities
     // newest first so a short history needn't stat the entire conversation.
     const entries = [...this.#recent.values()]
-      .filter(entry => entry.vault === vault && entry.conversation === conversation &&
+      .filter(entry => entry.vault === vault && entry.sessionKey === sk &&
         !entry.historyHidden && (includePersisted || !entry.persisted))
       .sort((a, b) => b.consumedAt - a.consumedAt || b.startedSeq - a.startedSeq);
     const history = [];
@@ -162,13 +173,14 @@ export class ConsumptionTracker {
   }
 
   query(vault, conversation, items) {
-    if (!conversation) return { epoch: null, seq: 0, consumed: items.map(() => null) };
+    const sk = sessionId(conversation);
+    if (!sk) return { epoch: null, seq: 0, consumed: items.map(() => null) };
     // An empty query after the host ACK fences off all earlier starts,
     // including writes still awaiting delivery. Regular polls are read-only.
     const seq = items.length ? this.#fence.seq : this.start();
     this.#expire(this.#now());
     const consumed = items.map(item => {
-      const id = key(vault, conversation, item);
+      const id = key(vault, sk, item);
       const entry = this.#recent.get(id);
       if (!entry) return null;
       this.#recent.delete(id);

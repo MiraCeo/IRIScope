@@ -25,9 +25,8 @@ export function hasHistoricalObject(git, object) {
   return false;
 }
 
-export function historicalGit(vault) {
+export function historicalGit() {
   const env = { ...process.env, GIT_NO_LAZY_FETCH: "1" };
-  if (vault !== undefined) env.AGY_IRIS_VAULT = vault;
   return (args, options) => spawnSync("git", args, {
     cwd: root, windowsHide: true, timeout: 30_000, env, ...(typeof options === "string" ? { stdio: options } : options),
   });
@@ -113,7 +112,7 @@ export function extractHistoricalFiles(git, rev, files, destDir, { flag = "wx" }
 }
 
 export async function historicalInstaller(t, tmp, vault, rev, extraFiles = [], { skipMissing = true } = {}) {
-  const git = historicalGit(vault);
+  const git = historicalGit();
   const object = rev + ":scripts/deployment.mjs";
   if (!hasHistoricalObject(git, object)) {
     if (skipMissing) t.skip("Local source export without historical Git object: " + object);
@@ -138,5 +137,10 @@ export async function historicalInstaller(t, tmp, vault, rev, extraFiles = [], {
     fs.writeFileSync(path.join(source, hiddenLock), JSON.stringify(installed, null, 2) + "\n");
   }
   const old = await import(pathToFileURL(path.join(source, "scripts", "deployment.mjs")));
-  return { source, hiddenLock, old };
+  // Only historical installers know these names. Keep even direct test runs
+  // out of the user's profile without changing the old module graph or process.env.
+  const install = (target, archive = vault) => old.deployRuntime(source, target, archive, {
+    AGY_IRIS_VAULT: archive, AGY_IRIS_CONFIG: path.join(tmp, "old-prefs", "config.json"),
+  });
+  return { source, hiddenLock, old, install };
 }

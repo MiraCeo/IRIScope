@@ -8,7 +8,7 @@ import { THUMB_RE, tryThumbLock } from "./cache-maintenance.mjs";
 import { readGenerations } from "./governance.mjs";
 import { nativePreviewEligible, needsImageProbe, parseImageHeader, pixelOpsSupported } from "./headers.mjs";
 import { cacheDigest, fitsDirect, intersectBox, planAppScale, planOverviewArtifact, saveCacheBytes, validCache } from "./imaging.mjs";
-import { ANTIGRAVITY_LOSSLESS_MAX_SIDE, InvalidParamsError, TRANSIENT_FS_CODES, checkNode, sourceFileIdentity } from "./shared.mjs";
+import { DEFAULT_LOSSLESS_MAX_SIDE, InvalidParamsError, TRANSIENT_FS_CODES, checkNode, sourceFileIdentity } from "./shared.mjs";
 
 export { nativePreviewEligible, tryThumbLock };
 
@@ -479,7 +479,7 @@ function planImage(item, tier, region, focusBoxes) {
   if (region !== undefined) throw failure("INVALID_PARAMS");
   if (tier === "model") {
     const artifact = !pixelOpsSupported(item) ? null
-      : fitsDirect(item) ? planOverviewArtifact(item, { ruler: false, maxSide: ANTIGRAVITY_LOSSLESS_MAX_SIDE })
+      : fitsDirect(item) ? planOverviewArtifact(item, { ruler: false, maxSide: DEFAULT_LOSSLESS_MAX_SIDE })
       : planOverviewArtifact(item, focusBoxes ? { focusBoxes } : {});
     const modelView = modelViewFor(item, artifact);
     return { artifact, modelView, renderedSize: modelView.renderedSize, scale: modelView.scale ?? { p: 1, q: 1 } };

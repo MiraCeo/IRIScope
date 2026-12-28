@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Command-line interface for agy-iris (Immutable Raw Image Store for Antigravity).
+ * IRIScope command-line interface (agy-iris).
  * Shares core vault/imaging/action-resolution logic with the Stdio MCP server.
  */
 
@@ -17,7 +17,7 @@ import { InvalidParamsError, IrisVault } from "./vault.mjs";
 import { recordResult, resultDiagnostics } from "./operation-log.mjs";
 
 function printHelp() {
-  console.log(`agy-iris v${SERVER_INFO.version} — Immutable Raw Image Store for Antigravity (CLI & Stdio MCP)
+  console.log(`agy-iris v${SERVER_INFO.version} — IRIScope (Immutable Raw Image Store for Coordinate-based Observation and Pixel Extraction)
 
 Usage:
   agy-iris inspect <path-or-ref...> [--overview|--no-overview] [--client agy] [--via local-path] [--conversation-id <cid>] [--project <name>] [--tag <t>] [--user-title "..."] [--vault <dir>]
@@ -49,11 +49,14 @@ Sheet browse reports hasMore instead of a cursor. Narrow the filters or use iris
 CLI notes have no MCP delivery history: when 1:1 evidence is required, cropEvidence is "unverified".
 
 Environment:
-  AGY_IRIS_CONFIG     Absolute preferences file (default: ~/.agy-iris/config.json)
-  AGY_IRIS_VAULT      Override saved vault directory (default: ~/.agy-iris-vault)
-  AGY_IRIS_MAX_CROPS  LRU limit for managed derived files in crops/ (default: 120)
-  AGY_IRIS_MAX_CROP_BYTES  LRU byte limit for managed derived files in crops/ (default: 268435456 / 256 MiB)
-  AGY_IRIS_OVERVIEW_MAX_SIDE  Overview budget in pixels (256..2000, default: 2000)
+  IRIS_CONFIG     Absolute preferences file (default: ~/.iris/config.json)
+  IRIS_VAULT      Override saved vault directory (default: ~/.iris-vault)
+  IRIS_MAX_CROPS  LRU limit for managed derived files in crops/ (default: 120)
+  IRIS_MAX_CROP_BYTES  LRU byte limit for managed derived files in crops/ (default: 268435456 / 256 MiB)
+  IRIS_MAX_THUMBS     Thumbnail cache count (default: 500)
+  IRIS_MAX_THUMB_BYTES  Thumbnail byte limit (default: 134217728 / 128 MiB)
+  IRIS_PREWARM        Set to 0 to disable speculative rendering
+  IRIS_OVERVIEW_MAX_SIDE  Overview budget in pixels (256..2000, default: 2000)
 `);
 }
 
@@ -229,12 +232,12 @@ function dispatch(argv, deps) {
   const started = performance.now();
   let captured, vault, result, output, shouldLog = false;
   if (command === "clip") {
-    // Don't adopt a legacy config or initialize a vault just to report an empty clipboard.
+    // Don't initialize a vault just to report an empty clipboard.
     try {
       captured = (deps.readClipboard ?? readClipboard)();
     } catch (err) {
       try {
-        const config = resolveConfig({ vaultDir: flags.vault, adopt: false });
+        const config = resolveConfig({ vaultDir: flags.vault });
         recordResult(new IrisVault(config.root), command, started, null, err, { source: "cli" });
       } catch { /* A config or logging error must not hide the capture error. */ }
       throw err;
@@ -248,8 +251,7 @@ function dispatch(argv, deps) {
     }
     const readOnly = command === "verify" || command === "index" ||
       (command === "note" && resolveNoteAction(flags) === "read");
-    const adopt = !readOnly && (command !== "clip" || captured.kind === "image" || captured.paths.length > 0);
-    vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify", adopt }).root);
+    vault = new IrisVault(resolveConfig({ vaultDir: flags.vault, forVerify: command === "verify" }).root);
     shouldLog = !readOnly;
     if (command === "clip") {
       result = runClip(vault, captured, flags, deps);

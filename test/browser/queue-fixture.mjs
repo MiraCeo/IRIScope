@@ -20,6 +20,7 @@ function host({ source, prewarm }) {
     title: "Image " + (i + 1), pixelOpsSupported: true, lastSeenAt: "2026-12-24T08:00:00Z",
   }));
   const conversationId = "pointer-fixture";
+  const client = prewarm ? "codex" : "agy";
   const sends = window.sends = [], unexpected = window.unexpected = [];
   if (prewarm) window.warm = [];
   let version;
@@ -28,13 +29,14 @@ function host({ source, prewarm }) {
     const { id, method, params } = data;
     const reply = result => from.postMessage({ jsonrpc: "2.0", id, result }, "*");
     const ok = (data, meta) => reply({ content: [], structuredContent: { ok: true, data },
-      _meta: { "antigravity.google/conversation_id": conversationId, "agy-iris/vault": "fixture", ...meta } });
+      _meta: { "iris/client": client, [prewarm ? "openai/conversation_id" : "antigravity.google/conversation_id"]: conversationId,
+        "agy-iris/vault": "fixture", ...meta } });
     if (method === "ui/initialize") {
       version = params.appInfo.version;
       return reply({
         protocolVersion: params.protocolVersion, hostInfo: { name: "offline", version: "1" },
         hostCapabilities: { serverTools: {}, updateModelContext: {} },
-        hostContext: { theme: "light", locale: "en-US" },
+        hostContext: { theme: "light", locale: "en-US", ...(prewarm && { displayMode: "fullscreen", surface: "aux_pane" }) },
       });
     }
     if (method === "ui/update-model-context") {
@@ -45,7 +47,8 @@ function host({ source, prewarm }) {
     const a = params.arguments;
     if (prewarm) {
       if (params.name === "iris_app_open") return ok({
-        conversationId, version, vaultEpoch: 1, settingsRevision: 1, capabilities: { settings: true },
+        conversationId, version, hostClient: client, surface: "aux_pane", vaultEpoch: 1, settingsRevision: 1,
+        capabilities: { settings: true, fileView: false },
       }, { "agy-iris/prewarm": 1, "agy-iris/prewarm-result": 1, "agy-iris/crop-gen": 1 });
       if (params.name === "iris_app_settings" && a.action === "get") return ok({
         revision: 1, vaultEpoch: 1, locale: "en", hoverDwellMs: 400, onboardingDismissed: true,
@@ -60,7 +63,8 @@ function host({ source, prewarm }) {
     switch (params.name) {
       case "iris_app_open": return ok({ conversationId, version });
       case "iris_app_list": return ok({ items, total: items.length, nextOffset: null,
-        conversationScoped: true, breadcrumbs: [{ kind: "root", nodeId: "root" }] });
+        conversationScoped: true, breadcrumbs: [{ kind: "root", nodeId: "root" },
+          { kind: "client", client, nameKey: "client", nodeId: "host-node" }] });
       case "iris_app_image": return ok({ ...a, base64, bytes, totalBytes: bytes, nextOffset: bytes,
         eof: true, mimeType: "image/png", renderedSize: { width: 160, height: 90 },
         scale: { p: 1, q: 2 }, exifOrientation: 1 });

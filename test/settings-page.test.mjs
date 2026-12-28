@@ -13,7 +13,7 @@ const sample = { capabilities: { settings: true }, settingsRevision: 7 };
 function fixture(t, reply, aux = false, options = {}) {
   const n = dom(t), calls = [], routes = [];
   const page = createSettings({
-    aux, hostLocale: () => "zh", blocked: () => false, ...options,
+    isAux: () => aux, hostLocale: () => "zh", blocked: () => false, ...options,
     call(name, args, signal) {
       assert.equal(name, "settings");
       calls.push(args);

@@ -17,19 +17,20 @@ import { IrisVault } from "../src/vault.mjs";
 const prefs = { schemaVersion: 1, revision: 1, locale: "zh", hoverDwellMs: 200 };
 const displayDefaults = { gridSizeGlobal: "medium", gridSizeAux: "medium", showSeconds: true };
 const display = ({ gridSizeGlobal, gridSizeAux, showSeconds }) => ({ gridSizeGlobal, gridSizeAux, showSeconds });
-function fixture(t, platform = "linux") {
+function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-preferences-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const legacyDir = path.join(home, "legacy");
+  const defaultDir = path.join(home, ".iris-vault");
+  const candidate = path.join(home, "candidate");
   const file = path.join(home, "prefs", "prefs.json");
-  const env = { AGY_IRIS_CONFIG: file };
-  const opts = { home, platform, legacyDir, env };
+  const env = { IRIS_CONFIG: file };
+  const opts = { home, env };
   const write = (doc = prefs) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, typeof doc === "object" && !Buffer.isBuffer(doc) ? JSON.stringify(doc) : doc);
   };
   const read = () => JSON.parse(fs.readFileSync(file));
-  return { home, legacyDir, file, env, opts, write, read };
+  return { home, defaultDir, candidate, file, env, opts, write, read };
 }
 
 test("transient config lock mkdir failures contend until success or CONFIG_CONFLICT", t => {
@@ -62,17 +63,16 @@ test("obsolete verify lease directories neither block a switch nor get reclaimed
   assert.equal(fs.readFileSync(lease, "utf8"), raw);
 });
 
-test("non-Windows uses home paths and never probes a Windows legacy directory", t => {
-  const { home, opts, legacyDir } = fixture(t, "darwin");
-  fs.writeFileSync(legacyDir, "not a directory");
-  const current = resolveConfig({ ...opts, env: {} });
+test("home defaults ignore old environment variables and never create a preference", t => {
+  const { home, opts } = fixture(t);
+  const current = resolveConfig({ ...opts, env: { AGY_IRIS_VAULT: "bad", AGY_IRIS_CONFIG: "bad" } });
   assert.deepEqual(current, {
-    root: path.join(home, ".agy-iris-vault"), physicalKey: physicalKey(path.join(home, ".agy-iris-vault")),
+    root: path.join(home, ".iris-vault"), physicalKey: physicalKey(path.join(home, ".iris-vault")),
     source: "default", revision: 0, locale: "auto", hoverDwellMs: 400, overridden: false,
     ...displayDefaults, onboardingDismissed: false,
-    configPath: path.join(home, ".agy-iris", "config.json"), vaultEpoch: 1,
+    configPath: path.join(home, ".iris", "config.json"), vaultEpoch: 1,
   });
-  assert.deepEqual(fs.readdirSync(home), ["legacy"]);
+  assert.deepEqual(fs.readdirSync(home), []);
 });
 
 test("v0.4.7 defaults only missing display fields in v0.4.6 and partial v1 preferences without rewriting the file", t => {
@@ -154,20 +154,19 @@ test("invalid display values fail both updates and disk validation without chang
 });
 
 test("explicit > env > saved; overrides canonicalize aliases and never overwrite the preference", t => {
-  const { home, opts, env, write, read, legacyDir } = fixture(t, "win32");
+  const { home, opts, env, write, read } = fixture(t);
   const saved = path.join(home, "saved"), explicit = path.join(home, "explicit"), alias = path.join(home, "alias");
   fs.mkdirSync(saved);
   fs.mkdirSync(explicit);
   fs.symlinkSync(explicit, alias, "junction");
-  fs.writeFileSync(legacyDir, "must not probe");
   write({ ...prefs, vaultDir: saved });
-  env.AGY_IRIS_VAULT = path.join(home, "env");
+  env.IRIS_VAULT = path.join(home, "env");
   const first = resolveConfig({ ...opts, vaultDir: alias });
   assert.equal(first.root, explicit);
   assert.equal(first.source, "explicit");
   assert.equal(first.overridden, true);
   const second = resolveConfig(opts);
-  assert.equal(second.root, env.AGY_IRIS_VAULT);
+  assert.equal(second.root, env.IRIS_VAULT);
   assert.equal(second.source, "env");
   assert.equal(second.overridden, true);
   assert.throws(() => updateConfig({ expectedRevision: 1, vaultDir: explicit }, opts), { code: "VAULT_OVERRIDDEN" });
@@ -175,42 +174,27 @@ test("explicit > env > saved; overrides canonicalize aliases and never overwrite
   assert.equal(changed.reloadRequired, false);
   assert.equal(changed.vaultEpoch, 1);
   assert.deepEqual(read(), { ...prefs, revision: 2, vaultDir: saved, locale: "en", hoverDwellMs: 0 });
-  delete env.AGY_IRIS_VAULT;
+  delete env.IRIS_VAULT;
   assert.equal(resolveConfig(opts).source, "config");
   assert.equal(resolveConfig(opts).root, saved);
 });
 
-test("Windows UI-only preferences do not suppress read-only adoption of a Vault v1 archive", t => {
-  const { legacyDir, opts, home, env, file, read } = fixture(t, "win32");
-  const vault = new IrisVault(legacyDir);
-  const image = path.join(home, "source.png");
-  fs.writeFileSync(image, PNG.sync.write(new PNG({ width: 1, height: 1 })));
-  const { sha256 } = vault.ingestFile(image);
-  const pending = path.join(vault.pendingDir, sha256 + ".json");
-  const raw = JSON.stringify({ schemaVersion: 1, kind: "reindex", operationId: "probe", sha256 });
-  fs.writeFileSync(pending, raw);
-  t.mock.method(IrisVault.prototype, "loadIndex", () => assert.fail("adoption must not recover pending files"));
-  assert.equal(deploymentPaths(opts).legacyRoot, legacyDir);
-  assert.equal(resolveConfig({ ...opts, adopt: false }).source, "legacy");
-  assert.equal(fs.existsSync(path.dirname(file)), false);
-  env.AGY_IRIS_VAULT = path.join(home, "override");
-  updateConfig({ expectedRevision: 0, locale: "zh", hoverDwellMs: 200 }, opts);
+test("display-only preferences never select an unrelated v1 vault or pin the default", t => {
+  const { candidate, opts, file, defaultDir, write, read } = fixture(t);
+  new IrisVault(candidate).saveIndex({ items: {} });
+  write();
+  assert.deepEqual(deploymentPaths(opts), { root: defaultDir, configPath: file, configuredRoot: undefined });
+  assert.equal(resolveConfig(opts).source, "default");
+  assert.equal(withConfigLock(current => current.root, opts), defaultDir);
   assert.deepEqual(read(), prefs);
-  delete env.AGY_IRIS_VAULT;
-  const current = resolveConfig(opts);
-  assert.equal(current.source, "legacy");
-  assert.equal(current.root, legacyDir);
-  assert.equal(current.revision, 2);
-  assert.deepEqual(read(), { ...prefs, revision: 2, vaultDir: legacyDir });
-  assert.equal(fs.readFileSync(pending, "utf8"), raw);
-  assert.equal(fs.existsSync(vault.lockPath), false);
-  assert.equal(resolveConfig(opts).source, "config");
-  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["prefs.json"]);
+  updateConfig({ expectedRevision: 1, locale: "en" }, opts);
+  assert.deepEqual(read(), { ...prefs, revision: 2, locale: "en" });
+  assert.ok(!fs.existsSync(defaultDir));
 });
 
-test("H6: stdio startup cleans expired legacy uploads without pinning a first-run preference", async t => {
-  const { legacyDir, file, opts } = fixture(t, "win32");
-  const vault = new IrisVault(legacyDir);
+test("stdio startup cleans expired default uploads without pinning a first-run preference", async t => {
+  const { defaultDir, file, opts } = fixture(t);
+  const vault = new IrisVault(defaultDir);
   const { uploadId } = beginUpload(vault, { originalName: "tmp.png", bytes: 100, via: "app-paste" });
   const dir = path.join(vault.uploadsDir, uploadId);
   const session = path.join(dir, "session.json");
@@ -221,16 +205,14 @@ test("H6: stdio startup cleans expired legacy uploads without pinning a first-ru
   assert.equal(fs.existsSync(path.dirname(file)), false);
 });
 
-test("H6: iris_index reads one Windows preference snapshot without adopting or waiting for either lock", t => {
-  const { legacyDir, file, opts, write, read } = fixture(t, "win32");
-  const vault = new IrisVault(legacyDir);
+test("iris_index reads one preference snapshot without waiting for either lock", t => {
+  const { defaultDir, file, opts, write, read } = fixture(t);
+  const vault = new IrisVault(defaultDir);
   vault.saveIndex({ items: {} });
-  write(); // UI preferences only: the first writer would pin the legacy archive.
+  write();
   const locks = [file + ".lock", vault.lockPath];
   for (const lock of locks) fs.mkdirSync(lock);
 
-  // Keep the read-only query contract local to this request. The Windows
-  // selection probe still runs against the actual vault and preferences.
   t.mock.method(IrisVault, "forRequest", root => {
     assert.equal(root, vault.root);
     return {
@@ -254,51 +236,32 @@ test("H6: iris_index reads one Windows preference snapshot without adopting or w
   for (const lock of locks) assert.ok(fs.statSync(lock).isDirectory());
 });
 
-for (const mode of ["missing", "empty", "unrelated"]) {
-  test("Windows pins the fallback at first use; later mounting a legacy archive cannot redirect it: " + mode, t => {
-    const { legacyDir, home, opts, read } = fixture(t, "win32");
-    if (mode !== "missing") fs.mkdirSync(legacyDir);
-    if (mode === "unrelated") fs.writeFileSync(path.join(legacyDir, "personal.txt"), "leave alone");
-    const current = resolveConfig(opts);
-    assert.equal(current.source, "default");
-    assert.equal(current.root, path.join(home, ".agy-iris-vault"));
-    assert.equal(read().vaultDir, current.root);
-    assert.equal(fs.existsSync(current.root), false);
-    assert.equal(fs.existsSync(legacyDir), mode !== "missing");
-    new IrisVault(legacyDir).saveIndex({ items: {} });
-    assert.equal(resolveConfig(opts).root, current.root);
-    assert.equal(resolveConfig(opts).revision, 1);
-  });
-}
-
 for (const kind of ["bad index", "missing projection", "invalid pending", "junction", "inaccessible"]) {
-  test("damaged legacy requires recovery without creating or replacing a preference: " + kind, t => {
-    const { home, legacyDir, opts, write, read } = fixture(t, "win32");
+  test("selection rejects a damaged archive without creating or replacing a preference: " + kind, t => {
+    const { home, candidate, opts, write, read } = fixture(t);
     write();
-    if (kind === "junction") fs.symlinkSync(path.dirname(opts.env.AGY_IRIS_CONFIG), legacyDir, "junction");
-    else fs.mkdirSync(legacyDir);
-    if (kind === "bad index") fs.writeFileSync(path.join(legacyDir, "index.json"), "{");
+    if (kind === "junction") fs.symlinkSync(path.dirname(opts.env.IRIS_CONFIG), candidate, "junction");
+    else fs.mkdirSync(candidate);
+    if (kind === "bad index") fs.writeFileSync(path.join(candidate, "index.json"), "{");
     if (kind === "missing projection") {
-      fs.mkdirSync(path.join(legacyDir, "blobs"));
-      fs.writeFileSync(path.join(legacyDir, "blobs", "image.jpg"), "do not modify");
+      fs.mkdirSync(path.join(candidate, "blobs"));
+      fs.writeFileSync(path.join(candidate, "blobs", "image.jpg"), "do not modify");
     }
     if (kind === "invalid pending") {
-      fs.mkdirSync(path.join(legacyDir, ".pending"));
-      fs.writeFileSync(path.join(legacyDir, ".pending", "bad.json"), "do not replay");
+      fs.mkdirSync(path.join(candidate, ".pending"));
+      fs.writeFileSync(path.join(candidate, ".pending", "bad.json"), "do not replay");
     }
     if (kind === "inaccessible") {
       const readdir = fs.readdirSync;
       t.mock.method(fs, "readdirSync", (dir, ...args) => {
-        if (dir === legacyDir) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+        if (dir === candidate) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
         return readdir(dir, ...args);
       });
     }
-    assert.throws(() => resolveConfig(opts), { code: "VAULT_INVALID", details: { recoveryRequired: true } });
-    const current = resolveConfig({ ...opts, recover: true });
-    assert.equal(current.root, legacyDir);
-    assert.equal(current.vaultError.code, "VAULT_INVALID");
+    assert.throws(() => previewVault(candidate, opts), { code: "VAULT_INVALID" });
+    assert.equal(resolveConfig(opts).source, "default");
     assert.deepEqual(read(), prefs);
-    assert.equal(fs.existsSync(path.join(home, ".agy-iris-vault")), false);
+    assert.equal(fs.existsSync(path.join(home, ".iris-vault")), false);
   });
 }
 
@@ -328,7 +291,7 @@ test("config override rejects relative paths, directories, symlink ancestors and
   fs.symlinkSync(path.dirname(file), link, "junction");
   fs.linkSync(file, hard);
   for (const configPath of ["", "prefs.json", home, link, path.join(link, "prefs.json"), file, hard]) {
-    assert.throws(() => resolveConfig({ ...opts, env: { AGY_IRIS_CONFIG: configPath } }), { code: "CONFIG_INVALID" });
+    assert.throws(() => resolveConfig({ ...opts, env: { IRIS_CONFIG: configPath } }), { code: "CONFIG_INVALID" });
   }
 });
 
@@ -358,7 +321,7 @@ test("preview is side-effect free, rejects managed overlap, links, broken archiv
   assert.equal(previewVault(root, opts).kind, "empty");
   fs.symlinkSync(root, link, "junction");
   for (const dir of ["relative", link, path.join(link, "child"), home, path.dirname(file), path.join(file, "child"),
-    path.join(home, ".agy-iris-vault", "blobs"), path.join(home, "plugin", "new")]) {
+    path.join(home, ".iris-vault", "blobs"), path.join(home, "plugin", "new")]) {
     assert.throws(() => previewVault(dir, { ...opts, pluginDir: path.join(home, "plugin") }), { code: "VAULT_INVALID" });
   }
   fs.writeFileSync(path.join(root, "other"), "unrelated");
@@ -469,7 +432,7 @@ test("missing configured archive fails closed until explicitly replaced", t => {
 });
 
 test("P1-07: empty blobs/notes without index.json or with unrelated files are never accepted as an existing vault", t => {
-  const { home, legacyDir, opts } = fixture(t, "win32");
+  const { home, candidate, opts } = fixture(t);
   const decoy = path.join(home, "decoy");
   fs.mkdirSync(path.join(decoy, "blobs"), { recursive: true });
   fs.mkdirSync(path.join(decoy, "notes"), { recursive: true });
@@ -477,12 +440,12 @@ test("P1-07: empty blobs/notes without index.json or with unrelated files are ne
   assert.throws(() => previewVault(decoy, opts), { code: "VAULT_INVALID" });
   fs.unlinkSync(path.join(decoy, "work.json"));
   assert.throws(() => previewVault(decoy, opts), { code: "VAULT_INVALID" });
-  fs.mkdirSync(path.join(legacyDir, "blobs"), { recursive: true });
-  fs.mkdirSync(path.join(legacyDir, "notes"), { recursive: true });
-  fs.writeFileSync(path.join(legacyDir, "work.json"), "{}");
-  const adopted = resolveConfig(opts);
-  assert.equal(adopted.source, "default");
-  assert.equal(adopted.root, path.join(home, ".agy-iris-vault"));
+  fs.mkdirSync(path.join(candidate, "blobs"), { recursive: true });
+  fs.mkdirSync(path.join(candidate, "notes"), { recursive: true });
+  fs.writeFileSync(path.join(candidate, "work.json"), "{}");
+  const current = resolveConfig(opts);
+  assert.equal(current.source, "default");
+  assert.equal(current.root, path.join(home, ".iris-vault"));
 });
 
 test("P2-01 & P2-02: corrupt managed child reports VAULT_INVALID; overlapping config path is rejected before lock creation", t => {
@@ -494,11 +457,11 @@ test("P2-01 & P2-02: corrupt managed child reports VAULT_INVALID; overlapping co
   assert.throws(() => resolveConfig(opts), { code: "VAULT_INVALID" });
   assert.equal(resolveConfig({ ...opts, recover: true }).vaultError.code, "VAULT_INVALID");
 
-  const defaultVaultDir = path.join(home, ".agy-iris-vault");
+  const defaultVaultDir = path.join(home, ".iris-vault");
   const vault = new IrisVault(defaultVaultDir);
   vault.saveIndex({ items: {} });
   const beforeIndex = fs.readFileSync(vault.indexPath, "utf8");
-  const overlapOpts = { home, platform: "linux", env: { AGY_IRIS_CONFIG: vault.indexPath } };
+  const overlapOpts = { home, platform: "linux", env: { IRIS_CONFIG: vault.indexPath } };
   assert.throws(() => resolveConfig(overlapOpts), { code: "CONFIG_INVALID" });
   assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, overlapOpts), { code: "CONFIG_INVALID" });
   assert.equal(fs.readFileSync(vault.indexPath, "utf8"), beforeIndex);
@@ -529,7 +492,7 @@ test("P1-04: config lock release failure preserves committed settings receipt an
 });
 
 test("P1-R03: empty .uploads or zero-byte iris.jsonl without index.json never pass as an existing vault", t => {
-  const { home, legacyDir, opts } = fixture(t, "win32");
+  const { home, candidate, opts } = fixture(t);
   for (const variant of ["empty-uploads", "zero-log"]) {
     const dir = path.join(home, variant);
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -542,12 +505,12 @@ test("P1-R03: empty .uploads or zero-byte iris.jsonl without index.json never pa
     assert.throws(() => previewVault(dir, opts), { code: "VAULT_INVALID" });
     assert.throws(() => updateConfig({ expectedRevision: 0, vaultDir: dir }, opts), { code: "VAULT_INVALID" });
   }
-  fs.mkdirSync(path.join(legacyDir, ".uploads"), { recursive: true });
-  fs.mkdirSync(path.join(legacyDir, "logs"), { recursive: true });
-  fs.writeFileSync(path.join(legacyDir, "logs", "iris.jsonl"), "");
-  const adopted = resolveConfig(opts);
-  assert.equal(adopted.source, "default");
-  assert.equal(adopted.root, path.join(home, ".agy-iris-vault"));
+  fs.mkdirSync(path.join(candidate, ".uploads"), { recursive: true });
+  fs.mkdirSync(path.join(candidate, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(candidate, "logs", "iris.jsonl"), "");
+  const current = resolveConfig(opts);
+  assert.equal(current.source, "default");
+  assert.equal(current.root, path.join(home, ".iris-vault"));
 });
 
 test("P2-R02: physical alias override is canonicalized before any mkdirSync so vault stays untouched", t => {
@@ -557,7 +520,7 @@ test("P2-R02: physical alias override is canonicalized before any mkdirSync so v
   fs.mkdirSync(realVault);
   fs.symlinkSync(realVault, aliasVault, "junction");
   const nestedConfig = path.join(realVault, "nested", "config.json");
-  const aliasOpts = { home, platform: "win32", vaultDir: aliasVault, env: { AGY_IRIS_CONFIG: nestedConfig } };
+  const aliasOpts = { home, vaultDir: aliasVault, env: { IRIS_CONFIG: nestedConfig } };
   assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, aliasOpts), { code: "CONFIG_INVALID" });
   assert.equal(fs.existsSync(path.join(realVault, "nested")), false);
 });
@@ -570,26 +533,18 @@ function writeLogOnlyVault(dir, rotated, details) {
   if (rotated) fs.renameSync(path.join(dir, "logs", "iris.jsonl"), path.join(dir, "logs", "iris.1.jsonl"));
 }
 
-for (const location of ["selected", "legacy"]) {
-  test("a rotated log alone identifies an existing vault: " + location, t => {
-    const { home, legacyDir, opts } = fixture(t, "win32");
-    const dir = location === "legacy" ? legacyDir : path.join(home, "rotated-vault");
-    writeLogOnlyVault(dir, true, { started: performance.now(), ok: true, bytes: 100 });
-    assert.equal(fs.existsSync(path.join(dir, "index.json")), false);
-    assert.equal(fs.existsSync(path.join(dir, "logs", "iris.jsonl")), false);
-    assert.equal(previewVault(dir, opts).kind, "existing");
-    if (location === "legacy") {
-      const adopted = resolveConfig(opts);
-      assert.equal(adopted.source, "legacy");
-      assert.equal(adopted.root, legacyDir);
-    }
-  });
-}
+test("a rotated log alone identifies an existing vault for explicit selection", t => {
+  const { candidate, opts } = fixture(t);
+  writeLogOnlyVault(candidate, true, { started: performance.now(), ok: true, bytes: 100 });
+  assert.equal(fs.existsSync(path.join(candidate, "index.json")), false);
+  assert.equal(fs.existsSync(path.join(candidate, "logs", "iris.jsonl")), false);
+  assert.equal(previewVault(candidate, opts).kind, "existing");
+});
 
 for (const fault of ["corrupt", "EACCES", "EIO"]) {
-  test("P2-R4-01: damaged legacy staging protects nested config before either lock attempt: " + fault, t => {
-    const { legacyDir, opts, env } = fixture(t, "win32");
-    const vault = new IrisVault(legacyDir);
+  test("P2-R4-01: damaged default staging protects nested config before either lock attempt: " + fault, t => {
+    const { defaultDir, opts, env } = fixture(t);
+    const vault = new IrisVault(defaultDir);
     const { uploadId } = beginUpload(vault, { originalName: "a.png", bytes: 12, via: "app-drop" });
     const session = path.join(vault.uploadsDir, uploadId, "session.json");
     if (fault === "corrupt") fs.writeFileSync(session, "{");
@@ -600,8 +555,8 @@ for (const fault of ["corrupt", "EACCES", "EIO"]) {
         return read(file, ...rest);
       });
     }
-    const nested = path.join(legacyDir, "nested");
-    env.AGY_IRIS_CONFIG = path.join(nested, "config.json");
+    const nested = path.join(defaultDir, "nested");
+    env.IRIS_CONFIG = path.join(nested, "config.json");
     assert.throws(() => resolveConfig(opts), { code: "CONFIG_INVALID" });
     assert.equal(fs.existsSync(nested), false);
     assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, opts), { code: "CONFIG_INVALID" });
@@ -609,19 +564,15 @@ for (const fault of ["corrupt", "EACCES", "EIO"]) {
   });
 }
 
-for (const [kind, expected] of [
-  ["application.log", "default"], ["empty", "default"], ["zero", "default"],
-  ["iris.jsonl", "legacy"], ["iris.1.jsonl", "legacy"],
-  ["corrupt", "recovery"], ["mixed", "recovery"], [".writer.lock", "recovery"],
-  ["directory", "recovery"], ["junction", "recovery"], ["EACCES", "recovery"],
-]) {
-  test("P2-R4-02: legacy logs-only detection remains strict about IRIS and unsafe entries: " + kind, t => {
-    const { home, legacyDir, opts, file } = fixture(t, "win32");
-    const logs = path.join(legacyDir, "logs");
+for (const kind of ["application.log", "empty", "zero", "iris.jsonl", "iris.1.jsonl", "corrupt",
+  "mixed", ".writer.lock", "directory", "junction", "EACCES"]) {
+  test("logs-only selection is strict about IRIS and unsafe entries: " + kind, t => {
+    const { home, candidate, opts, file } = fixture(t);
+    const logs = path.join(candidate, "logs");
     fs.mkdirSync(logs, { recursive: true });
     if (kind === "application.log" || kind === "mixed") fs.writeFileSync(path.join(logs, "application.log"), "other");
     if (["iris.jsonl", "iris.1.jsonl", "mixed"].includes(kind)) {
-      writeLogOnlyVault(legacyDir, kind === "iris.1.jsonl");
+      writeLogOnlyVault(candidate, kind === "iris.1.jsonl");
     }
     if (kind === "zero" || kind === "corrupt") fs.writeFileSync(path.join(logs, "iris.jsonl"), kind === "zero" ? "" : "{");
     if (kind === ".writer.lock" || kind === "directory") fs.mkdirSync(path.join(logs, kind));
@@ -637,46 +588,42 @@ for (const [kind, expected] of [
         return read(dir, ...rest);
       });
     }
-    if (expected === "recovery") {
-      assert.throws(() => resolveConfig(opts), { code: "VAULT_INVALID", details: { recoveryRequired: true } });
-      assert.equal(fs.existsSync(file), false);
-    } else {
-      assert.equal(resolveConfig(opts).source, expected);
-      if (expected === "default") assert.throws(() => previewVault(legacyDir, opts), { code: "VAULT_INVALID" });
-    }
+    if (kind.startsWith("iris.")) assert.equal(previewVault(candidate, opts).kind, "existing");
+    else assert.throws(() => previewVault(candidate, opts), { code: "VAULT_INVALID" });
+    assert.equal(fs.existsSync(file), false);
   });
 }
 
 for (const [kind, prepare, fromEnv] of [
-  ["valid index", ({ legacyDir, home }) => {
+  ["valid index", ({ defaultDir, home }) => {
     const sample = path.join(home, "sample.png");
     fs.writeFileSync(sample, PNG.sync.write(new PNG({ width: 1, height: 1 })));
-    new IrisVault(legacyDir).ingestFile(sample);
+    new IrisVault(defaultDir).ingestFile(sample);
   }, true],
-  ["upload without index", ({ legacyDir }) => {
-    fs.mkdirSync(legacyDir);
-    beginUpload(new IrisVault(legacyDir), { originalName: "a.png", bytes: 16, via: "app-picker" }, "conv-1");
+  ["upload without index", ({ defaultDir }) => {
+    fs.mkdirSync(defaultDir);
+    beginUpload(new IrisVault(defaultDir), { originalName: "a.png", bytes: 16, via: "app-picker" }, "conv-1");
   }, true],
-  ["desktop.ini and corrupt upload", ({ legacyDir }) => {
-    const sessionDir = path.join(legacyDir, ".uploads", "11111111-1111-4111-8111-111111111111");
+  ["desktop.ini and corrupt upload", ({ defaultDir }) => {
+    const sessionDir = path.join(defaultDir, ".uploads", "11111111-1111-4111-8111-111111111111");
     fs.mkdirSync(sessionDir, { recursive: true });
-    fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
+    fs.writeFileSync(path.join(defaultDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
     fs.writeFileSync(path.join(sessionDir, "session.json"), "{");
   }],
-  ["upload lock alone", ({ legacyDir }) => {
-    fs.mkdirSync(path.join(legacyDir, ".uploads", ".upload.lock"), { recursive: true });
+  ["upload lock alone", ({ defaultDir }) => {
+    fs.mkdirSync(path.join(defaultDir, ".uploads", ".upload.lock"), { recursive: true });
   }],
-  ["desktop.ini and log writer lock", ({ legacyDir }) => {
-    fs.mkdirSync(path.join(legacyDir, "logs", ".writer.lock"), { recursive: true });
-    fs.writeFileSync(path.join(legacyDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
+  ["desktop.ini and log writer lock", ({ defaultDir }) => {
+    fs.mkdirSync(path.join(defaultDir, "logs", ".writer.lock"), { recursive: true });
+    fs.writeFileSync(path.join(defaultDir, "desktop.ini"), "[.ShellClassInfo]\r\n");
   }],
 ]) {
-  test("legacy directory blocks nested config before any mkdir: " + kind, t => {
-    const f = fixture(t, "win32");
+  test("default directory blocks nested config before any mkdir: " + kind, t => {
+    const f = fixture(t);
     prepare(f);
-    const nested = path.join(f.legacyDir, "nested");
+    const nested = path.join(f.defaultDir, "nested");
     const configPath = path.join(nested, "config.json");
-    const opts = fromEnv ? { ...f.opts, env: { AGY_IRIS_CONFIG: configPath } } : { ...f.opts, configPath };
+    const opts = fromEnv ? { ...f.opts, env: { IRIS_CONFIG: configPath } } : { ...f.opts, configPath };
     assert.throws(() => resolveConfig(opts), { code: "CONFIG_INVALID" });
     assert.equal(fs.existsSync(nested), false);
     assert.throws(() => updateConfig({ expectedRevision: 0, locale: "en" }, opts), { code: "CONFIG_INVALID" });
@@ -685,8 +632,8 @@ for (const [kind, prepare, fromEnv] of [
 }
 
 test("R8-P2-01: read-only resolveConfig checks only selected root while writes keep full boundary precheck", t => {
-  const { home, opts } = fixture(t, "linux");
-  const defaultDir = path.join(home, ".agy-iris-vault");
+  const { home, opts } = fixture(t);
+  const defaultDir = path.join(home, ".iris-vault");
   const vaultA = path.join(home, "vault-a");
   const nestedInDefault = path.join(defaultDir, "nested");
   const nestedConfig = path.join(nestedInDefault, "config.json");
@@ -705,26 +652,9 @@ test("R8-P2-01: read-only resolveConfig checks only selected root while writes k
   assert.equal(fs.existsSync(nestedInDefault), false);
 });
 
-test("R8-P2-01: read-only resolveConfig(adopt:false) preserves CONFIG_INVALID over damaged legacy root", t => {
-  const { home, legacyDir, opts } = fixture(t, "win32");
-  fs.mkdirSync(path.join(legacyDir, "logs", ".writer.lock"), { recursive: true });
-  const nested = path.join(legacyDir, "nested");
-  const nestedOpts = { ...opts, adopt: false, configPath: path.join(nested, "config.json") };
-  assert.throws(() => resolveConfig(nestedOpts), { code: "CONFIG_INVALID" });
-  assert.equal(fs.existsSync(nested), false);
-
-  // A junction legacy directory must never be followed to config; it still reports VAULT_INVALID.
-  const target = path.join(home, "junction-target");
-  const junctionLegacy = path.join(home, "legacy-junction");
-  fs.mkdirSync(target, { recursive: true });
-  fs.symlinkSync(target, junctionLegacy, "junction");
-  assert.throws(() => resolveConfig({ ...opts, adopt: false, legacyDir: junctionLegacy, configPath: path.join(target, "config.json") }),
-    { code: "VAULT_INVALID", details: { recoveryRequired: true } });
-});
-
 test("P2-05: saved vaultDir pointing directly at existing config file reports CONFIG_INVALID on read-only resolve", t => {
-  const { file, opts, write } = fixture(t, "linux");
+  const { file, opts, write } = fixture(t);
   write({ schemaVersion: 1, revision: 1, vaultDir: file, locale: "auto", hoverDwellMs: 400 });
-  assert.throws(() => resolveConfig({ ...opts, adopt: false }), { code: "CONFIG_INVALID" });
-  assert.throws(() => resolveConfig({ ...opts, adopt: false, recover: true }), { code: "CONFIG_INVALID" });
+  assert.throws(() => resolveConfig({ ...opts }), { code: "CONFIG_INVALID" });
+  assert.throws(() => resolveConfig({ ...opts, recover: true }), { code: "CONFIG_INVALID" });
 });

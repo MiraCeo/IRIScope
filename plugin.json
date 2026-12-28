@@ -1,11 +1,11 @@
 {
   "name": "agy-iris",
-  "displayName": "agy-iris",
-  "version": "0.6.5",
-  "homepage": "https://github.com/MiraCeo/agy-iris",
-  "repository": "https://github.com/MiraCeo/agy-iris",
+  "displayName": "IRIScope",
+  "version": "0.7.0",
+  "homepage": "https://github.com/MiraCeo/IRIScope",
+  "repository": "https://github.com/MiraCeo/IRIScope",
   "logo": "assets/logo.svg",
-  "description": "Archive original images locally by SHA-256, inspect adaptive overviews, read fine details at 1:1 and record reusable notes in Antigravity.",
+  "description": "Archive original images locally by SHA-256, inspect adaptive overviews, read fine details at 1:1 and record reusable notes with IRIScope.",
   "author": {
     "name": "MiraCeo",
     "url": "https://github.com/MiraCeo"
@@ -22,8 +22,8 @@
     "notes"
   ],
   "suggestedPrompts": [
-    "Inspect this local image with agy-iris and check if a verified note already exists",
+    "Inspect this local image with IRIScope and check if a verified note already exists",
     "Generate a ruler-annotated overview for a large table image and crop dense cells at 1:1",
-    "Search the agy-iris vault index by client, project, or tag"
+    "Search the IRIS Vault index by client, project, or tag"
   ]
 }

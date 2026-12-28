@@ -212,8 +212,13 @@ export function albumGroup({ groupKey, groupLabel, sortMs }, groupBy, now = Date
   return { key, label: key === day(today) ? t("昨天") : date.toLocaleDateString(languageTag(), { dateStyle: "long" }) };
 }
 
+function clientDisplayLabel(client, fallback = client) {
+  return client === "agy" ? "Antigravity" : client === "codex" ? "Codex" : client === "cli" ? "CLI" : fallback;
+}
+
 // Names without a descriptor come from the archive and are never translated.
-export function folderName({ name, nameKey, nameMs }) {
+export function folderName({ client, name, nameKey, nameMs }) {
+  if (nameKey === "client") return clientDisplayLabel(client, name);
   if (nameKey === "library") return t("图片资料库");
   if (nameKey === "unlinked") return t("未关联对话的本地图片");
   if (nameKey === "untitled") return t("未命名对话");
@@ -285,7 +290,7 @@ function bindOpen(tile, main, select, open) {
   };
 }
 
-export function folderCard(item, { enter, select }) {
+export function folderCard(item, { enter, select, showHost }) {
   const tile = el("article", "tile folder"), main = el("button", "tile-open");
   tile.dataset.id = item.nodeId;
   const open = () => enter(item);
@@ -323,7 +328,10 @@ export function folderCard(item, { enter, select }) {
     id.title = thread.title = item.conversationId;
     info.append(id, thread);
   }
-  if (item.current) info.append(el("span", "folder-current", msg("当前对话")));
+  if (item.current) info.append(el("span", "folder-current", item.kind === "client" ? msg("当前宿主") : msg("当前对话")));
+  if (showHost && item.client && (item.kind === "conversation" || item.kind === "unlinked")) {
+    info.append(el("bdi", "folder-host", clientDisplayLabel(item.client)));
+  }
   main.append(frame, info);
   tile.append(main);
   return { tile, cells, opener: main, titleEl: label, item, open, id: tile.dataset.id };

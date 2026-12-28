@@ -43,21 +43,22 @@ const region = { x: 1, y: 1, w: 40, h: 8 };
 function session(t, limits = {}) {
   const ctx = fixture(t);
   const { home, vault, crops, thumbs } = ctx;
-  for (const [key, value] of Object.entries({ AGY_IRIS_PREWARM: "1", IRIS_APP_HTML: undefined,
-    AGY_IRIS_MAX_CROPS: undefined, AGY_IRIS_MAX_CROP_BYTES: undefined,
-    AGY_IRIS_MAX_THUMBS: undefined, AGY_IRIS_MAX_THUMB_BYTES: undefined })) {
+  for (const [key, value] of Object.entries({ IRIS_PREWARM: "1",
+    IRIS_MAX_CROPS: undefined, IRIS_MAX_CROP_BYTES: undefined,
+    IRIS_MAX_THUMBS: undefined, IRIS_MAX_THUMB_BYTES: undefined })) {
     const previous = process.env[key];
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
   const configPath = path.join(home, "prefs", "config.json");
-  const configOptions = { home, vaultDir: vault.root, configPath, env: {}, legacyDir: path.join(home, "legacy"), ...limits };
+  const configOptions = { home, vaultDir: vault.root, configPath, env: {}, ...limits };
   const input = path.join(home, secret + ".png");
   fs.writeFileSync(input, PNG.sync.write(new PNG({ width: 2101, height: 20 })));
   const { sha256 } = vault.ingestFile(input, { tags: [secret], conversationId: secret });
   const prewarm = new PrewarmSession(), paneId = randomUUID();
-  const { handlePayload: run, close } = createMcpHandler({ configOptions, prewarm });
+  const appResource = {};
+  const { handlePayload: run, close } = createMcpHandler({ appResource, configOptions, prewarm });
   t.after(close);
   let id = 1;
   run({ jsonrpc: "2.0", method: "initialize", id, params: {
@@ -80,7 +81,7 @@ function session(t, limits = {}) {
   });
   const thumbRead = () => app("image", { sha256, tier: "thumb" });
   const pngs = (dir = crops) => fs.readdirSync(dir).filter(name => name.endsWith(".png"));
-  return { ...ctx, sha256, configPath, configOptions, app, rpc, clear, request, watch, thumbRead, pngs,
+  return { ...ctx, appResource, sha256, configPath, configOptions, app, rpc, clear, request, watch, thumbRead, pngs,
     thumbFile: path.join(thumbs, sha256 + "_th_t1_m320.png"), idle: () => prewarm.whenIdle() };
 }
 
@@ -98,8 +99,8 @@ function holdWorker(t, type) {
 
 test("Health, Settings, vault and thumbnail eviction share one effective policy without persisting it", async t => {
   const { vault, app, configPath, thumbRead, thumbFile } = session(t, { maxThumbs: 0 });
-  process.env.AGY_IRIS_MAX_CROPS = "7";
-  process.env.AGY_IRIS_MAX_THUMBS = "42";
+  process.env.IRIS_MAX_CROPS = "7";
+  process.env.IRIS_MAX_THUMBS = "42";
   const policy = { crops: { limit: 7, source: "env" }, thumbs: { limit: 0, source: "explicit" },
     cropBytes: { limit: 268435456, source: "default" },
     thumbBytes: { limit: 134217728, source: "default" } };
@@ -134,16 +135,16 @@ test("summary, logs and verify are zero-write even with an existing cache genera
 });
 
 test("clear receipts and cache.clear logs project counters only; override, epoch and busy fences precede mutation", async t => {
-  const { rpc, clear, request, crops, thumbs, vault, pair, put } = session(t);
+  const { appResource, rpc, clear, request, crops, thumbs, vault, pair, put } = session(t);
   const file = pair(crops, crop(1));
   pair(thumbs, thumb(3));
   const cap = async () => (await rpc("app_open", {})).result._meta["agy-iris/governance"].cacheClear;
   const error = async args => (await rpc("app_manage", args)).result.structuredContent.error.code;
   assert.equal(await cap(), 1);
-  process.env.IRIS_APP_HTML = path.join(vault.root, "external.html");
+  appResource.file = path.join(vault.root, "external.html");
   assert.equal(await cap(), 0);
   assert.equal(await error(request("both")), "GOVERNANCE_DISABLED");
-  delete process.env.IRIS_APP_HTML;
+  delete appResource.file;
   assert.equal(await error({ ...request("both"), vaultEpoch: 2 }), "VAULT_CHANGED");
   assert.equal((await rpc("app_manage", { ...request("both"), force: true })).error.code, -32602);
   assert.equal(fs.existsSync(file), true);

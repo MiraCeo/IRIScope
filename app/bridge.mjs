@@ -4,6 +4,13 @@ export const canRename = meta => meta?.["agy-iris/governance"]?.aliases === 1;
 export const isCommit = (name, args) => name === "manage" &&
   (args.action === "confirmDelete" || args.action === "patchMetadata");
 
+// The original field is the canonical response key even when the server
+// derived its value exclusively from another host's request metadata.
+function consumptionConversation(meta) {
+  return meta?.["antigravity.google/conversation_id"] ?? meta?.["iris/conversation_id"]
+    ?? (meta?.["iris/client"] === "codex" ? meta["openai/conversation_id"] ?? meta["codex/thread_id"] : null) ?? null;
+}
+
 // Keep four slots for the entire view, not four per component. Never start
 // another chunk of an obsolete read, including jobs waiting in this queue.
 export function createCaller(app) {
@@ -60,7 +67,7 @@ export function createCaller(app) {
         if (name === "open") job.meta = result._meta;
         if (name === "consumption") return {
           ...body.data,
-          conversationId: result._meta?.["antigravity.google/conversation_id"] ?? null,
+          conversationId: consumptionConversation(result._meta),
           vaultKey: result._meta?.["agy-iris/vault"] ?? null,
         };
         return body.data;
@@ -132,7 +139,8 @@ const acknowledgement = {
   },
 };
 
-export async function openFileView(app, { blobUri }) {
+export async function openFileView(app, { blobUri }, { supported = true } = {}) {
+  if (!supported) throw new Error(t("宿主不支持文件视图，请使用「打开原图位置」"));
   if (!blobUri?.startsWith("file:///")) throw new Error(t("原图地址无效"));
   try {
     const result = await app.request({

@@ -10,7 +10,7 @@ import { createThumbnails } from "../app/gallery.mjs";
 import { createAliasEditor } from "../app/governance.mjs";
 import { bindPreview, dismissPreview, HOVER_DWELL_MS, setHoverDwellMs } from "../app/hover-preview.mjs";
 import { PillSet } from "../app/pills.mjs";
-import { dom, find, fire, image, mountApp, project, root, selectCard, thread } from "./app-fixture.mjs";
+import { dom, find, fire, image, mountApp, hostFolder, root, selectCard, thread } from "./app-fixture.mjs";
 
 const sha = image.sha256;
 const target = { ...image, pixelOpsSupported: true, format: "png" };
@@ -396,8 +396,8 @@ async function mount(t, aux = true) {
           data.items = state.record ? [{ ...image, recordId: state.record, userTitle: state.title }] : [];
           if (state.multiple) data.items.push(other);
         }
-        data.breadcrumbs = args.nodeId === thread.nodeId ? [root, project, thread] :
-          args.nodeId === project.nodeId ? [root, project] : [root];
+        data.breadcrumbs = args.nodeId === thread.nodeId ? [root, hostFolder, thread] :
+          args.nodeId === hostFolder.nodeId ? [root, hostFolder] : [root];
         if (!state.record && args.nodeId === thread.nodeId) data.nodeMissing = true;
       }
       if (name === "iris_app_detail") return ok({ ...image, image, sources: [], observations: [], obsTotal: 0,
@@ -576,7 +576,7 @@ test("global App: return to nearest surviving ancestor after delete and retain r
   await openCard(n);
   state.partial = true;
   await erase();
-  assert.equal(lists.at(-1).nodeId, project.nodeId);
+  assert.equal(lists.at(-1).nodeId, hostFolder.nodeId);
   assert.match(n.toast.textContent, /rebuild-index/);
 });
 

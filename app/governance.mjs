@@ -12,7 +12,7 @@ export const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.tes
 
 const sourceNames = {
   default: key("默认值"), config: key("配置文件"), env: key("环境变量"),
-  explicit: key("显式指定"), legacy: key("旧版资料库"),
+  explicit: key("显式指定"),
 };
 export const sourceLabel = source => msg(sourceNames[source] ?? key("未知"));
 export const number = value => Number.isFinite(value) ? value.toLocaleString(languageTag()) : "—";

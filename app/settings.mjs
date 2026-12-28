@@ -30,7 +30,7 @@ export function versionNotice(appVersion) {
 }
 
 export function createSettings({
-  aux = false, call, blocked, reload, hostLocale, notify, onBack, onHealth, onChange, onDisplayChange, onCopyPath,
+  isAux = () => false, call, blocked, reload, hostLocale, notify, onBack, onHealth, onChange, onDisplayChange, onCopyPath,
 }) {
   const back = get("settings-back"), health = get("settings-health"), content = get("settings-content");
   const categories = ["display", "vault", "cache"].map(name => ({
@@ -48,7 +48,8 @@ export function createSettings({
   // A suspended edit owns both its draft and its original config revision.
   // Directory confirmation, unlike the draft, only lives while visible.
   let editing = false, visible = false, scrollTop = 0, loading, observed = 0, statusSeq = 0;
-  health.hidden = aux;
+  function syncSurface() { health.hidden = isAux(); }
+  syncSurface();
   let current;
   function select(tab) {
     if (current === tab) return;
@@ -78,7 +79,7 @@ export function createSettings({
   copy.onclick = () => { if (!copy.disabled) return onCopyPath?.(saved.vaultDir, "vault"); };
   back.onclick = () => { if (visible && !pending) return onBack(); };
   blockedBack.onclick = () => { if (visible && !pending && blocked()) return onBack(); };
-  health.onclick = () => { if (!aux && visible && enabled && !pending) return onHealth(); };
+  health.onclick = () => { if (!isAux() && visible && enabled && !pending) return onHealth(); };
   function applyLanguage() {
     if (setLocale(resolveLocale(pref, hostLocale()))) dismissPreview();
   }
@@ -88,7 +89,7 @@ export function createSettings({
     globalSize.value = gridSizeGlobal;
     auxSize.value = gridSizeAux;
     seconds.value = String(showSeconds);
-    document.body.dataset.cardSize = aux ? gridSizeAux : gridSizeGlobal;
+    document.body.dataset.cardSize = isAux() ? gridSizeAux : gridSizeGlobal;
     setShowSeconds(showSeconds);
     onDisplayChange?.();
   }
@@ -205,11 +206,11 @@ export function createSettings({
     setText(active, data.vaultDir);
     setText(source, sourceLabel(data.vaultSource));
     setText(get("vault-override"), msg(data.vaultSource === "explicit"
-      ? key("启动参数已指定资料库，目录只读。") : key("AGY_IRIS_VAULT 已指定资料库，目录只读。")));
-    budget.hidden = !data.cachePolicy && !aux;
+      ? key("启动参数已指定资料库，目录只读。") : key("IRIS_VAULT 已指定资料库，目录只读。")));
+    budget.hidden = !data.cachePolicy && !isAux();
     budget.replaceChildren();
     if (data.cachePolicy) budget.append(cachePolicyBlock(data.cachePolicy));
-    if (aux) budget.append(el("p", "", msg("请在完整版的「健康与日志」中清理缓存。")));
+    if (isAux()) budget.append(el("p", "", msg("请在完整版的「健康与日志」中清理缓存。")));
   }
   function accept(data) {
     saved = data;
@@ -343,7 +344,7 @@ export function createSettings({
   }
   refresh();
   return {
-    show, hide,
+    show, hide, syncSurface,
     get enabled() { return enabled; },
     get pending() { return visible && pending; },
     get onboardingDismissed() { return enabled && saved ? saved.onboardingDismissed : undefined; },

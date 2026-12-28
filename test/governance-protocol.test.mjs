@@ -36,17 +36,14 @@ const init = { capabilities: extension, protocolVersion: "2025-11-25", clientInf
 function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "iris-governance-")));
   const vaultDir = path.join(home, "vault");
-  const configOptions = { home, env: {}, legacyDir: path.join(home, "legacy"), vaultDir,
+  const configOptions = { home, env: {}, vaultDir,
     configPath: path.join(home, "prefs", "config.json") };
-  const previous = process.env.IRIS_APP_HTML;
-  delete process.env.IRIS_APP_HTML;
+  const appResource = {};
   t.after(() => {
-    if (previous === undefined) delete process.env.IRIS_APP_HTML;
-    else process.env.IRIS_APP_HTML = previous;
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
   function session(governanceHandlers, ui = true) {
-    const { handlePayload: run, close } = createMcpHandler({ configOptions, governanceHandlers });
+    const { handlePayload: run, close } = createMcpHandler({ appResource, configOptions, governanceHandlers });
     t.after(close);
     let seq = 0;
     const rpc = (method, params, id = ++seq) => run({ jsonrpc: "2.0", id, method, params });
@@ -56,7 +53,7 @@ function fixture(t) {
     const manage = (args, id) => app("manage", args, id);
     return { tools: rpc("tools/list").result.tools, app, manage, close };
   }
-  return { home, vault: new IrisVault(vaultDir), configOptions, session };
+  return { appResource, home, vault: new IrisVault(vaultDir), configOptions, session };
 }
 
 test("ingest_begin preserves the upload and offline recovery fields, never config unlock diagnostics", async t => {
@@ -152,7 +149,7 @@ test("manage is visible only to negotiated Apps, never part of the six model too
 });
 
 test("capabilities track actual handler functions, both delete phases, and the live HTML write guard", async t => {
-  const { session, home } = fixture(t);
+  const { appResource, session, home } = fixture(t);
   const handler = t.mock.fn(() => ({ committed: true }));
   const partial = Object.assign(Object.create({ clearCache: handler }), { previewDelete: handler, setAlias: handler, patchMetadata: true });
   assert.deepEqual(GOVERNANCE_CAPABILITIES(partial), { ...zero, aliases: 1 });
@@ -160,13 +157,13 @@ test("capabilities track actual handler functions, both delete phases, and the l
   const caps = async () => (await app("open", {})).result._meta["agy-iris/governance"];
   assert.deepEqual(await caps(), makeGovernanceCapabilities());
   for (const args of actions) checkError(await manage({ ...args, vaultEpoch: 9 }), "VAULT_CHANGED");
-  process.env.IRIS_APP_HTML = path.join(home, "external.html");
+  appResource.file = path.join(home, "external.html");
   assert.deepEqual(await caps(), zero);
   for (const args of actions) checkError(await manage(args), "GOVERNANCE_DISABLED");
   checkError(await session().manage(cache), "GOVERNANCE_DISABLED");
   assert.equal(handler.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(home), []);
-  delete process.env.IRIS_APP_HTML;
+  delete appResource.file;
   assert.equal((await manage(alias)).result.structuredContent.data.committed, true);
   assert.equal(handler.mock.callCount(), 1);
 });
@@ -453,9 +450,9 @@ test("oversized RPC ids preserve small write and post-commit recovery receipts, 
 test("stdio preserves a long escaped id and commit even with malformed, unrelated batch diagnostics", async t => {
   const { vault, configOptions } = fixture(t);
   vault.ensureLayout();
-  const old = process.env.AGY_IRIS_CONFIG;
-  process.env.AGY_IRIS_CONFIG = configOptions.configPath;
-  t.after(() => { if (old === undefined) delete process.env.AGY_IRIS_CONFIG; else process.env.AGY_IRIS_CONFIG = old; });
+  const old = process.env.IRIS_CONFIG;
+  process.env.IRIS_CONFIG = configOptions.configPath;
+  t.after(() => { if (old === undefined) delete process.env.IRIS_CONFIG; else process.env.IRIS_CONFIG = old; });
   const id = '"\\'.repeat(70000);
   const input = Readable.from([
     { jsonrpc: "2.0", method: "initialize", id: 1, params: init },
