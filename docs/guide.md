@@ -1,14 +1,15 @@
 English · [简体中文](guide.zh-CN.md) · [Back to README](../README.md)
 
-# IRIScope v0.7.2 — User guide, CLI and recovery
+# IRIScope v0.7.3 — User guide, CLI and recovery
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) keeps the original, its sources and your observations together. The host can request a preview or exact region by reference instead of attaching another copy.
 
 ## Connect a host
 
-From a full checkout, use Node.js 20+ and run `npm ci` and `npm run build:app`.
+Make Node.js 20+ available on PATH. The repository ships the UI and Node codecs, so Git and Marketplace installs need no `npm ci`, build or `node_modules`.
 
-- **Antigravity:** run `node scripts/install.mjs` for `~/.gemini/config/plugins/agy-iris`, or append `--target <dedicated-directory>`. Restart and enable **IRIScope**. The menu is **IRIS Vault**.
+- **Antigravity:** run `agy plugin install https://github.com/MiraCeo/IRIScope`. Restart and enable **IRIScope**. The menu is **IRIS Vault**.
+- **Local Antigravity deployment:** instead of the Git command, run `node scripts/install.mjs` from a checkout for a managed install at `~/.gemini/config/plugins/agy-iris`, or append `--target <dedicated-directory>`. Use a dedicated directory, not a Git checkout.
 - **Codex:** use the [local Codex plugin](#codex). Do not also register the old generic stdio server; this would duplicate the tools.
 - **CLI:** run `node src/cli.mjs --help` from the checkout. Examples using `agy-iris` assume that command is on PATH.
 
@@ -16,7 +17,7 @@ IRIS Core handles images and storage. The Host Adapter resolves the acting clien
 
 ## Codex
 
-Run the commands below from the repository root after building the App. Choose **one** install: the standard build for daily use, or the isolated Windows trial. Both use the same marketplace name, `iriscope-local`.
+Run the commands below from the repository root. The marketplace builder packages the committed bundles without copying `node_modules`. Choose **one** install: the standard build for daily use, or the isolated Windows trial. Both use the same marketplace name, `iriscope-local`.
 
 ### Standard install
 
@@ -60,7 +61,7 @@ Drop or paste an image in the panel. Attach it with + or select a region. The te
 
 ### Rebuild or switch installs
 
-1. After updating the checkout, rerun `npm ci` and `npm run build:app`. Build the standard marketplace into a **new** directory, for example `npm run build:codex -- --out ./dist/codex-next`. The builder refuses to overwrite a nonempty directory.
+1. After updating the checkout, build the standard marketplace into a **new** directory, for example `npm run build:codex -- --out ./dist/codex-next`. The builder refuses to overwrite a nonempty directory.
 2. Note the active vault and settings paths, finish uploads and resolve drafts. Remove the previous plugin and marketplace as described below.
 3. Register the new directory with `codex plugin marketplace add ./dist/codex-next`, then run `codex plugin add iriscope@iriscope-local`. Reopen the panel in a new thread; restart Codex if it still shows the previous build. Check **Settings → Vault** before adding images.
 
@@ -75,7 +76,7 @@ codex plugin marketplace remove iriscope-local
 
 ## Settings and vault path resolution
 
-**Upgrading from v0.7.0 or v0.7.1:** keep the same vault and configuration. Neither needs conversion. Opening or verifying the vault does not create a folder file.
+**Upgrading from v0.7.0–v0.7.2:** keep the same vault and configuration. Neither needs conversion. Opening or verifying the vault does not create a folder file.
 
 **Upgrading from v0.6.5 or earlier:** note the absolute path of the vault you want to keep. The new defaults apply on every OS. Previous paths and environment names are not consulted. A newly empty gallery does not mean your images were deleted.
 
@@ -265,7 +266,16 @@ For images that cannot be read losslessly in one pass, a new `verified-1:1` obse
 
 ## Build and testing
 
-`node scripts/build-app.mjs --check` compares the single-file bundle byte for byte. The release limit is 320 KiB with zero SDK, Zod or other vendor bytes. Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite has an isolated home, vault and config. Four parallel upgrade suites cover 37 manifest releases, 26 vault writers and two pre-manifest cases (117 total).
+For development, run `npm ci` in a full clone. Use `npm run build:codecs` and `npm run build:app` to regenerate the bundles. To verify the shipped bytes **without rewriting them**, run:
+
+```sh
+node scripts/build-codecs.mjs --check
+node scripts/build-app.mjs --check
+```
+
+`src/vendor-codecs.mjs` bundles `jpeg-js@0.4.4` and `pngjs@7.0.0` with their licenses (256 KiB limit). The browser App has a separate 320 KiB release limit and contains no SDK, Zod or other vendor bytes.
+
+Run `npm test`, `npm run test:integration` and `npm run test:upgrade` separately or use `npm run test:all`. Each suite isolates the home, vault and config. The Git runtime test exercises PNG/JPEG tools and the image worker with no ancestor `node_modules`. Four parallel upgrade suites cover 38 manifest releases, 27 vault writers and two pre-manifest cases (121 total). The three most recent baselines are v0.7.0, v0.7.1 and v0.7.2.
 
 ### Offline browser tests
 
@@ -294,9 +304,11 @@ node test/browser/edge-ux-check.mjs
 
 ### Interrupted deployment
 
-Managed installations (including upgrades from v0.1.3–v0.7.1) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
+Local installations managed by `scripts/install.mjs` (including upgrades from v0.1.3–v0.7.2) keep `.agy-iris-manifest.json`. Modified or unmanaged files block replacement. Retain the verified migration backup under `.agy-iris-backups` for v0.1.2.
 
 A first install to a missing directory uses one rename, then syncs the parent directory where supported. Replacing an existing directory, even an empty one, uses two renames: old target to `previous`, then `next` to target. This is not an indivisible swap. The parent’s `.agy-iris-deploy-<hash>.tx.json` records the atomic replacement. A Windows in-place fallback is possible only if the first rename fails with `EBUSY` or `EPERM`, the old target is still intact, `previous` is absent and the installer has safely removed its own prepared transaction.
+
+In-place upgrades remove authorized obsolete files, prune empty directories deepest first, then commit the manifest. For v0.1.2 only the backed-up codec trees and a recognized npm lock qualify. Rollback recreates the directory tree before restoring files. Interrupted pruning can be `partial`; an early missing directory or a re-created `node_modules` after commit is a `conflict`.
 
 If stdout reports `published:true` but cleanup or lock release failed, **do not publish again**. Keep the receipt and the remaining files. After a hard exit, first confirm that all installers have stopped. Preserve the evidence, then move any stale deployment lock aside offline. Run the installer with the **same target**. An existing transaction triggers diagnosis only, even when the target is absent. The installer exits with a nonzero status and reports the diagnostic `phase` as JSON on stderr:
 

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import jpeg from "jpeg-js";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import {
   cropRgba, downscaleIntegerBox, encodePng, generateCrops, generateOverview, overviewRef,
   cacheDigest, planCropArtifacts, planOverviewArtifact, planOverviewLayout, prepareCropRef,

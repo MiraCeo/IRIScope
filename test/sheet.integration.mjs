@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { SHEET_CROP_RE, tryThumbLock } from "../src/cache-maintenance.mjs";
 import { bumpGenerationLocked } from "../src/governance.mjs";
 import {

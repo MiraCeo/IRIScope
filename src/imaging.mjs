@@ -11,8 +11,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import jpeg from "jpeg-js";
-import { PNG } from "pngjs";
+import { jpeg, PNG } from "./vendor-codecs.mjs";
 import {
   PACK_HEADER_HEIGHT, PACK_VERSION, computeHeaderPlan, packRects2D, packSinglePageOrdered,
   paintPackedPlacements, renderPackedCanvas,

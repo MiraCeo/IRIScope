@@ -13,13 +13,14 @@ import { HISTORY_FILE } from "../src/conversation-history.mjs";
 import { GENERATIONS_FILE, MANAGE_INPUT_SCHEMA } from "../src/governance.mjs";
 import { atomicWriteFile, syncDirectory } from "../src/shared.mjs";
 
-const runtime = ["package.json", "plugin.json", "mcp_config.json", "rules", "assets", "src", "node_modules"];
+const runtime = ["package.json", "plugin.json", "mcp_config.json", "rules", "assets", "src"];
+const manifestRoots = [...runtime, "node_modules"]; // Historical installs still own their codec trees.
 const legacyModules = ["cli", "headers", "imaging", "mcp-entry", "mcp-server", "shared", "vault"];
 const modules = [...legacyModules, "config", "app-router", "app-catalog", "app-upload", "app-images", "image-worker",
   "prewarm", "operation-log", "index-query", "timestamp", "pill-source", "consumption", "governance", "conversation-aliases",
   "conversation-history", "conversation-folders", "crop-evidence", "verified-scope", "cache-maintenance", "canvas-pack", "sheet", "pack-grouping",
-  "diff", "mcp-serializers", "vault-schema", "clipboard", "host-adapter", "model-profiles"];
-const dependencies = ["jpeg-js", "pngjs"]; // Neither package has runtime transitive dependencies.
+  "diff", "mcp-serializers", "vault-schema", "clipboard", "host-adapter", "model-profiles", "vendor-codecs"];
+const legacyDependencies = ["jpeg-js", "pngjs"];
 const legacyTools = ["iris_crop", "iris_index", "iris_inspect", "iris_note", "iris_overview"];
 const tools = [...legacyTools, "iris_sheet"].sort();
 const appTools = [
@@ -28,7 +29,6 @@ const appTools = [
   "iris_app_ingest_chunk", "iris_app_ingest_commit", "iris_app_list", "iris_app_logs", "iris_app_manage", "iris_app_open",
   "iris_app_prewarm", "iris_app_reveal", "iris_app_settings",
 ];
-const excluded = new Set([".git", "test", "docs", "scripts", "node_modules", ".bin"]);
 const manifest = ".agy-iris-manifest.json";
 const stagingPrefix = ".agy-iris-staging-";
 const recovery = "offline-deployment-recovery";
@@ -36,6 +36,7 @@ const sha = data => createHash("sha256").update(data).digest("hex");
 const lstat = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const readJSON = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const physicalKey = file => process.platform === "win32" ? file.toLowerCase() : file;
+const compareDepthDesc = (a, b) => b.split("/").length - a.split("/").length || (a < b ? 1 : a > b ? -1 : 0);
 const deploymentPrefix = target => path.join(path.dirname(target), ".agy-iris-deploy-" + sha(physicalKey(target)));
 
 function contains(parent, child) {
@@ -241,8 +242,14 @@ function validateRuntime(dir, tree, legacy = false) {
       !isDeepStrictEqual(Object.keys(iris.tools ?? {}).sort(), expectedTools)) {
     throw new Error("Invalid MCP configuration or entrypoint");
   }
-  if (Object.keys(pkg.dependencies ?? {}).length !== dependencies.length || !dependencies.every(n => pkg.dependencies[n]) ||
-      (!legacy && pkg.dependencies["jpeg-js"] !== "0.4.4")) {
+  if (!legacy) {
+    if (pkg.dependencies !== undefined) throw new Error("Invalid runtime dependencies");
+    for (const rel of [...tree.files.keys(), ...tree.dirs]) {
+      if (rel === "node_modules" || rel.startsWith("node_modules/")) throw new Error("Unexpected runtime entry: " + rel);
+    }
+    return pkg.version;
+  }
+  if (Object.keys(pkg.dependencies ?? {}).length !== legacyDependencies.length || !legacyDependencies.every(n => pkg.dependencies[n])) {
     throw new Error("Invalid runtime dependencies");
   }
   const require = createRequire(required("src/imaging.mjs"));
@@ -260,8 +267,7 @@ function validateRuntime(dir, tree, legacy = false) {
 }
 
 export function stageRuntime(source, next) {
-  // Check every parent before copying an individual file across it. In
-  // particular, never traverse the checkout's node_modules as a whole.
+  // Check every parent before copying an individual file across it.
   function checked(rel, directory) {
     const file = path.join(source, rel);
     if (!lstat(file)) throw Object.assign(new Error("Missing runtime file: " + rel), { code: "ENOENT" });
@@ -286,40 +292,17 @@ export function stageRuntime(source, next) {
   for (const rel of ["rules/AGENTS.md", "assets/logo.svg", "assets/app.html", ...modules.map(m => "src/" + m + ".mjs")]) {
     fs.copyFileSync(checked(rel, false), path.join(next, rel));
   }
-  for (const name of dependencies) {
-    const rel = "node_modules/" + name;
-    fs.cpSync(checked(rel, true), path.join(next, rel), {
-      recursive: true,
-      filter(file) {
-        if (excluded.has(path.basename(file).toLowerCase())) return false;
-        regularNode(file);
-        return true;
-      },
-    });
-  }
 }
 
 // Run from stdin in the staged root, not from this installer's node_modules.
 // Fixed 2×1 inputs exercise real decoders independently of the staged encoder.
 const codecProbe = String.raw`
-  const assert = require("node:assert/strict");
-  const { dependencies } = require("./package.json");
-  // Only exact versions and the project's positive-major caret range are
-  // supported; do not silently accept prereleases or unknown range syntax.
-  const release = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-  for (const name of ["jpeg-js", "pngjs"]) {
-    const wanted = dependencies[name];
-    const actual = require(name + "/package.json").version;
-    const message = name + " version " + actual + " does not match " + wanted;
-    assert.match(actual, release, message);
-    if (actual === wanted) continue;
-    assert.ok(wanted.startsWith("^") && release.test(wanted.slice(1)), message);
-    const [major, minor, patch] = actual.split(".").map(Number);
-    const [m, n, p] = wanted.slice(1).split(".").map(Number);
-    assert.ok(major > 0 && major === m && (minor > n || (minor === n && patch >= p)), message);
-  }
-  const jpeg = require("jpeg-js");
-  const { PNG } = require("pngjs");
+  import assert from "node:assert/strict";
+  import { jpeg, PNG, CODEC_VERSIONS } from "./src/vendor-codecs.mjs";
+  assert.equal(CODEC_VERSIONS["jpeg-js"], "0.4.4",
+    "jpeg-js version " + CODEC_VERSIONS["jpeg-js"] + " does not match 0.4.4");
+  assert.match(CODEC_VERSIONS.pngjs, /^7\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/,
+    "pngjs version " + CODEC_VERSIONS.pngjs + " does not match ^7.0.0");
   const pngBytes = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4AWNmZGL+//fuvHMADdwET7CtsrwAAAAASUVORK5CYII=", "base64");
   const jpegBytes = Buffer.from(
@@ -370,7 +353,7 @@ function smokeTest(next, tmp, version) {
     }
     return fs.readFileSync(stdout, "utf8").trim();
   }
-  if (run(["--input-type=commonjs", "-"], codecProbe) !== "codecs ok") {
+  if (run(["--input-type=module", "-"], codecProbe) !== "codecs ok") {
     throw new Error("Staging smoke test failed: codec probe did not complete");
   }
   const help = run(["src/cli.mjs", "--help"]);
@@ -479,18 +462,21 @@ function checkHandshake(run, next, version, protocolVersion, host) {
 
 function runtimeFile(rel) {
   const parts = safePath(rel).split("/");
-  return runtime.includes(parts[0]) && parts[0].endsWith(".json") === (parts.length === 1);
+  return manifestRoots.includes(parts[0]) && parts[0].endsWith(".json") === (parts.length === 1);
+}
+
+// JSON.parse alone discards duplicate keys, including escaped spellings.
+function countKeys(text) {
+  return [...text.matchAll(/"(?:\\.|[^"\\])*"\s*(:?)/g)].filter(m => m[1]).length;
 }
 
 function readManifest(target) {
   const text = fs.readFileSync(path.join(target, manifest), "utf8");
   const data = JSON.parse(text);
-  // JSON.parse alone discards duplicate keys, including escaped spellings.
-  const keys = [...text.matchAll(/"(?:\\.|[^"\\])*"\s*(:?)/g)].filter(m => m[1]).length;
   if (data?.schemaVersion !== 1 || data.plugin !== "agy-iris" || typeof data.version !== "string" ||
       !/^\d+\.\d+\.\d+$/.test(data.version) ||
       Object.keys(data).length !== 4 || !data.files || typeof data.files !== "object" || Array.isArray(data.files) ||
-      keys !== Object.keys(data.files).length + 4) {
+      countKeys(text) !== Object.keys(data.files).length + 4) {
     throw new Error("Invalid or duplicate deployment manifest fields");
   }
   const files = new Map(Object.entries(data.files));
@@ -526,7 +512,7 @@ function assessTarget(target, tree) {
       validateRuntime(target, old, true);
       old.legacy = true;
       for (const rel of [...old.files.keys(), ...old.dirs]) {
-        if (!runtime.includes(rel.split("/")[0]) || (rel.includes("/") &&
+        if (!manifestRoots.includes(rel.split("/")[0]) || (rel.includes("/") &&
             !/^(node_modules\/.+|src\/[^/]+\.mjs|rules\/AGENTS\.md|assets\/[^/]+\.(svg|png))$/i.test(rel))) {
           conflicts.push("unexpected entry: " + rel);
         }
@@ -570,21 +556,31 @@ function treeDigest(tree) {
 
 function classifyInterrupted(target, old, planned, tx) {
   const live = snapshot(target);
-  const allowedDirs = new Set(old.dirs);
+  const plannedDirs = new Set();
   for (const rel of planned.keys()) {
-    for (let dir = path.posix.dirname(rel); dir !== "."; dir = path.posix.dirname(dir)) allowedDirs.add(dir);
+    for (let dir = path.posix.dirname(rel); dir !== "."; dir = path.posix.dirname(dir)) plannedDirs.add(dir);
   }
+  const allowedDirs = new Set([...old.dirs, ...plannedDirs]);
   for (const dir of live.dirs) if (!allowedDirs.has(dir)) throw new Error("Unexpected directory: " + dir);
-  for (const dir of old.dirs) if (!live.dirs.has(dir)) throw new Error("Missing directory: " + dir);
-  let unchanged = live.dirs.size === old.dirs.size, complete = true;
+  let filesUnchanged = true, filesComplete = true, filesReadyForPrune = true;
   for (const rel of new Set([...live.files.keys(), ...old.files.keys(), ...planned.keys()])) {
     const current = live.files.get(rel);
     const before = current === old.files.get(rel);
     const after = current === planned.get(rel);
     if (!before && !after) throw new Error("Third-party change: " + rel);
-    unchanged &&= before;
-    complete &&= after;
+    filesUnchanged &&= before;
+    filesComplete &&= after;
+    if (rel !== manifest) filesReadyForPrune &&= after;
   }
+  // Pruning starts only after the last non-manifest file is published.
+  // Rollback restores the old directory skeleton before changing files.
+  for (const dir of old.dirs) {
+    if (!live.dirs.has(dir) && (plannedDirs.has(dir) || !filesReadyForPrune)) throw new Error("Missing directory: " + dir);
+  }
+  const dirsUnchanged = live.dirs.size === old.dirs.size && [...old.dirs].every(d => live.dirs.has(d));
+  const dirsComplete = live.dirs.size === plannedDirs.size && [...plannedDirs].every(d => live.dirs.has(d));
+  const unchanged = filesUnchanged && dirsUnchanged;
+  const complete = filesComplete && dirsComplete;
   if (complete && (!unchanged || tx.phase === "committed")) return "committed";
   if (tx.phase === "committed" || (tx.oldManifestDigest !== tx.newManifestDigest &&
       live.files.get(manifest) === tx.newManifestDigest && !complete)) {
@@ -612,8 +608,7 @@ function readTransaction(file) {
   const text = fs.readFileSync(file, "utf8");
   const tx = JSON.parse(text);
   // Both journal formats are flat; duplicate keys must not change the mode or location.
-  if (!tx || typeof tx !== "object" || Array.isArray(tx) ||
-      [...text.matchAll(/"(?:\\.|[^"\\])*"\s*(:?)/g)].filter(m => m[1]).length !== Object.keys(tx).length) {
+  if (!tx || typeof tx !== "object" || Array.isArray(tx) || countKeys(text) !== Object.keys(tx).length) {
     throw new Error("Invalid deployment transaction fields");
   }
   return tx;
@@ -787,27 +782,44 @@ function migrateBackup(target, old) {
   return saved;
 }
 
-// The v0.1.2 copier included npm's generated installed-tree lock. Permit
-// only that exact path and digest, never a wildcard over node_modules.
+// The pre-manifest copier included the codec trees and sometimes npm's
+// installed-tree lock. Never infer ownership of node_modules as a whole.
 function authorizeLegacyLock(old, staged, saved) {
   const extras = [...old.files.keys()].filter(rel => !staged.files.has(rel));
-  if (!extras.length) return;
-  const rel = "node_modules/.package-lock.json";
-  if (extras.length !== 1 || extras[0] !== rel || !saved) {
-    throw new Error("No deletion authority for legacy files: " + extras.join(", "));
-  }
+  const extraDirs = [...old.dirs].filter(dir => !staged.dirs.has(dir));
+  if (!extras.length && !extraDirs.length) return;
+  if (!saved) throw new Error("No deletion authority for legacy files: missing migration backup");
   verifyCopy(old, saved);
-  const lock = readJSON(path.join(saved, rel));
-  if (lock?.name !== "agy-iris" || lock.version !== "0.1.2" || lock.lockfileVersion !== 3 ||
-      lock.requires !== true || Object.keys(lock).some(key => !["name", "version", "lockfileVersion", "requires", "packages"].includes(key)) ||
-      Object.keys(lock.packages ?? {}).length !== dependencies.length || !dependencies.every(dep => {
-        const key = "node_modules/" + dep;
-        const version = readJSON(path.join(saved, key, "package.json")).version;
-        return lock.packages[key]?.version === version && !lock.packages[key].link;
-      })) {
-    throw new Error("Unrecognized legacy npm lock: " + rel);
+  const roots = legacyDependencies.map(dep => "node_modules/" + dep);
+  const lockfile = "node_modules/.package-lock.json";
+  for (const rel of extras) {
+    if (rel !== lockfile && !roots.some(root => rel.startsWith(root + "/"))) {
+      throw new Error("No deletion authority for legacy files: " + rel);
+    }
   }
-  old.owned = new Map([[rel, old.files.get(rel)]]);
+  for (const dir of extraDirs) {
+    if (dir !== "node_modules" && !roots.some(root => dir === root || dir.startsWith(root + "/"))) {
+      throw new Error("No deletion authority for legacy directories: " + dir);
+    }
+  }
+  if (extras.includes(lockfile)) {
+    const text = fs.readFileSync(path.join(saved, lockfile), "utf8");
+    const message = "Unrecognized legacy npm lock: " + lockfile;
+    let lock;
+    try { lock = JSON.parse(text); }
+    catch (cause) { throw new Error(message, { cause }); }
+    if (lock?.name !== "agy-iris" || lock.version !== "0.1.2" || lock.lockfileVersion !== 3 ||
+        lock.requires !== true || Object.keys(lock).length !== 5 || countKeys(text) !== countKeys(JSON.stringify(lock)) ||
+        Object.keys(lock.packages ?? {}).length !== roots.length || !roots.every(root => {
+          const entry = lock.packages[root];
+          const dep = readJSON(path.join(saved, root, "package.json"));
+          return typeof entry?.version === "string" && entry.version === dep.version &&
+            typeof entry.resolved === "string" && entry.resolved && typeof entry.integrity === "string" && entry.integrity &&
+            typeof entry.license === "string" && entry.license === dep.license &&
+            isDeepStrictEqual(entry.engines, dep.engines) && Object.keys(entry).length === (dep.engines ? 5 : 4);
+        })) throw new Error(message);
+  }
+  old.owned = new Map(extras.map(rel => [rel, old.files.get(rel)]));
 }
 
 function rollbackFailed(error, rollback, previous) {
@@ -827,6 +839,7 @@ function checkTransaction(assertOwner, file, tx) {
 function syncInPlace(next, target, previous, old, staged, identity) {
   const changed = [];
   const createdDirs = [];
+  const removedDirs = [];
   function assertTarget() {
     const live = fs.lstatSync(target, { bigint: true });
     if (!live.isDirectory() || live.isSymbolicLink() || live.dev !== identity.dev || live.ino !== identity.ino ||
@@ -834,7 +847,7 @@ function syncInPlace(next, target, previous, old, staged, identity) {
       throw new Error("Deployment root changed during in-place update: " + target);
     }
   }
-  function liveFile(rel) {
+  function liveFile(rel, recordDirs = true) {
     assertTarget();
     const parts = rel.split("/");
     const name = parts.pop();
@@ -843,7 +856,7 @@ function syncInPlace(next, target, previous, old, staged, identity) {
       dir = path.join(dir, part);
       if (!lstat(dir)) {
         fs.mkdirSync(dir);
-        createdDirs.push(dir);
+        if (recordDirs && !old.dirs.has(path.relative(target, dir).split(path.sep).join("/"))) createdDirs.push(dir);
       }
       if (!regularNode(dir).isDirectory()) throw new Error("Expected directory: " + dir);
     }
@@ -868,18 +881,39 @@ function syncInPlace(next, target, previous, old, staged, identity) {
   try {
     for (const rel of staged.files.keys()) if (rel !== manifest) update(rel);
     for (const rel of old.files.keys()) if (!staged.files.has(rel)) update(rel);
+    for (const rel of [...old.dirs].filter(d => !staged.dirs.has(d)).sort(compareDepthDesc)) {
+      assertTarget();
+      const abs = path.join(target, ...rel.split("/"));
+      if (!regularNode(abs).isDirectory()) throw new Error("Expected directory: " + abs);
+      fs.rmdirSync(abs);
+      removedDirs.push(rel);
+    }
     const actual = snapshot(target);
     actual.files.delete(manifest);
     if (actual.files.size !== staged.files.size - 1 ||
         [...actual.files].some(([rel, hash]) => staged.files.get(rel) !== hash)) {
       throw new Error("Unexpected files during in-place deployment");
     }
+    if (actual.dirs.size !== staged.dirs.size || [...staged.dirs].some(d => !actual.dirs.has(d))) {
+      throw new Error("Unexpected directories during in-place deployment");
+    }
     update(manifest);
   } catch (error) {
+    // Reverse the entire prune phase first, including formerly empty directories.
+    try {
+      for (const rel of removedDirs.reverse()) {
+        assertTarget();
+        const abs = path.join(target, ...rel.split("/"));
+        if (!lstat(abs)) fs.mkdirSync(abs);
+        if (!regularNode(abs).isDirectory()) throw new Error("Expected directory: " + abs);
+      }
+    } catch (rollback) {
+      throw rollbackFailed(error, rollback, previous);
+    }
     const failures = [];
     for (const rel of changed.reverse()) {
       try {
-        const live = liveFile(rel);
+        const live = liveFile(rel, false);
         const current = digest(live);
         if (current === old.files.get(rel)) continue; // Never reopen an unchanged busy file.
         if (current !== staged.files.get(rel)) throw new Error("Concurrent change: " + rel);

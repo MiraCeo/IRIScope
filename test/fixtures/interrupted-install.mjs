@@ -16,6 +16,12 @@ if (at.startsWith("atomic-")) {
     if (publish && at === "atomic-after-publish") process.exit(86);
   };
 } else {
+  if (at === "pruning") {
+    fs.rmdirSync = (dir, opts) => {
+      rmdirSync(dir, opts);
+      if (dir === path.join(target, "node_modules", "jpeg-js")) process.exit(86);
+    };
+  }
   if (at === "tx-link") {
     const link = fs.linkSync;
     fs.linkSync = (from, to) => {

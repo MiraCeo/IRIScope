@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { tryThumbLock } from "../src/app-images.mjs";
 import { acceptAppRead, executeAppTool } from "../src/app-router.mjs";
 import { consumption, conversationField } from "../src/consumption.mjs";

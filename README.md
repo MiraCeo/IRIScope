@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 </p>
 
 <p align="center">
-  <code>v0.7.2</code> · <code>Node.js 20+</code> · <code>MIT</code> · <code>2 runtime dependencies</code>
+  <code>v0.7.3</code> · <code>Node.js 20+</code> · <code>MIT</code> · <code>No npm install required</code>
 </p>
 
 ![IRIS Vault showing a red VS Code workspace with a blue outline around the full screenshot, a green outline around the two Python editors and matching observation notes](docs/assets/ui_mmcode_observations.png)
@@ -23,14 +23,15 @@ The **blue frame (1)** marks the full MMCode screenshot used for an overview. Th
 
 ## Quick start
 
-From the root of an [IRIScope checkout](https://github.com/MiraCeo/IRIScope) with Node.js 20+ and npm:
+### Antigravity
+
+With Node.js 20+ on PATH, install directly from Git:
 
 ```sh
-npm ci
-npm run build:app
+agy plugin install https://github.com/MiraCeo/IRIScope
 ```
 
-### Antigravity
+The Git and Marketplace installs use the shipped UI and codecs. No `npm ci`, build step or `node_modules` is needed. For a **local install** instead, run this from a checkout:
 
 ```sh
 node scripts/install.mjs
@@ -40,7 +41,7 @@ Restart Antigravity, enable **IRIScope**, then open **IRIS Vault** in a conversa
 
 ### Codex
 
-Use a checkout that includes `build:codex`. To install the local plugin:
+From the checkout root, use Node.js 20+, npm and the Codex CLI to package and install the local plugin. This packages the shipped files without installing dependencies:
 
 ```sh
 npm run build:codex
@@ -140,6 +141,6 @@ In a separate v0.3.1 test with warm caches, IRIS passed all three repetitions at
 
 **IRIScope** stands for *Immutable Raw Image Store for Coordinate-based Observation and Pixel Extraction*. The local store is **IRIS Vault**. IRIScope does not run a separate daemon, listen on a port, sync to the cloud or monitor the clipboard. Requested content goes to the agent through its host.
 
-The only runtime dependencies are `jpeg-js` and `pngjs`. With MCP Apps, 15 UI-only tools supplement the six model tools. The v0.7.2 interface ships as one **316.7 KiB** HTML file with no bundled third-party code or remote assets.
+The Node runtime includes `jpeg-js@0.4.4` and `pngjs@7.0.0` in [a separate codec bundle](src/vendor-codecs.mjs) with both licenses. The **316.71 KiB** HTML interface contains no third-party code or remote assets. With MCP Apps, 15 UI-only tools supplement the six model tools. [Rebuild and verify both bundles](docs/guide.md#build-and-testing).
 
 [Build and test](docs/guide.md#build-and-testing) · [Specification](SPEC.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

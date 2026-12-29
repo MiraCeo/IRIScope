@@ -11,7 +11,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import jpeg from "jpeg-js";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { InvalidParamsError, MAX_INLINE_BYTES, TOOLS, executeTool, serializePages } from "../src/mcp-server.mjs";
 import { boundedJson, initParams, fixture, session, delayedClock } from "./fixtures/mcp-fixtures.mjs";
 

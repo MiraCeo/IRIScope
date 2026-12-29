@@ -4,6 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveModelProfile } from "./model-profiles.mjs";
 
+const packageMeta = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+if (typeof packageMeta?.version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(packageMeta.version)) {
+  throw new Error("Invalid package.json version");
+}
+export const PACKAGE_VERSION = packageMeta.version;
+
 export const DEFAULT_LOSSLESS_MAX_SIDE = resolveModelProfile().maxSide;
 export const ANTIGRAVITY_LOSSLESS_MAX_SIDE = DEFAULT_LOSSLESS_MAX_SIDE;
 export class InvalidParamsError extends Error {

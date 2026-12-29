@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { bumpGenerationLocked } from "../src/governance.mjs";
 import {
   generateCrops, generateOverview, planCropArtifacts, prepareCropRef, saveCacheBytes, validCache,

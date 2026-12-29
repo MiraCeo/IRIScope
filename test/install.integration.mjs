@@ -115,7 +115,8 @@ test("install stages only runtime files and replaces an earlier deployment", asy
   previousRelease(target, { "src/stale.mjs": "obsolete" });
   deployRuntime(root, target);
   assert.deepEqual(fs.readdirSync(target).sort(),
-    [manifest, "assets", "mcp_config.json", "node_modules", "package.json", "plugin.json", "rules", "src"]);
+    [manifest, "assets", "mcp_config.json", "package.json", "plugin.json", "rules", "src"]);
+  assert.equal(readJSON(path.join(target, "package.json")).dependencies, undefined);
   assert.equal(fs.existsSync(path.join(target, "src", "stale.mjs")), false);
   const plugin = JSON.parse(fs.readFileSync(path.join(target, "plugin.json"), "utf8"));
   assert.ok(fs.existsSync(path.join(target, plugin.logo)));
@@ -158,7 +159,7 @@ test("only replacement journals both directory moves; staging is removed before 
   assert.deepEqual(fs.readdirSync(tmp), ["plugin"]);
 });
 
-for (const failure of ["backup", "manifest", "copy", "delete"]) {
+for (const failure of ["backup", "manifest", "copy", "delete", "rmdir"]) {
   test(`in-place install rolls back a ${failure} failure and cleans up after retry`, t => {
     const tmp = fs.realpathSync(temp(t));
     const target = path.join(tmp, "plugin");
@@ -174,7 +175,7 @@ for (const failure of ["backup", "manifest", "copy", "delete"]) {
     fs.unlinkSync(path.join(target, "src", "cli.mjs"));
     fs.rmSync(path.join(target, "assets"), { recursive: true });
     const before = snapshot(target);
-    const { renameSync, cpSync, rmSync } = fs;
+    const { renameSync, cpSync, rmSync, rmdirSync } = fs;
     t.mock.method(fs, "renameSync", (src, dest) => {
       if (src === target) {
         assert.equal(readJSON(transactionPath(target)).phase, "prepared");
@@ -202,6 +203,13 @@ for (const failure of ["backup", "manifest", "copy", "delete"]) {
       rmSync(file, opts);
       if (failure === "delete" && file === stale) failOnce();
     });
+    t.mock.method(fs, "rmdirSync", (dir, opts) => {
+      if (failure === "rmdir" && dir === modules) {
+        assert.deepEqual(fs.readdirSync(dir), []); // Includes the removal of jpeg-js/empty.
+        failOnce();
+      }
+      rmdirSync(dir, opts);
+    });
     assert.throws(() => deployRuntime(root, target), /injected failure/);
     assert.ok(injected);
     assert.deepEqual(snapshot(target), before);
@@ -209,6 +217,7 @@ for (const failure of ["backup", "manifest", "copy", "delete"]) {
     assert.equal(deployRuntime(root, target).mode, "in-place");
     assert.deepEqual(fs.readdirSync(tmp), ["plugin"]);
     assert.equal(fs.existsSync(stale), false);
+    assert.equal(fs.existsSync(modules), false);
     assert.deepEqual(fs.readFileSync(path.join(target, "plugin.json")), fs.readFileSync(path.join(root, "plugin.json")));
   });
 }
@@ -366,19 +375,21 @@ test("manifest exactly covers staged runtime; missing files heal, local changes 
     const rel = "src/" + mod + ".mjs";
     assert.equal(files[rel], digest(fs.readFileSync(path.join(root, rel))), rel);
   }
-  assert.ok(files["node_modules/pngjs/lib/png.js"]);
+  assert.ok(files["src/vendor-codecs.mjs"]);
+  assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
   fs.unlinkSync(path.join(target, "src", "cli.mjs"));
   fs.unlinkSync(path.join(target, "src", "prewarm.mjs"));
+  fs.unlinkSync(path.join(target, "src", "vendor-codecs.mjs"));
   deployRuntime(root, target);
   assert.deepEqual(Object.fromEntries(list(target).filter(([rel]) => rel !== manifest)), files);
-  const alias = path.join(target, "node_modules", "alias");
+  const alias = path.join(target, "src", "alias");
   fs.symlinkSync(tmp, alias, "junction");
   assert.throws(() => deployRuntime(root, target), /link/);
   fs.unlinkSync(alias);
-  fs.appendFileSync(path.join(target, "node_modules", "jpeg-js", "index.js"), "// local change");
+  fs.appendFileSync(path.join(target, "src", "vendor-codecs.mjs"), "// local change");
   fs.writeFileSync(path.join(target, "src", "stale.mjs"), "local");
   const before = snapshot(target);
-  assert.throws(() => deployRuntime(root, target), /modified: node_modules\/jpeg-js\/index\.js.*unmanaged: src\/stale\.mjs/);
+  assert.throws(() => deployRuntime(root, target), /unmanaged: src\/stale\.mjs.*modified: src\/vendor-codecs\.mjs/);
   assert.deepEqual(snapshot(target), before);
 });
 
@@ -448,6 +459,7 @@ test("migration stops on backup integrity failure, then supports a busy Windows 
   const result = deployRuntime(root, target);
   assert.equal(result.mode, "in-place");
   assert.deepEqual(snapshot(result.backupPath), before);
+  assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
   assert.equal(readJSON(path.join(target, manifest)).version, RELEASE_VERSION);
 });
 
@@ -537,7 +549,7 @@ test("atomic move and publish faults restore the old directory or preserve its e
   }
 });
 
-test("staging validates config, dependency resolution, files, CLI and real MCP replies before touching target", t => {
+test("staging validates config, dependency-free runtime, files, CLI and real MCP replies before touching target", t => {
   const tmp = temp(t);
   const target = path.join(tmp, "plugin");
   const source = path.join(tmp, "checkout");
@@ -547,11 +559,11 @@ test("staging validates config, dependency resolution, files, CLI and real MCP r
   const config = readJSON(path.join(source, "mcp_config.json"));
   config.mcpServers.iris.args[0] = "${PLUGIN_ROOT}/../src/mcp-entry.mjs";
   const pkg = readJSON(path.join(source, "package.json"));
-  const jpeg = readJSON(path.join(source, "node_modules", "jpeg-js", "package.json"));
   for (const [rel, replacement, expected] of [
     ["package.json", JSON.stringify({ ...pkg, version: "9.9.9" }), /name or version/],
     ["package.json", JSON.stringify({ ...pkg, bin: { "agy-iris": "../cli.mjs" } }), /CLI entrypoint/],
-    ["package.json", JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, "jpeg-js": "^0.4.4" } }), /dependencies/],
+    ...[{}, null, { "jpeg-js": "0.4.4", pngjs: "^7.0.0" }].map(dependencies =>
+      ["package.json", JSON.stringify({ ...pkg, dependencies }), /dependencies/]),
     ["mcp_config.json", JSON.stringify(config), /Invalid MCP/],
     ["mcp_config.json", "{", SyntaxError],
     ["src/headers.mjs", null, /Missing runtime/],
@@ -564,10 +576,9 @@ test("staging validates config, dependency resolution, files, CLI and real MCP r
     ["src/cache-maintenance.mjs", null, /Missing runtime/],
     ["src/mcp-entry.mjs", null, /Missing runtime/],
     ["src/shared.mjs", "", /Empty runtime/],
+    ["src/vendor-codecs.mjs", "", /Empty runtime/],
     ["rules/AGENTS.md", null, /Missing runtime/],
     ["assets/logo.svg", null, /Missing runtime/],
-    ["node_modules/jpeg-js/index.js", null, /Missing runtime/],
-    ["node_modules/jpeg-js/package.json", JSON.stringify({ ...jpeg, main: "../../../external.js" }), /Invalid deployment path/],
     ["src/cli.mjs", "process.exit(2);", /Staging smoke test failed/],
     ["src/mcp-entry.mjs", 'console.log(JSON.stringify({jsonrpc:"2.0",id:1,result:{tools:[]}}));', /Invalid staging MCP/],
   ]) {
@@ -580,6 +591,21 @@ test("staging validates config, dependency resolution, files, CLI and real MCP r
     assert.deepEqual(snapshot(target), before, rel);
     assert.deepEqual(fs.readdirSync(tmp).sort(), ["checkout", "plugin"]);
   }
+  // A stray entry in staging must fail validation even if the source is clean.
+  const { copyFileSync } = fs;
+  for (const kind of ["file", "empty directory"]) {
+    const fault = t.mock.method(fs, "copyFileSync", (from, to, flags) => {
+      copyFileSync(from, to, flags);
+      if (from !== path.join(source, "plugin.json")) return;
+      const modules = path.join(path.dirname(to), "node_modules");
+      if (kind === "file") fs.writeFileSync(modules, "");
+      else fs.mkdirSync(modules);
+    });
+    assert.throws(() => deployRuntime(source, target), /node_modules/, kind);
+    fault.mock.restore();
+    assert.deepEqual(snapshot(target), before, kind);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ["checkout", "plugin"]);
+  }
 });
 
 test("staging rejects mismatched versions and present but broken codecs before replacing any old file", t => {
@@ -590,25 +616,25 @@ test("staging rejects mismatched versions and present but broken codecs before r
   fs.cpSync(target, source, { recursive: true });
   const before = snapshot(target);
   const renames = t.mock.method(fs, "renameSync");
-  for (const [rel, modify, expected] of [
-    ["node_modules/jpeg-js/package.json", json => json.replace('"0.4.4"', '"0.4.5"'), /Invalid staged dependency: jpeg-js/],
-    ["node_modules/pngjs/package.json", json => json.replace('"7.0.0"', '"8.0.0"'), /pngjs version 8.0.0/],
-    ["package.json", json => json.replace('"^7.0.0"', '"^7.0.1"'), /pngjs version 7.0.0/],
-    ["node_modules/jpeg-js/index.js", () => "module.exports = {};", /jpeg\.decode is not a function/],
-    ["node_modules/jpeg-js/index.js", () => "exports.decode = () => ({width:2, height:1, data:Buffer.alloc(8)});",
-      /Staging smoke test failed/],
-    ["node_modules/pngjs/lib/png.js", js => js + "\nexports.PNG.sync.read = undefined;", /PNG\.sync\.read is not a function/],
-    ["node_modules/pngjs/lib/png.js", js => js +
-      "\nconst encode = exports.PNG.sync.write; exports.PNG.sync.write = (im, opts) => { im.data[0]=0; return encode(im, opts); };",
-      /Staging smoke test failed/],
+  // Replace the staged module's exports without depending on esbuild's minified names.
+  const file = path.join(source, "src", "vendor-codecs.mjs");
+  const bundle = new URL("../src/vendor-codecs.mjs", import.meta.url);
+  const wrapper = `import { jpeg, PNG, CODEC_VERSIONS as versions } from "${bundle}";
+    export { jpeg, PNG };
+    export const CODEC_VERSIONS = { ...versions };
+  `;
+  for (const [fault, expected] of [
+    ['CODEC_VERSIONS["jpeg-js"] = "0.4.5";', /jpeg-js version 0\.4\.5/],
+    ['CODEC_VERSIONS.pngjs = "8.0.0";', /pngjs version 8\.0\.0/],
+    ['CODEC_VERSIONS.pngjs = "7.0.0-rc";', /pngjs version 7\.0\.0-rc/],
+    ["jpeg.decode = undefined;", /jpeg\.decode is not a function/],
+    ["jpeg.decode = () => ({width:2, height:1, data:Buffer.alloc(8)});", /AssertionError/],
+    ["PNG.sync.read = undefined;", /PNG\.sync\.read is not a function/],
+    ["const encode = PNG.sync.write; PNG.sync.write = (im, opts) => { im.data[0]=0; return encode(im, opts); };",
+      /AssertionError/],
   ]) {
-    const file = path.join(source, rel);
-    const original = fs.readFileSync(file, "utf8");
-    const corrupted = modify(original);
-    assert.notEqual(corrupted, original);
-    fs.writeFileSync(file, corrupted);
-    assert.throws(() => deployRuntime(source, target), expected, rel);
-    fs.writeFileSync(file, original);
+    fs.writeFileSync(file, wrapper + fault);
+    assert.throws(() => deployRuntime(source, target), expected, fault);
     assert.ok(!renames.mock.calls.some(c => c.arguments.includes(target)));
     assert.deepEqual(snapshot(target), before);
     assert.deepEqual(fs.readdirSync(tmp).sort(), ["checkout", "plugin"]);

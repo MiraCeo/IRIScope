@@ -1,14 +1,15 @@
 [English](guide.md) · 简体中文 · [返回 README](../README.zh-CN.md)
 
-# IRIScope v0.7.2 — 使用、CLI 与恢复手册
+# IRIScope v0.7.3 — 使用、CLI 与恢复手册
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 在本机保存原图、来源和观察笔记。宿主可通过引用请求概览或原尺寸选区，不必反复上传原件。
 
 ## 接入宿主
 
-在完整克隆的仓库中使用 Node.js 20+，依次运行 `npm ci` 和 `npm run build:app`。
+确保命令行可运行 Node.js 20+。仓库已包含界面和 Node 编解码包，Git 和插件市场安装均无需 `npm ci`、本地构建或 `node_modules`。
 
-- **Antigravity**：运行 `node scripts/install.mjs` 安装到 `~/.gemini/config/plugins/agy-iris`，或加 `--target <专用目录>`。重启后启用 **IRIScope**，菜单入口为 **IRIS Vault**。
+- **Antigravity**：运行 `agy plugin install https://github.com/MiraCeo/IRIScope`。重启后启用 **IRIScope**，菜单入口为 **IRIS Vault**。
+- **Antigravity 本地部署**：如不使用 Git 安装，改在仓库根目录运行 `node scripts/install.mjs`，受管安装目录为 `~/.gemini/config/plugins/agy-iris`。可加 `--target <专用目录>`，不要把 Git 工作目录当作部署目标。
 - **Codex**：使用 [Codex 本地插件](#codex)。旧版手动注册的通用 stdio 服务不是插件入口，避免同时启用两套工具。
 - **命令行**：在仓库中运行 `node src/cli.mjs --help`。下文使用 `agy-iris` 的例子假定该命令已在 PATH 上。
 
@@ -16,7 +17,7 @@ IRIS Core 处理图片与存储，Host Adapter 从初始化信息识别宿主，
 
 ## Codex
 
-完成上方的界面构建后，在仓库根目录操作。日常使用选普通安装，Windows 首次验收可选隔离试用。两种方式共用市场名 `iriscope-local`，**只选一种**。
+在仓库根目录操作。市场打包脚本直接使用仓库中的产物，不复制 `node_modules`。日常使用选普通安装，Windows 首次验收可选隔离试用。两种方式共用市场名 `iriscope-local`，**只选一种**。
 
 ### 普通安装
 
@@ -60,7 +61,7 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Bundled CLI not 
 
 ### 重新构建或切换安装
 
-1. 更新仓库后重新执行 `npm ci` 和 `npm run build:app`。选择**新目录**构建普通版市场，例如 `npm run build:codex -- --out ./dist/codex-next`。构建脚本不会覆盖非空目录。
+1. 更新仓库后选择**新目录**构建普通版市场，例如 `npm run build:codex -- --out ./dist/codex-next`。构建脚本不会覆盖非空目录。
 2. 记下当前资料库和配置路径，完成上传并处理草稿。按下方卸载步骤移除原插件和市场。
 3. 用 `codex plugin marketplace add ./dist/codex-next` 注册新目录，再执行 `codex plugin add iriscope@iriscope-local`。新建对话并重开面板；若仍显示旧版本，重启 Codex。添加图片前先核对「设置 → 资料库」中的目录。
 
@@ -75,7 +76,7 @@ codex plugin marketplace remove iriscope-local
 
 ## 设置与资料库路径
 
-**从 v0.7.0 或 v0.7.1 升级**：沿用原有资料库和配置，无需转换。打开或校验资料库时不会创建文件夹记录文件。
+**从 v0.7.0–v0.7.2 升级**：沿用原有资料库和配置，无需转换。打开或校验资料库时不会创建文件夹记录文件。
 
 **从 v0.6.5 或更早版本升级**：先记下要继续使用的资料库绝对路径。所有平台都使用新默认值，不再检查旧路径或读取旧环境变量。升级后看到空图库，不等于原图被删除。
 
@@ -293,7 +294,16 @@ iris_sheet({refs:["bfb9471e","74aa1d38"], grid:"diff", threshold:0}) // 精确�
 
 ## 本地构建与测试
 
-`node scripts/build-app.mjs --check` 逐字节核对单文件产物。发布上限 320 KiB，SDK、Zod 和其他第三方代码均为零字节。从完整克隆分别运行 `npm test`、`npm run test:integration`、`npm run test:upgrade`，或运行 `npm run test:all`。每组测试独立隔离主目录、资料库和配置。四组升级测试并行覆盖 37 个清单版本、26 个资料库写入版本及两个清单前案例，共 117 例。
+开发时在完整克隆中运行 `npm ci`。用 `npm run build:codecs` 和 `npm run build:app` 重新生成产物。如只需逐字节核对仓库中的产物，运行以下命令，**不会改写文件**：
+
+```sh
+node scripts/build-codecs.mjs --check
+node scripts/build-app.mjs --check
+```
+
+`src/vendor-codecs.mjs` 包含 `jpeg-js@0.4.4`、`pngjs@7.0.0` 和两份许可证，上限 256 KiB。浏览器界面单独打包，发布上限 320 KiB，SDK、Zod 和其他第三方代码均为零字节。
+
+分别运行 `npm test`、`npm run test:integration`、`npm run test:upgrade`，或运行 `npm run test:all`。每组测试独立隔离主目录、资料库和配置。Git 运行时测试在所有祖先目录均无 `node_modules` 的环境中验证 PNG/JPEG 工具和图像工作线程。四组升级测试并行覆盖 38 个清单版本、27 个资料库写入版本及两个清单前案例，共 121 例。最近三个基线为 v0.7.0、v0.7.1 和 v0.7.2。
 
 ### 离线浏览器验收
 
@@ -335,10 +345,10 @@ node src/cli.mjs verify
 
 ### 部署中断
 
-受管安装（含自 v0.1.3–v0.7.1 的升级）沿用 `.agy-iris-manifest.json`，有本地修改或未受管文件时停止替换。v0.1.2 的迁移备份位于 `.agy-iris-backups`，请保留。
+由 `scripts/install.mjs` 管理的本地安装（含自 v0.1.3–v0.7.2 的升级）沿用 `.agy-iris-manifest.json`，有本地修改或未受管文件时停止替换。v0.1.2 的迁移备份位于 `.agy-iris-backups`，请保留。
 
 * **常规替换**：首次安装到不存在的目标只需一次重命名，然后在平台支持时同步父目录。已有目录（包括空目录）则先把旧目录移到暂存区的 `previous`，再把 `next` 移到目标。这是两次重命名，并非一次目录交换。发布前出错时，只有旧目录核验通过且目标为空缺才尝试回滚。发布后不再回滚。
-* **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。只删除旧清单确认且未改动的受管文件，最后提交清单。失败则还原旧文件、移除本次新增项并报错；回滚失败保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。
+* **Windows 占用回退**：仅当第一次移开旧目录报 `EBUSY` / `EPERM`、原目录仍完整且未移动、`previous` 不存在，并已安全移除本次准备阶段的事务文件时，才可先完整备份，再原位同步。删除经授权的旧文件后，从深到浅移除过期空目录，最后提交清单。无清单的 v0.1.2 只允许清理经备份核验的两个编解码器目录树和可识别的 npm 锁文件。回滚先重建旧目录，再恢复文件。清理目录时中断可判为 `partial`；过早缺目录或提交后重新出现 `node_modules` 则为 `conflict`。回滚失败时保留备份并报告路径。原位同步不具备原子可见性，更新期间不要读取插件文件。
 
 **部署中断时**，先区分发布与清理。若 CLI 非零退出但标准输出 JSON 为 `published:true`，说明已发布；按 `cleanupCompleted`、`lockReleased` 和返回路径离线处理，不要再次发布。`backupPath` 指向保留的备份，`stagingPath` 本身不保证含完整备份。
 

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { IrisVault } from "../src/vault.mjs";
 import { cropRef, overviewRef } from "../src/imaging.mjs";
 

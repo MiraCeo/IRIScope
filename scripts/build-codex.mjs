@@ -45,8 +45,7 @@ function build(out) {
     const plugin = path.join(out, "plugins", "iriscope");
     fs.mkdirSync(path.join(out, "plugins"));
     fs.mkdirSync(plugin);
-    fs.mkdirSync(path.join(plugin, "node_modules"));
-    for (const rel of ["assets", "src", "node_modules/jpeg-js", "node_modules/pngjs", "package.json"]) {
+    for (const rel of ["assets", "src", "package.json"]) {
       fs.cpSync(path.join(stage, rel), path.join(plugin, rel), {
         recursive: true, force: false, errorOnExist: true,
       });

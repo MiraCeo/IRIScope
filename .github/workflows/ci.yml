@@ -47,6 +47,21 @@ jobs:
         id: deps
         run: npm ci
 
+      - name: Verify deterministic codecs bundle
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        shell: bash
+        run: |
+          report=$(node scripts/build-codecs.mjs --check)
+          echo "$report"
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" && "${{ matrix.node-version }}" == "22" ]]; then
+            {
+              echo '### Codec bundle attribution'
+              echo '```'
+              echo "$report"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Verify deterministic App bundle
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: bash
@@ -80,17 +95,18 @@ jobs:
           CI: "true"
         run: npm run test:upgrade
 
-      - name: Verify simulated --target deployment
+      - name: Verify zero-node_modules Git runtime and simulated --target deployment
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: bash
         run: |
           node --input-type=module <<'EOF'
           import { spawnSync } from "node:child_process";
-          import { mkdtempSync, rmSync } from "node:fs";
+          import { cpSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
           import { tmpdir } from "node:os";
-          import { join } from "node:path";
+          import { dirname, join } from "node:path";
 
-          const root = mkdtempSync(join(tmpdir(), "agy-iris-ci-"));
+          const root = mkdtempSync(join(realpathSync.native(tmpdir()), "agy-iris-ci-"));
+          const git = join(root, "git-runtime");
           const target = join(root, "plugins", "agy-iris");
           const env = {
             ...process.env,
@@ -98,16 +114,32 @@ jobs:
             USERPROFILE: root,
             IRIS_CONFIG: join(root, "config", "config.json"),
             IRIS_VAULT: join(root, "vault"),
+            IRIS_PREWARM: "0",
           };
-          const run = (args) => {
-            const res = spawnSync(process.execPath, args, { env, stdio: "inherit" });
+          delete env.NODE_OPTIONS;
+          delete env.NODE_PATH;
+          const run = (args, cwd) => {
+            const res = spawnSync(process.execPath, args, { cwd, env, stdio: "inherit" });
             if (res.error) throw res.error;
             if (res.status !== 0) throw new Error(`${args[0]} failed: ${res.signal ?? res.status}`);
           };
+          function smoke(cwd) {
+            for (let dir = join(cwd, "src"); ; dir = dirname(dir)) {
+              const modules = join(dir, "node_modules");
+              if (lstatSync(modules, { throwIfNoEntry: false })) throw new Error("Unexpected " + modules);
+              if (dirname(dir) === dir) break;
+            }
+            run(["src/cli.mjs", "--help"], cwd);
+          }
           try {
+            // Keep the checkout's package.json as a Git install does, without npm or staging.
+            for (const rel of ["package.json", "plugin.json", "mcp_config.json", "rules", "assets", "src"]) {
+              cpSync(rel, join(git, rel), { recursive: true });
+            }
+            smoke(git);
             run(["scripts/install.mjs", "--target", target]);
             run(["scripts/install.mjs", "--target", target]);
-            run([join(target, "src", "cli.mjs"), "--help"]);
+            smoke(target);
           } finally {
             rmSync(root, { recursive: true, force: true });
           }

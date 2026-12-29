@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { getAppImage } from "../src/app-images.mjs";
 import { updateConfig } from "../src/config.mjs";
 import { consumption, conversationField } from "../src/consumption.mjs";

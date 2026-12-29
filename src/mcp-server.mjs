@@ -35,7 +35,7 @@ import {
 } from "./mcp-serializers.mjs";
 import { inspectTotalBytes, recordResult, resultDiagnostics } from "./operation-log.mjs";
 import { drainPendingUnlocks, joinPrewarm, joinSheetPrewarm, pendingUnlockFor, PrewarmSession } from "./prewarm.mjs";
-import { DEFAULT_LOSSLESS_MAX_SIDE, checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
+import { DEFAULT_LOSSLESS_MAX_SIDE, PACKAGE_VERSION, checkNode, cleanUnicode, physicalKey, sourceFileIdentity, truncateUtf8Safe } from "./shared.mjs";
 import { MAX_SHEET_ITEMS, SHEET_GRIDS, SheetQueries, prepareSheet } from "./sheet.mjs";
 import { InvalidParamsError, IrisVault, releaseStatus, validateRegion } from "./vault.mjs";
 
@@ -46,7 +46,7 @@ export {
 
 export const SERVER_INFO = {
   name: "agy-iris",
-  version: "0.7.2",
+  version: PACKAGE_VERSION,
 };
 
 export { DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS };

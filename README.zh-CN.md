@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <code>v0.7.2</code> · <code>Node.js 20+</code> · <code>MIT</code> · <code>仅 2 个生产依赖</code>
+  <code>v0.7.3</code> · <code>Node.js 20+</code> · <code>MIT</code> · <code>运行时无需安装 npm 依赖</code>
 </p>
 
 ![IRIS Vault 中的红底 VS Code 工作区：蓝框标出整张截图，绿框圈出两个 Python 编辑器，右侧列出对应的观察笔记](docs/assets/ui_mmcode_observations.zh-CN.png)
@@ -23,14 +23,15 @@
 
 ## 快速开始
 
-准备 Node.js 20+ 和 npm，在 [IRIScope 仓库](https://github.com/MiraCeo/IRIScope)根目录运行：
+### Antigravity
+
+确保可在命令行运行 Node.js 20+，直接从 Git 安装：
 
 ```sh
-npm ci
-npm run build:app
+agy plugin install https://github.com/MiraCeo/IRIScope
 ```
 
-### Antigravity
+Git 安装和插件市场安装都使用随仓库分发的界面和编解码器，不需要 `npm ci`、本地构建或 `node_modules`。如选择**本地安装**，改在仓库根目录运行：
 
 ```sh
 node scripts/install.mjs
@@ -40,7 +41,7 @@ node scripts/install.mjs
 
 ### Codex
 
-使用包含 `build:codex` 的版本，构建并安装本地插件：
+准备 Node.js 20+、npm 和 Codex CLI，在仓库根目录打包并安装本地插件。打包直接使用仓库中的产物，不必安装依赖：
 
 ```sh
 npm run build:codex
@@ -140,6 +141,6 @@ node src/cli.mjs crop 5600b5c84b93 --box 21,3610,858,286
 
 **IRIScope** 全称为 *Immutable Raw Image Store for Coordinate-based Observation and Pixel Extraction*。本地资料库名为 **IRIS Vault**。IRIScope 不单独启动守护进程，不监听端口，不做云同步，也不在后台监视剪贴板。模型取图时，宿主会将所请求的图像内容交给模型。
 
-生产依赖只有 `jpeg-js` 和 `pngjs`。支持 MCP Apps 时，除六个模型工具外还提供 15 个界面专用工具。v0.7.2 的界面打包成一个 **316.7 KiB** 的 HTML 文件，不含第三方代码或远程资源。
+Node 运行时使用[独立编解码包](src/vendor-codecs.mjs)，内含 `jpeg-js@0.4.4`、`pngjs@7.0.0` 和两份许可证。**316.71 KiB** 的单文件 HTML 界面不含第三方代码或远程资源。支持 MCP Apps 时，除六个模型工具外还提供 15 个界面专用工具。[本地构建与测试](docs/guide.zh-CN.md#本地构建与测试)
 
 [构建与测试](docs/guide.zh-CN.md#本地构建与测试) · [规格说明](SPEC.md) · [更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)

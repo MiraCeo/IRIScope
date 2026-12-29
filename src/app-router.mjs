@@ -35,7 +35,7 @@ import { needsImageProbe, pixelOpsSupported } from "./headers.mjs";
 import { AGY_EXTENSION, APP_MIME_TYPE, UI_EXTENSION, extractConversation, extractSurface, negotiateHost } from "./host-adapter.mjs";
 import { droppedEvents, readOperations, recordResult, resultDiagnostics } from "./operation-log.mjs";
 import { cancelSpeculativeForSha, hasForegroundForSha, pendingUnlockFor, PrewarmSession, revokePrewarm } from "./prewarm.mjs";
-import { checkNode, InvalidParamsError, InvalidVaultEntryError, physicalKey, sha256Buffer, sourceFileIdentity, validateAppParameter } from "./shared.mjs";
+import { checkNode, InvalidParamsError, InvalidVaultEntryError, PACKAGE_VERSION, physicalKey, sha256Buffer, sourceFileIdentity, validateAppParameter } from "./shared.mjs";
 import { IrisVault } from "./vault.mjs";
 import { normalizeClient, sessionKey } from "./vault-schema.mjs";
 
@@ -1002,7 +1002,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, sess
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.2", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, appResource, hostAdapter = negotiateHost(), version = PACKAGE_VERSION, signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

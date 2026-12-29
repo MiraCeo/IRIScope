@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createContext, runInContext } from "node:vm";
 import { deployRuntime } from "../scripts/deployment.mjs";
 import { historicalInstaller } from "./fixtures/historical-deployment.mjs";
@@ -22,6 +22,8 @@ test("package, installed lock graph, plugin and server agree on the release and 
   const pkg = json(root, "package.json");
   const lock = json(root, "package-lock.json");
   const { SERVER_INFO } = await import("../src/mcp-server.mjs");
+  const { PACKAGE_VERSION } = await import("../src/shared.mjs");
+  assert.equal(PACKAGE_VERSION, RELEASE_VERSION);
   const plugin = json(root, "plugin.json");
   for (const descriptor of [pkg, lock, lock.packages[""], plugin, SERVER_INFO]) {
     assert.equal(descriptor.version, RELEASE_VERSION);
@@ -40,15 +42,16 @@ test("package, installed lock graph, plugin and server agree on the release and 
   assert.match(read(root, "LICENSE"), /^MIT License\s+Copyright \(c\) 2026 MiraCeo/);
   assert.match(read(root, "README.md"), /\(README\.zh-CN\.md\)/);
   assert.match(read(root, "README.zh-CN.md"), /\(README\.md\)/);
-  assert.deepEqual(pkg.dependencies, { "jpeg-js": "0.4.4", pngjs: "^7.0.0" });
-  assert.deepEqual(lock.packages[""].dependencies, pkg.dependencies);
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(lock.packages[""].dependencies, undefined);
+  assert.equal(pkg.devDependencies["jpeg-js"], "0.4.4");
+  assert.equal(pkg.devDependencies.pngjs, "^7.0.0");
   assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
-  for (const name of ["esbuild", "@modelcontextprotocol/ext-apps", "zod"]) {
+  for (const name of ["jpeg-js", "pngjs", "esbuild", "@modelcontextprotocol/ext-apps", "zod"]) {
     assert.ok(pkg.devDependencies[name]);
     assert.equal(lock.packages["node_modules/" + name].dev, true);
   }
-  assert.deepEqual(Object.keys(lock.packages).filter(name => name && !lock.packages[name].dev).sort(),
-    ["node_modules/jpeg-js", "node_modules/pngjs"]);
+  assert.deepEqual(Object.keys(lock.packages).filter(name => lock.packages[name].dev !== true), [""]);
 });
 
 function fixture(t) {
@@ -56,6 +59,24 @@ function fixture(t) {
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   return { tmp, target: path.join(tmp, "plugin"), vault: path.join(tmp, "vault") };
 }
+
+test("the runtime takes only a strict numeric release from its own package.json", async t => {
+  const { target } = fixture(t);
+  fs.mkdirSync(path.join(target, "src"), { recursive: true });
+  for (const rel of ["src/shared.mjs", "src/model-profiles.mjs"]) {
+    fs.copyFileSync(path.join(root, rel), path.join(target, rel));
+  }
+  const entry = pathToFileURL(path.join(target, "src/shared.mjs"));
+  const load = version => {
+    fs.writeFileSync(path.join(target, "package.json"), JSON.stringify({ version }));
+    entry.search = "?case=" + encodeURIComponent(JSON.stringify(version));
+    return import(entry);
+  };
+  assert.equal((await load("12.0.34")).PACKAGE_VERSION, "12.0.34");
+  for (const version of [undefined, null, 123, ["1.2.3"], "1.2", "01.2.3", "0.02.3", "1.2.03", "1.2.3-rc", "1.2.3+dev"]) {
+    await assert.rejects(load(version), /Invalid package\.json version/);
+  }
+});
 
 test("the shipped rename pencil is hover-only on grid folders and reachable by keyboard and touch", () => {
   const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
@@ -238,16 +259,18 @@ test("first install reports publication even if parent sync or the tail of renam
   assert.equal(json(target, manifest).files["assets/app.html"], htmlSha);
 });
 
-test("production staging copies only explicitly listed packages, modules and the exact App bundle", t => {
+test("production staging copies only runtime modules and the exact bundles, never node_modules", t => {
   const { tmp, target, vault } = fixture(t);
   const lock = json(root, "package-lock.json");
   assert.equal(lock.version, RELEASE_VERSION);
   assert.equal(lock.packages[""].version, lock.version);
-  assert.deepEqual(Object.keys(lock.packages).filter(k => !lock.packages[k].dev).sort(),
-    ["", "node_modules/jpeg-js", "node_modules/pngjs"]);
+  assert.deepEqual(Object.keys(lock.packages).filter(k => !lock.packages[k].dev), [""]);
   deployRuntime(root, target, vault);
   const source = path.join(tmp, "source");
   fs.cpSync(target, source, { recursive: true });
+  for (const name of ["jpeg-js", "pngjs"]) {
+    fs.cpSync(path.join(root, "node_modules", name), path.join(source, "node_modules", name), { recursive: true });
+  }
   for (const rel of [".bin", "esbuild", "zod", "@modelcontextprotocol/ext-apps", "pngjs/node_modules/zod"]) {
     const dir = path.join(source, "node_modules", rel);
     fs.mkdirSync(dir, { recursive: true });
@@ -258,14 +281,15 @@ test("production staging copies only explicitly listed packages, modules and the
   sourcePackage.scripts["test:future"] = "node scripts/not-for-deployment.mjs";
   fs.writeFileSync(path.join(source, "package.json"), JSON.stringify(sourcePackage, null, 2) + "\n");
   deployRuntime(source, target, vault);
-  assert.deepEqual(fs.readdirSync(path.join(target, "node_modules")).sort(), ["jpeg-js", "pngjs"]);
+  assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
   const pkg = json(target, "package.json");
   assert.equal(pkg.devDependencies, undefined);
-  assert.deepEqual(pkg.dependencies, { "jpeg-js": "0.4.4", pngjs: "^7.0.0" });
+  assert.equal(pkg.dependencies, undefined);
   const { test, mcp, cli } = json(root, "package.json").scripts;
   assert.deepEqual(pkg.scripts, { test, mcp, cli });
   const { files } = json(target, manifest);
   assert.equal(files["assets/app.html"], htmlSha);
+  assert.equal(files["src/vendor-codecs.mjs"], createHash("sha256").update(read(root, "src/vendor-codecs.mjs")).digest("hex"));
   assert.ok(!Object.keys(files).some(rel => /\.bin|esbuild|ext-apps|zod|unlisted/.test(rel)));
   for (const mod of ["app-router", "app-catalog", "app-upload", "app-images", "image-worker", "prewarm",
     "operation-log", "index-query", "timestamp", "pill-source", "consumption", "config", "governance", "conversation-aliases",

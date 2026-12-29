@@ -9,8 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deployRuntime } from "../../scripts/deployment.mjs";
 import { RELEASE_VERSION } from "./app-protocol-fixtures.mjs";
-import { release012Rev, release057Modules, release063Modules, release070Modules, release071Files,
-  release071Modules, releaseAtLeast, upgradeModules } from "../upgrade-vault.mjs";
+import { release012Rev, release057Modules, release063Modules, release070Modules, release071Modules,
+  release073Files, release073Modules, releaseAtLeast, upgradeModules } from "../upgrade-vault.mjs";
 import { extractHistoricalFiles, hasHistoricalObject, historicalGit, historicalInstaller } from "./historical-deployment.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -18,6 +18,7 @@ const worker = fileURLToPath(new URL("./interrupted-install.mjs", import.meta.ur
 const manifest = ".agy-iris-manifest.json";
 const modulesByVersion = [
   ["0.5.7", release057Modules], ["0.6.3", release063Modules], ["0.7.0", release070Modules], ["0.7.1", release071Modules],
+  ["0.7.3", release073Modules],
 ];
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const read = (...parts) => fs.readFileSync(path.join(...parts), "utf8");
@@ -57,20 +58,28 @@ export async function assertLegacy012ManifestUpgrade(t) {
     if (from === target) throw Object.assign(new Error("busy"), { code: "EPERM" });
     if (interrupt && to === path.join(target, manifest)) {
       assert.equal(fs.existsSync(path.join(target, hiddenLock)), false);
+      assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
       throw new Error("stop at manifest");
     }
     rename(from, to);
   });
   const extra = path.join(target, "node_modules", ".private.json");
   fs.writeFileSync(extra, "unowned");
-  assert.throws(() => deployRuntime(root, target, vault), /No deletion authority/);
+  assert.throws(() => deployRuntime(root, target, vault), /No deletion authority for legacy files/);
   assert.equal(fs.readFileSync(extra, "utf8"), "unowned");
   fs.unlinkSync(extra);
+  const extraDir = path.join(target, "node_modules", "user-stuff");
+  fs.mkdirSync(extraDir);
+  assert.throws(() => deployRuntime(root, target, vault), /No deletion authority for legacy directories/);
+  fs.rmdirSync(extraDir);
   fs.writeFileSync(path.join(target, hiddenLock), "{}");
   assert.throws(() => deployRuntime(root, target, vault), /Unrecognized legacy npm lock/);
   assert.equal(read(target, hiddenLock), "{}");
   fs.writeFileSync(path.join(target, hiddenLock), original);
+  const before = snapshotTree(target);
   assert.throws(() => deployRuntime(root, target, vault), /stop at manifest/);
+  assert.equal(fs.existsSync(path.join(target, "node_modules")), true);
+  assert.deepEqual(snapshotTree(target), before);
   assert.equal(read(target, hiddenLock), original);
   assert.equal(json(target, "plugin.json").version, "0.1.2");
   interrupt = false;
@@ -78,6 +87,7 @@ export async function assertLegacy012ManifestUpgrade(t) {
   assert.equal(result.mode, "in-place");
   assert.equal(read(result.backupPath, hiddenLock), original);
   assert.equal(fs.existsSync(path.join(target, hiddenLock)), false);
+  assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
   assert.equal(json(target, manifest).version, RELEASE_VERSION);
 }
 
@@ -94,7 +104,7 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
     assert.equal(previous.version, version);
     assert.equal(Boolean(previous.files[hiddenLock]), version === "0.1.3");
     assert.equal(fs.existsSync(path.join(target, "assets/app.html")), version !== "0.1.3");
-    for (const file of release071Files) {
+    for (const file of release073Files) {
       assert.equal(Boolean(previous.files[file]), extras.includes(file), file);
     }
     const hasSheet = extras.includes("src/sheet.mjs");
@@ -124,10 +134,12 @@ export async function assertManifestUpgrade(t, { version, rev, extras }) {
     assert.equal(result.mode, mode);
     assert.equal(result.version, RELEASE_VERSION);
     assert.equal(fs.existsSync(path.join(target, hiddenLock)), false);
+    assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
+    assert.equal(json(target, "package.json").dependencies, undefined);
     const { files, version: installed } = json(target, manifest);
     assert.equal(installed, result.version);
     assert.deepEqual(json(target, "mcp_config.json").mcpServers.iris.tools.iris_sheet, { eager: true });
-    for (const file of release071Files) {
+    for (const file of release073Files) {
       const bytes = fs.readFileSync(path.join(root, file));
       assert.equal(files[file], sha(bytes), file);
       assert.deepEqual(fs.readFileSync(path.join(target, file)), bytes, file);
@@ -205,6 +217,7 @@ export async function interruptedUpgrade(t, version, load) {
     assert.equal(live[manifest], phase === "committed" ? record.newManifestDigest : record.oldManifestDigest);
     assert.equal(json(target, manifest).version, phase === "committed" ? RELEASE_VERSION : version);
     if (phase === "committed") {
+      assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
       for (const mod of ["governance", ...upgradeModules]) {
         const name = mod + ".mjs";
         assert.equal(live.src[name], sha(fs.readFileSync(path.join(root, "src", name))), name);
@@ -243,6 +256,7 @@ function rollbackAndRetry(t, mode, target, vault, before) {
     assert.equal(result.mode, mode);
     assert.equal(result.published, true);
     assert.equal(result.version, RELEASE_VERSION);
+    assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
     const control = json(target, manifest);
     assert.equal(control.version, result.version);
     for (const mod of upgradeModules) {
@@ -285,7 +299,10 @@ export function legacyTarget(tmp, { caret = false } = {}) {
   const target = path.join(tmp, "plugins", "agy-iris");
   deployRuntime(root, target);
   fs.unlinkSync(path.join(target, manifest));
-  for (const file of release071Files) fs.unlinkSync(path.join(target, file));
+  for (const file of release073Files) fs.unlinkSync(path.join(target, file));
+  for (const dep of ["jpeg-js", "pngjs"]) {
+    fs.cpSync(path.join(root, "node_modules", dep), path.join(target, "node_modules", dep), { recursive: true });
+  }
   const config = path.join(target, "mcp_config.json");
   const legacyConfig = json(config);
   delete legacyConfig.mcpServers.iris.tools.iris_sheet;
@@ -294,7 +311,7 @@ export function legacyTarget(tmp, { caret = false } = {}) {
     const file = path.join(target, rel);
     const pkg = json(file);
     pkg.version = "0.1.2";
-    if (caret && pkg.dependencies) pkg.dependencies["jpeg-js"] = "^0.4.4";
+    if (rel === "package.json") pkg.dependencies = { "jpeg-js": caret ? "^0.4.4" : "0.4.4", pngjs: "^7.0.0" };
     save(file, pkg);
   }
   return target;
@@ -308,6 +325,7 @@ export function assertLegacy012Rollback(t) {
     extractHistoricalFiles(git, release012Rev, ["package.json", "plugin.json", "mcp_config.json", "assets/logo.svg",
       "rules/AGENTS.md", "src/cli.mjs", "src/headers.mjs", "src/imaging.mjs", "src/mcp-entry.mjs", "src/mcp-server.mjs",
       "src/shared.mjs", "src/vault.mjs"], base, { flag: "w" });
+    assert.match(read(base, "src/mcp-server.mjs"), /version: "0\.1\.2"/);
   } else {
     // Only local source exports without Git history exercise the reconstructed layout.
     t.diagnostic("7e41dea unavailable; exercising the v0.1.2 runtime layout with reconstructed metadata");
@@ -315,11 +333,16 @@ export function assertLegacy012Rollback(t) {
     const pkg = json(pkgFile);
     pkg.scripts.test = "node --test test/*.test.mjs";
     save(pkgFile, pkg);
-    const server = path.join(base, "src", "mcp-server.mjs");
-    const original = fs.readFileSync(server, "utf8");
-    const legacy = original.replace(`version: "${RELEASE_VERSION}"`, 'version: "0.1.2"');
-    assert.notEqual(legacy, original, "expected the current SERVER_INFO version in the staged server");
-    fs.writeFileSync(server, legacy);
+    assert.match(read(base, "src/mcp-server.mjs"), /version: PACKAGE_VERSION/);
+    for (const mod of ["imaging", "sheet"]) {
+      const file = path.join(base, "src", mod + ".mjs");
+      if (!fs.existsSync(file)) continue;
+      const legacy = read(file)
+        .replace('import { jpeg, PNG } from "./vendor-codecs.mjs";', 'import jpeg from "jpeg-js";\nimport { PNG } from "pngjs";')
+        .replace('import { PNG } from "./vendor-codecs.mjs";', 'import { PNG } from "pngjs";');
+      assert.doesNotMatch(legacy, /vendor-codecs/);
+      fs.writeFileSync(file, legacy);
+    }
   }
   // Actual hidden lock from an offline npm ci of 7e41dea, not the current
   // development node_modules or the root package-lock.json.
@@ -332,7 +355,6 @@ export function assertLegacy012Rollback(t) {
   assert.equal(json(base, "plugin.json").version, "0.1.2");
   assert.equal(json(base, "package.json").version, "0.1.2");
   assert.equal(json(base, "package.json").dependencies["jpeg-js"], "^0.4.4");
-  assert.match(read(base, "src/mcp-server.mjs"), /version: "0\.1\.2"/);
   for (const mode of ["atomic", "in-place"]) {
     const parent = path.join(tmp, mode);
     const target = path.join(parent, "plugins", "agy-iris");
@@ -343,7 +365,9 @@ export function assertLegacy012Rollback(t) {
     assert.deepEqual(fs.readFileSync(path.join(result.backupPath, hidden)), fs.readFileSync(path.join(base, hidden)));
     assert.deepEqual(snapshotTree(result.backupPath), before);
     assert.equal(json(target, manifest).version, RELEASE_VERSION);
-    assert.equal(json(target, "package.json").dependencies["jpeg-js"], "0.4.4");
+    assert.equal(json(target, "package.json").dependencies, undefined);
+    assert.equal(fs.existsSync(path.join(target, "node_modules")), false);
+    assert.equal(fs.existsSync(path.join(target, "src/vendor-codecs.mjs")), true);
     assert.equal(deployRuntime(root, target).backupPath, undefined);
     assert.deepEqual(snapshotTree(result.backupPath), before);
   }

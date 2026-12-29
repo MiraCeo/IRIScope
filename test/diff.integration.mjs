@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import { parseArgs } from "../src/cli.mjs";
 import { consumption, conversationField } from "../src/consumption.mjs";
 import { readConversationHistory } from "../src/conversation-history.mjs";

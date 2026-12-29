@@ -1,4 +1,4 @@
-# IRIScope v0.7.2 规格说明
+# IRIScope v0.7.3 规格说明
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 将原件归档、视觉读取和宿主交互分开。IRIS 是 Immutable Raw Image Store 的简称。资料库与菜单名为 **IRIS Vault**；安装、配置、命令示例见[使用手册](docs/guide.zh-CN.md)。
 
@@ -12,7 +12,9 @@
 | IRIS Core | 原件、笔记、派生图、目录、历史及治理只依赖中立原语，不导入 Host Adapter。`src/vault-schema.mjs` 提供 `normalizeClient`、`validClientId`、`sessionKey`。 |
 | IRIScope UI | `app/` 构建为 `assets/app.html`，通过 MCP Apps 协议 `2026-01-26` 与宿主交互，不直接读写资料库。 |
 
-`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。三处版本均为 `0.7.2`。纯 JavaScript，Node.js 20+，生产依赖严格为 `jpeg-js@0.4.4` 和 `pngjs@^7.0.0`。工具仍为 6 个模型工具和 15 个 App 工具。相对 v0.7.1，各工具的输入定义保持不变。
+`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。发布版本为 `0.7.3`。`src/shared.mjs` 从相邻包的 `package.json` 读取 `PACKAGE_VERSION`，只接受无前导零的三段十进制版本号。服务器、CLI、App 路由及页面构建均以该包版本为准。相对 v0.7.2，6 个模型工具和 15 个 App 工具的输入定义逐字节不变，资料库和配置仍为 v1。
+
+运行时只需 Node.js 20+。开发依赖中的 `jpeg-js@0.4.4`（BSD-3-Clause）和 `pngjs@^7.0.0`（MIT，锁定 7.0.0）无运行时传递依赖。由 `esbuild@0.28.2` 将两者及许可证打包为 `src/vendor-codecs.mjs`，导出 `jpeg`、`PNG` 和冻结的 `CODEC_VERSIONS`。编译器通过虚拟模块桥接 CommonJS 内置引用；输出仅允许静态导入 `node:assert`、`node:buffer`、`node:stream`、`node:util` 和 `node:zlib`。编解码器不进入浏览器页面。
 
 ### 1.1 宿主协商
 
@@ -471,9 +473,11 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 ## 5. 部署与迁移
 
-目标不可与源码、配置目录、已保存或实际生效的资料库重叠。用 `.agy-iris-deploy-<hash>.lock` 独占部署；同卷 `.agy-iris-staging-` 暂存仅复制运行白名单（含 `host-adapter`、`model-profiles`、`conversation-folders`）、插件与 MCP 配置、规则、logo、单文件页面及两个生产包。测试 CLI、实际 JPEG/PNG 编解码和三次独立握手：普通 `2025-03-26`、Antigravity `2025-11-25`、Codex `2026-07-28`。复核资源字节、工具可见性、宿主、文件查看和文件夹治理能力。
+Antigravity 通过 `agy plugin install https://github.com/MiraCeo/IRIScope` 或插件市场安装时直接使用已提交的界面和编解码包，无需 `npm ci` 或本地构建。MCP 入口仍为 `node ${PLUGIN_ROOT}/src/mcp-entry.mjs`。本地部署和 Codex 打包均不复制 `node_modules`。
 
-`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.2",files}`，相对路径映射至 SHA-256，不含自身。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
+本地安装器的目标不可与源码、配置目录、已保存或实际生效的资料库重叠。用 `.agy-iris-deploy-<hash>.lock` 独占部署；同卷 `.agy-iris-staging-` 暂存仅复制运行白名单（含 `vendor-codecs`）、包描述、插件与 MCP 配置、规则、logo 和单文件页面。暂存包移除 `devDependencies`，脚本只保留 `test/mcp/cli`。拒绝任何 `dependencies` 字段或 `node_modules` 文件及目录。测试 CLI、编解码器版本、2×1 JPEG 解码、2×1 PNG 读改写回读和三次独立握手：普通 `2025-03-26`、Antigravity `2025-11-25`、Codex `2026-07-28`。复核资源字节、工具可见性、宿主、文件查看和文件夹治理能力。
+
+`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.3",files}`，相对路径映射至 SHA-256，不含自身。历史清单仍识别 `node_modules/`。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
 
 ### 5.1 双重命名事务
 
@@ -491,7 +495,9 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 ### 5.2 Windows 原位回退
 
-仅第一次 `rename(target, previous)` 抛出 `EBUSY` 或 `EPERM`，且旧目标仍完整、`previous` 不存在、本次 `prepared` 事务核验并成功移除，才可回退。写事务失败或移动已生效均不可回退。先核验完整备份再原位同步。删除仅限旧清单中确认未修改的文件。无清单 v0.1.2 唯一例外：完整永久备份复核通过后，可清理身份、依赖版本和原摘要均核验通过的 npm 生成文件 `node_modules/.package-lock.json`。其他旧独有文件仍阻止原位迁移。清单最后提交；失败时撤销本次新增项并恢复旧文件，回滚失败保留备份并报告路径。
+仅第一次 `rename(target, previous)` 抛出 `EBUSY` 或 `EPERM`，且旧目标仍完整、`previous` 不存在、本次 `prepared` 事务核验并成功移除，才可回退。写事务失败或移动已生效均不可回退。先核验完整备份再原位同步。只删除旧清单中确认未修改的文件。无清单 v0.1.2 必须先复核永久备份，不论是否有锁文件。只允许删除 `node_modules/jpeg-js/` 和 `node_modules/pngjs/` 下的文件、两棵目录树及其空父目录，另可删除结构、身份和包版本均核验通过的 `node_modules/.package-lock.json`。其他旧独有文件或目录均阻止原位迁移。
+
+先写入清单以外的新文件，删除已授权的过期文件，再从深到浅非递归删除过期空目录。文件摘要和目录集合均符合计划后才提交清单。回滚先从浅到深重建全部已删目录（含原空目录），再逆序恢复变更文件，最后逆序移除正向同步新增的空目录。回滚失败保留备份并报告路径。
 
 原位写入前持久化同名事务文件，记录 `transactionId/canonicalTarget/backupPath/backupDigest/oldManifestDigest/newManifestDigest/phase`。`backupDigest` 覆盖原树文件及空目录；暂存区另留新清单。阶段从 `applying` 到 `committed`，确认发布后清除事务。兼容缺少 `mode` 的旧原位事务，始终独立推导并核验备份位置。
 
@@ -506,12 +512,15 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 | 新树 | 原树 | 无 | `committed`：已发布，仅清理。 |
 | 新树 | 已部分清理或无 | 无 | 仅在可信的 `cleanup` 阶段判为 `committed`，不把残缺备份作为 `backupPath`。 |
 
-其他组合、阶段矛盾、目录被第三方占用、清单不可信或暂存区被改动均报 `conflict` 或 `invalid`，保留现场人工核对。原位事务沿用相同诊断名称，`partial` 表示部分同步。永久迁移备份不随暂存清理。
+其他组合、阶段矛盾、目录被第三方占用、清单不可信或暂存区被改动均报 `conflict` 或 `invalid`，保留现场人工核对。永久迁移备份不随暂存清理。
+
+原位事务同时核对文件和目录。只接受原目录与计划目录的并集；只有清单以外的所有文件都与计划一致时（`filesReadyForPrune`），才允许缺少计划中已废弃的旧目录。此时若清单未提交，删除目录中途硬退出可判为 `partial`。过早缺失旧目录、缺失仍需保留的旧目录，或提交后重建 `node_modules`，均判为 `conflict`。
 
 ## 6. 发布验收
 
 - `npm run build:app` 构建单文件，`node scripts/build-app.mjs --check` 逐字节核对。发布上限 320 KiB（327,680 B），CI 要求小于 480 KiB，构建硬上限 512 KiB。MCP Apps SDK、Zod、其他第三方代码均为 0 B，内联变换增量 4 B。翻译键值无竖线或波浪号，两份词典无重复键，`{0}`、`{1}` 占位符对应一致。
-- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 37 个清单版本（v0.1.3 至 v0.7.1）、26 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 117 例。最近三个版本为 v0.6.5、v0.7.0 和 v0.7.1，后者基线为 `b02e10861eb20327d4606c32268d0dbeb9309c58`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
+- `npm run build:codecs` 生成编解码包，`node scripts/build-codecs.mjs --check` 只读核对字节、SHA-256 和大小归属，上限 256 KiB。独立子进程在自身及所有祖先目录均无 `node_modules`、禁用预热的条件下验证 CLI、MCP、PNG/JPEG 操作与 App 工作线程。
+- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 38 个清单版本（v0.1.3 至 v0.7.2）、27 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 121 例。最近三个版本为 v0.7.0、v0.7.1 和 v0.7.2，后者基线为 `11034c3d0b1ba403bfc90051386421265dbae0da`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
 - 不启用 IRIS 自有守护进程、HTTP 服务、监听端口、剪贴板监听、CDP、宿主 DOM 补丁、私有存储读取、云同步、浏览器持久化、远程资源或 ffmpeg。无模型或 CLI 删除入口，不重放删除、切库或部署事务。
 
 [更新记录](CHANGELOG.md) · [English guide](docs/guide.md)

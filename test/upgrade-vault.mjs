@@ -43,6 +43,7 @@ export const release064Rev = "a3a1a8f31a2b3c93ff7a1e510a9ba97b3ec67f71";
 export const release065Rev = "23541c47b1a032e6ca6717187daa913d31d2d321";
 export const release070Rev = "39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2";
 export const release071Rev = "b02e10861eb20327d4606c32268d0dbeb9309c58";
+export const release072Rev = "11034c3d0b1ba403bfc90051386421265dbae0da";
 export const release050Files = [...release041Files, "src/canvas-pack.mjs"];
 export const release052Files = [...release050Files, "src/conversation-history.mjs"];
 export const release053Files = [...release052Files, "src/verified-scope.mjs"];
@@ -56,8 +57,10 @@ export const release070Modules = ["host-adapter", "model-profiles"];
 export const release070Files = [...release063Files, ...release070Modules.map(mod => "src/" + mod + ".mjs")];
 export const release071Modules = ["conversation-folders"];
 export const release071Files = [...release070Files, "src/conversation-folders.mjs"];
+export const release073Modules = ["vendor-codecs"];
+export const release073Files = [...release071Files, "src/vendor-codecs.mjs"];
 export const upgradeModules = ["canvas-pack", "conversation-history", "verified-scope", "sheet", "pack-grouping",
-  ...release057Modules, ...release063Modules, ...release070Modules, ...release071Modules];
+  ...release057Modules, ...release063Modules, ...release070Modules, ...release071Modules, ...release073Modules];
 export const releaseAtLeast = (version, minimum) => version.localeCompare(minimum, "en", { numeric: true }) >= 0;
 
 // Register each installer once. The other three axes share the last pre-governance
@@ -100,6 +103,7 @@ export const allDeploymentUpgradeCases = [
   ["0.6.5", release065Rev, release063Files],
   ["0.7.0", release070Rev, release070Files],
   ["0.7.1", release071Rev, release071Files],
+  ["0.7.2", release072Rev, release071Files],
 ].map(([version, rev, extras]) => ({ version, rev, extras }));
 
 export const allUpgradeCases = allDeploymentUpgradeCases
@@ -261,6 +265,7 @@ export async function upgradeVault(t, { version: previous, rev, load }) {
       assert.equal(fs.existsSync(path.join(source, "src", mod + ".mjs")), releaseAtLeast(previous, "0.7.0"), mod);
     }
     assert.equal(fs.existsSync(path.join(source, "src/conversation-folders.mjs")), releaseAtLeast(previous, "0.7.1"));
+    assert.equal(fs.existsSync(path.join(source, "src/vendor-codecs.mjs")), releaseAtLeast(previous, "0.7.3"));
     assert.deepEqual(JSON.parse(read(path.join(source, "mcp_config.json"))).mcpServers.iris.tools.iris_sheet,
       hasSheet ? { eager: true } : undefined);
     if (releaseAtLeast(previous, "0.4.0")) {

@@ -1,6 +1,6 @@
 {
   "name": "agy-iris",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "repository": "https://github.com/MiraCeo/IRIScope",
   "homepage": "https://github.com/MiraCeo/IRIScope",
   "bugs": "https://github.com/MiraCeo/IRIScope/issues",
@@ -14,6 +14,7 @@
     "agy-iris": "./src/cli.mjs"
   },
   "scripts": {
+    "build:codecs": "node scripts/build-codecs.mjs",
     "build:app": "node scripts/build-app.mjs",
     "build:codex": "node scripts/build-codex.mjs",
     "test": "node scripts/run-tests.mjs",
@@ -23,13 +24,11 @@
     "mcp": "node ./src/mcp-entry.mjs",
     "cli": "node ./src/cli.mjs"
   },
-  "dependencies": {
-    "jpeg-js": "0.4.4",
-    "pngjs": "^7.0.0"
-  },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "2.2.0",
     "esbuild": "0.28.2",
+    "jpeg-js": "0.4.4",
+    "pngjs": "^7.0.0",
     "zod": "4.6.7"
   }
 }

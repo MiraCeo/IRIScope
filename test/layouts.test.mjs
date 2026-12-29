@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { PNG } from "pngjs";
+import { PNG } from "../src/vendor-codecs.mjs";
 import {
   addOuterPixelRuler, encodePng, overviewRef, planIntervals, planOverviewArtifact,
   planOverviewLayout, prepareOverviewRef, renderAreaWindow,

@@ -46,14 +46,15 @@ test("Codex local marketplace packages only the selected runtime and a relative 
   assert.equal(item.policy.installation, "AVAILABLE");
   const plugin = path.join(out, item.source.path);
   assert.deepEqual(files(plugin), [
-    ".codex-plugin", ".mcp.json", "LICENSE", "assets", "codex", "node_modules", "package.json", "src",
+    ".codex-plugin", ".mcp.json", "LICENSE", "assets", "codex", "package.json", "src",
   ]);
   assert.deepEqual(files(path.join(plugin, "codex")), ["delivery.mjs", "entry.mjs", "transport.mjs"]);
   assert.deepEqual(files(path.join(plugin, "assets")), ["app.html", "logo.svg"]);
-  assert.deepEqual(files(path.join(plugin, "node_modules")), ["jpeg-js", "pngjs"]);
+  assert.ok(fs.statSync(path.join(plugin, "src", "vendor-codecs.mjs")).size > 0);
   const pkg = json(path.join(plugin, "package.json"));
   assert.equal(pkg.version, json(new URL("../package.json", import.meta.url)).version);
   assert.equal(pkg.devDependencies, undefined);
+  assert.equal(pkg.dependencies, undefined);
   const manifest = json(path.join(plugin, ".codex-plugin", "plugin.json"));
   assert.equal(manifest.name, item.name);
   assert.equal(manifest.version, pkg.version);

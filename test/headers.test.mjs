@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import jpeg from "jpeg-js";
+import { jpeg } from "../src/vendor-codecs.mjs";
 import {
   MAX_DECODE_FILE_BYTES, MAX_PROGRESSIVE_JPEG_SCANS, STREAM_HASH_THRESHOLD, assertPngStructure,
   needsImageProbe, parseImageHeader, pixelOpsReason, pixelOpsSupported, probeImageFile,

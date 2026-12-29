@@ -246,6 +246,53 @@ for (const phase of ["unchanged", "partial", "committed"]) {
   });
 }
 
+function setupWithObsoleteDirs(t) {
+  const state = setup(t);
+  const control = path.join(state.target, manifest);
+  const prior = json(control);
+  const modules = path.join(state.target, "node_modules");
+  const rel = "node_modules/jpeg-js/index.js";
+  fs.mkdirSync(path.join(modules, "jpeg-js", "empty"), { recursive: true });
+  fs.writeFileSync(path.join(state.target, rel), "obsolete");
+  prior.files[rel] = sha("obsolete");
+  save(control, prior);
+  return { ...state, modules, before: snapshot(state.target) };
+}
+
+test("in-place hard stop during directory pruning: planned files plus old manifest are partial", t => {
+  const state = setupWithObsoleteDirs(t);
+  const { target, tx, before, modules } = state;
+  run(state, "pruning");
+  const record = json(tx);
+  assert.deepEqual(snapshot(record.backupPath), before);
+  assert.deepEqual(fs.readdirSync(modules), []);
+  const live = snapshot(target);
+  assert.equal(live[manifest], record.oldManifestDigest);
+  const plan = json(path.join(path.dirname(tx), ".agy-iris-staging-" + record.transactionId, manifest));
+  for (const name of ["cli.mjs", "shared.mjs"]) assert.equal(live.src[name], plan.files["src/" + name]);
+  verifyStaleLock(state);
+  assert.equal(diagnose(state, "partial").published, false);
+});
+
+test("in-place hard stop before files are ready: even a missing obsolete empty directory conflicts", t => {
+  const state = setupWithObsoleteDirs(t);
+  run(state, "partial");
+  verifyStaleLock(state);
+  diagnose(state, "partial");
+  fs.rmdirSync(path.join(state.modules, "jpeg-js", "empty"));
+  diagnose(state, "conflict");
+});
+
+test("in-place hard stop after manifest commit: recreating node_modules conflicts", t => {
+  const state = setupWithObsoleteDirs(t);
+  run(state, "committed");
+  verifyStaleLock(state);
+  assert.equal(fs.existsSync(state.modules), false);
+  diagnose(state, "committed");
+  fs.mkdirSync(state.modules);
+  diagnose(state, "conflict");
+});
+
 test("completed in-place deployment keeps its receipt, transaction and backup when tx unlink fails", t => {
   const state = setup(t);
   const { target, tx, before } = state;

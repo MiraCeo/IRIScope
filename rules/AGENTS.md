@@ -1,4 +1,4 @@
-# IRIScope v0.7.2 · Image routing
+# IRIScope v0.7.3 · Image routing
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) uses IRIS Core for storage, a Host Adapter for session identity and IRIScope UI for **IRIS Vault**. Defaults: `~/.iris/config.json` and `~/.iris-vault`. Only `IRIS_*` overrides apply (`IRIS_CONFIG`, `IRIS_VAULT`). Never infer an earlier path.
 

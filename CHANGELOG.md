@@ -2,7 +2,14 @@
 
 Notable changes to [IRIScope](https://github.com/MiraCeo/IRIScope).
 
-## [0.7.2] - Unreleased
+## [0.7.3] - 2026-12-29
+
+- Install from Git with `agy plugin install https://github.com/MiraCeo/IRIScope` or via Antigravity Marketplace without running npm or building assets. The Node runtime ships a reproducible ESM bundle of the same JPEG and PNG engines, with their BSD-3-Clause and MIT licenses. Local deployments and Codex packages no longer include `node_modules`.
+- Read the server, CLI and App version from `package.json`. The 6 model and 15 App tool input schemas, UI behavior, vault v1 and config v1 are unchanged.
+- Prune obsolete codec directories during in-place upgrades. Rollback restores the original directories, including empty ones, before files. Recovery distinguishes interrupted pruning from unrelated changes.
+- Verify both bundles byte for byte and exercise real PNG/JPEG operations in an isolated Git runtime. Extend upgrade coverage through v0.7.2 to 38 manifest releases, 27 vault writers and 121 cases.
+
+## [0.7.2] - 2026-12-29
 
 - New AI titles, summaries and observations follow the requested language or the conversation language. Switching the UI language does not translate existing notes.
 

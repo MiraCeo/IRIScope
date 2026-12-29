@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { PNG } from "pngjs";
+import { PNG } from "./vendor-codecs.mjs";
 import { packRects2D, renderPackedCanvas } from "./canvas-pack.mjs";
 import { fitImage as fit, fitScale, lookupDiffMeta, rememberDiffMeta, renderDiff } from "./diff.mjs";
 import { readGenerations } from "./governance.mjs";
