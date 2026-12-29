@@ -221,6 +221,7 @@ export const en = {
   "清空": "Clear",
   "清空队列": "Clear queue",
   "携带图片发送后若宿主弹出草稿恢复提示属正常现象，消息已送达。": "A draft recovery prompt may appear after sending images. Your message was delivered.",
+  "输入框移除附件或模型取图后，队列会同步更新。若发送后仍有残留，请先核对输入框，再清空队列。": "The queue updates on attachment removal or tool delivery. If items remain after sending, check the composer before clearing the queue.",
   "展开全部": "Show all",
   "正在清空…": "Clearing…",
   "清空可阻止上传后自动添加": "Clear to stop auto-attach after upload",

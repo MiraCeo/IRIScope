@@ -90,6 +90,40 @@ test("overview focus manifests keep paths, all delivered or unpacked regions and
   }
 });
 
+test("iris_note: rules and tool guidance follow the user, not the UI language", () => {
+  const tool = TOOLS.find(t => t.name === "iris_note");
+  const rules = fs.readFileSync(new URL("../rules/AGENTS.md", import.meta.url), "utf8");
+  for (const text of [rules, tool.description]) {
+    assert.match(text, /language requested by the user, otherwise the conversation language/);
+    assert.match(text, /observations/);
+    assert.doesNotMatch(text, /Chinese characters/i);
+  }
+  for (const field of ["aiTitle", "summary"]) {
+    const spec = tool.inputSchema.properties[field];
+    assert.equal(spec.type, "string");
+    assert.match(spec.description, /requested or conversation language/);
+    assert.doesNotMatch(spec.description, /Chinese characters/i);
+  }
+});
+
+test("iris_note: changing languages preserves earlier text, identifiers and unrelated metadata", t => {
+  const { png, call } = fixture(t);
+  const title = "MMCode: Python utilities in VS Code";
+  const summary = "MMCode shows testing_utils.py and utils.py side by side.";
+  const original = "核对 testing_utils.py 中的 TimeoutException。";
+  const english = "utils.py imports BytesIO from io.";
+  const first = call("iris_note", { ref: png("language", 96, 72), level: "overview", content: original });
+  const ref = first.sha256;
+  const second = call("iris_note", { ref, aiTitle: title, summary,
+    observations: [{ level: "overview", content: english }] });
+  assert.ok(second.noteCommitted && second.indexUpdated);
+  call("iris_note", { ref, level: "overview", content: "再核对 import 行。" });
+  const { note } = call("iris_note", { action: "read", ref });
+  assert.equal(note.aiTitle, title);
+  assert.equal(note.summary, summary);
+  assert.deepEqual(note.observations.map(row => row.text), [original, english, "再核对 import 行。"]);
+});
+
 test("iris_note: one compact batch receipt, strict alternatives and no replay after index failure", (t) => {
   const { vaultDir, png, call } = fixture(t);
   const ref = png("note", 2400, 1);

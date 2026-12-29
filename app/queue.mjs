@@ -1,5 +1,7 @@
 import { button, el, icon } from "./ui.mjs";
 import { queuePreview } from "./queue-preview.mjs";
+import { composerIcon } from "./codex-context.mjs";
+import { imageDataURL, releaseImageURL } from "./image-url.mjs";
 import { bindPreview, dismissPreview } from "./hover-preview.mjs";
 import { bind, msg, setText } from "./i18n.mjs";
 import { formatPillLabel, formatPlaceholder, formatQueueName } from "./pills.mjs";
@@ -11,7 +13,7 @@ const focus = node => node.focus({ preventScroll: true });
 
 // The strip and dialog share a single small URL per live instance. The
 // gallery and viewer may release their own URLs independently at any time.
-export function createQueue({ root, loadImage, remove, open, retryWarm }) {
+export function createQueue({ root, loadImage, dataImages = false, remove, open, retryWarm }) {
   const entries = new Map();
   const rail = el("div", "queue-rail");
   const left = button("chevron-left", msg("向左滚动待发送图片"), () => scroll(-1));
@@ -56,6 +58,14 @@ export function createQueue({ root, loadImage, remove, open, retryWarm }) {
     const img = el("img");
     img.alt = "";
     img.draggable = false;
+    img.onerror = () => {
+      if (!entry.url || entry.controller.signal.aborted) return;
+      releaseImageURL(entry.url);
+      entry.url = null;
+      entry.failed = true;
+      entry.compact.refresh();
+      entry.expanded?.refresh();
+    };
     const placeholder = el("span", "queue-placeholder");
     placeholder.append(icon("image", 22));
     const order = el("span", "queue-order");
@@ -180,10 +190,12 @@ export function createQueue({ root, loadImage, remove, open, retryWarm }) {
     entry.compact = card(entry, rail);
     if (grid) entry.expanded = card(entry, grid);
     revealLast = true;
-    queuePreview(item, preview, loadImage, controller.signal).then(({ blob, located }) => {
+    entry.preview = queuePreview(item, preview, loadImage, controller.signal);
+    entry.preview.then(async ({ blob, located }) => {
+      const dataURL = dataImages ? await imageDataURL(blob, controller.signal) : undefined;
       if (controller.signal.aborted) return;
       entry.located = located;
-      entry.url = URL.createObjectURL(blob);
+      entry.url = dataURL ?? URL.createObjectURL(blob);
       refresh(entry);
     }).catch(() => {
       if (controller.signal.aborted) return;
@@ -219,7 +231,7 @@ export function createQueue({ root, loadImage, remove, open, retryWarm }) {
       entry.controller.abort();
       entry.compact.tile.remove();
       entry.expanded?.tile.remove();
-      if (entry.url) URL.revokeObjectURL(entry.url);
+      releaseImageURL(entry.url);
       entries.delete(id);
     }
     if (!entries.size) {
@@ -255,5 +267,9 @@ export function createQueue({ root, loadImage, remove, open, retryWarm }) {
     root.replaceChildren();
   }
   return { render, setWarm, setWarmPaused, expand, close, destroy, rail,
+    composerIcon(id) {
+      const entry = entries.get(id);
+      if (entry) return entry.icon ??= composerIcon(entry.preview).catch(() => undefined);
+    },
     getDialogGrid: () => grid, isDialogOpen: () => Boolean(dialog?.open), cardOrder: () => [...ids] };
 }

@@ -1,4 +1,4 @@
-# IRIScope v0.7.1 规格说明
+# IRIScope v0.7.2 规格说明
 
 [IRIScope](https://github.com/MiraCeo/IRIScope) 将原件归档、视觉读取和宿主交互分开。IRIS 是 Immutable Raw Image Store 的简称。资料库与菜单名为 **IRIS Vault**；安装、配置、命令示例见[使用手册](docs/guide.zh-CN.md)。
 
@@ -7,12 +7,12 @@
 | 层 | 职责 |
 | --- | --- |
 | 协议与 CLI | `src/mcp-entry.mjs`、`mcp-server.mjs`、`app-router.mjs`、`cli.mjs` 校验请求，绑定物理库，组织交付与回执。 |
-| Host Adapter | `src/host-adapter.mjs` 协商版本、识别宿主、提取会话与界面上下文。IRIScope for Antigravity 使用现有插件入口；IRIScope for Codex 本版提供适配基础，不发布独立插件。 |
+| Host Adapter | `src/host-adapter.mjs` 协商版本、识别宿主、提取会话与界面上下文。IRIScope for Antigravity 使用现有插件入口；Codex 本地插件用 `codex/entry.mjs` 连接同一套服务。 |
 | Model Profiles | `src/model-profiles.mjs` 提供独立于宿主的像素预算和布局默认值。 |
 | IRIS Core | 原件、笔记、派生图、目录、历史及治理只依赖中立原语，不导入 Host Adapter。`src/vault-schema.mjs` 提供 `normalizeClient`、`validClientId`、`sessionKey`。 |
 | IRIScope UI | `app/` 构建为 `assets/app.html`，通过 MCP Apps 协议 `2026-01-26` 与宿主交互，不直接读写资料库。 |
 
-`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。三处版本均为 `0.7.1`。纯 JavaScript，Node.js 20+，生产依赖严格为 `jpeg-js@0.4.4` 和 `pngjs@^7.0.0`。工具仍为 6 个模型工具和 15 个 App 工具。相对 v0.7.0，仅 `iris_app_manage` 的 `inputSchema` 追加五个动作及其参数，既有分支与其余 20 个工具的输入定义不变。
+`package.json` 的 `name`、`plugin.json` 的 `name`、命令名与 `SERVER_INFO.name` 均为 `agy-iris`。`bin["agy-iris"]` 指向 `./src/cli.mjs`，插件 `displayName` 为 `IRIScope`。三处版本均为 `0.7.2`。纯 JavaScript，Node.js 20+，生产依赖严格为 `jpeg-js@0.4.4` 和 `pngjs@^7.0.0`。工具仍为 6 个模型工具和 15 个 App 工具。相对 v0.7.1，各工具的输入定义保持不变。
 
 ### 1.1 宿主协商
 
@@ -32,6 +32,18 @@
 仅扫描本行字段。已提供的会话字段任一无效，或有效 ID 不一致，均返回 `conversationId:null`，分别标记 `malformed`、`conflicting`；不能退回工具参数。界面按字段顺序取首个有效值，`thread` 和 `aux_pane` 表示辅栏，`global` 表示全页，其他值忽略。`displayMode`、`fullscreen` 不决定界面。
 
 **操作身份和来源分开。** 会话操作使用协商的 `hostAdapter.id`。`inspect`、`overview`、`crop` 以及 `note` 的追加与元数据写入可指定来源 `client`，省略时记录宿主；不改变上传、已发历史、消费水印或证据的宿主。非 `sheet` 模型请求仅在宿主完全未提供会话字段时，才能用有效的 `conversationId` 参数补充会话；`sheet` 中该字段只用于筛选。来源客户端不符、会话声明不符或元数据异常时不得认证裁切证据。
+
+### 1.2 Codex 插件入口
+
+预发现例外：Codex 专用入口收到 `codex-mcp-client` 的 2025-11-25 或 2026-07-28 握手且没有 UI 扩展时，在六个模型工具之外列出仅 App 可见的 `iris_app_open` 与 HTML 资源。该连接不能调用其余 App 工具。实际 UI 握手协商成功后再列出全部 15 个 App 工具。显式不支持的 MIME 不触发兼容路径。
+
+在通用服务前增加同进程适配。Codex 专属入口支持 `server/discover`（2026-07-28）与传统单条 `initialize`；拒绝批量输入。注册名 `iriscope@iriscope-local`，MCP 配置键 `iriscope`。App 能力协商后，`iris_app_open` 保留 App-only 可见性，在 `openai/ui.entrypoints` 中声明 thread/global，复用同一个 HTML；界面优先使用显式 surface，全页深链 URL 为补充线索，最后看 updateModelContext 能力。
+
+每次工具调用将 `_meta.threadId` 与上表已有字段联合校验；矛盾的声明不交给 Core。sessionId 不用作线程键。仅新插件明确声明 `capabilities.codexAttachments` 时，Codex 端逐项发送可独立移除的文本引用，标题和可选的最长边 96 px PNG 缩略图置于 `_meta`。不在缩略图中暴露微小选区以外的定位画面。收到 `openai/modelContext` 变更仅移除对应已确认项，不重发、不写消费证据。
+
+确认映射按辅栏实例内的会话草稿保存。每次挂载至多保留 32 个会话草稿，每个草稿记住最近 64 个有效的上下文版本号用于去重，不按版本号排序。宿主通知先捕获原卡片实例，再经 `iris_app_open` 核对会话及切换代数。仅明确的 `null`、空内容数组或已知文本的无重复子集能撤销；缺字段、未知块、旧版本回声和失效实例不作清空。首批在途卡片的撤销要等成功 ACK，失败草稿保留。Codex 辅栏的普通请求至多占四个调用槽中的三个，给身份核验留一个。未收到通知时仍按 §4.4 核对消费，不以失焦、经过时间或 ACK 推断消息发送。
+
+`iris_overview`、`iris_crop`、`iris_sheet` 成功时保留第一项文本回执，在原有路由可读且整组 ≤8 张、原始文件合计 ≤6 MiB 时，追加 PNG/JPEG 图片块并请求 `codex/imageDetail: original`。不承诺宿主不再缩放。无法完整发送时保留文件路由，并标记 `_meta["iris/inline"]` 为 `file-only`。原有交付水印反映工具结果写出，不代表模型理解或用户验收。详情见 [0.7.2 设计](docs/codex-0.7.2.md)。
 
 ## 2. 配置与 Vault v1
 
@@ -381,7 +393,7 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 - `iris_inspect` 接受 1–20 项。单图、长边超过 2000 且可处理、无核验观察时默认附 auto 概览。批量项按 `i` 查看 `ok` 和 `overviewError`，强制预览最多 3 项。
 - `iris_index` 搜索所有空格分隔词，支持元数据、时间、来源与可选观察正文。`iris_sheet` 浏览和索引游标相互独立、一次有效。即使空页也以 `nextCursor:null` 为结束。`CURSOR_EXPIRED` 需重查，`SNAPSHOT_TOO_LARGE` 需缩小范围。
-- `iris_note` 读取、更新元信息，或同图一次追加 1–32 条观察。仅人工操作修改 `userTitle`。写入后优先检查 `noteCommitted` 和 `indexUpdated`；不得为补索引而重新追加。
+- `iris_note` 读取、更新元信息，或同图一次追加 1–32 条观察。新标题、摘要和观察按用户指定语言生成，未指定则使用当前对话语言；保留逐字引文和标识符。此为模型提示，不按语言校验或自动翻译历史内容。仅人工操作修改 `userTitle`。写入后优先检查 `noteCommitted` 和 `indexUpdated`；不得为补索引而重新追加。
 - `clip` 只按需读取位图或 1–20 个本地文件，无监听。默认不生成概览；`--copy` 仅在完全成功后写回，复制失败不撤销归档。
 - 遇 `pendingRecovery:true` 或 `retryable:false` 禁止自动重试。渲染失败仅当可重试且 `retryBy:"sha256"` 时，遵守 `retryAfterMs` 用 SHA 重试，不重复提交原始路径。
 
@@ -443,6 +455,8 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 ### 4.4 交付、消费与隐私
 
+已发历史在交付后按物理库批量写入。首次取锁预算 50 ms；仅在未进入写入回调且收到 `VAULT_BUSY` 时，按 10、20、40、80、100 ms 异步退避，最多再做五次非阻塞取锁。取得锁后重新核对删除代数、清空代数和原件身份。进入回调后不重试，整个过程不重放工具调用、笔记或 stdout 响应。超过预算仍允许进程内历史回退，不承诺所有指针在长期争用下均持久化。
+
 每个进程使用新 epoch 和单调启动序号，按物理库、`client`、`conversationId`、完整 SHA 与区域键隔离。仅成功写出且确认的交付能更新水印，倒序完成保留较大启动序号。已发指针写入失败不撤销交付。前端在宿主确认后采集基线，仅同一服务器 epoch、库、宿主、会话、队列实例和区域的更新序号超过基线时静默移除，不重写输入框。
 
 * 仅在 OutputBatch 复核、stdout 写回调及必要的 drain 全部成功后提交。inspect 逐项计成功 SHA，overview 计整图（`region:null`），合成时另按实际交付的 `focusRegions[].region` 去重计入消费和已发历史（显式整图框仍按矩形计，回退不计选区）；crop 只计用户 boxes 经原图截断取整后的各框，不计自动分片或 grid。失败、过期、需恢复、传输失败、note、index 和所有 App 调用均不记消费。倒序完成只保留较大的 startedSeq。`OutputBatch` 的待复核输出和消费请求都绑定渲染前的 `deleteGen`；交付前复核缓存时及交付确认时再次核对待删除状态与代数。旧代交付不得刷新缓存、补记消费或补记切片证据。
@@ -459,7 +473,7 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 
 目标不可与源码、配置目录、已保存或实际生效的资料库重叠。用 `.agy-iris-deploy-<hash>.lock` 独占部署；同卷 `.agy-iris-staging-` 暂存仅复制运行白名单（含 `host-adapter`、`model-profiles`、`conversation-folders`）、插件与 MCP 配置、规则、logo、单文件页面及两个生产包。测试 CLI、实际 JPEG/PNG 编解码和三次独立握手：普通 `2025-03-26`、Antigravity `2025-11-25`、Codex `2026-07-28`。复核资源字节、工具可见性、宿主、文件查看和文件夹治理能力。
 
-`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.1",files}`，相对路径映射至 SHA-256，不含自身。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
+`.agy-iris-manifest.json` 沿用 `{schemaVersion:1,plugin:"agy-iris",version:"0.7.2",files}`，相对路径映射至 SHA-256，不含自身。可补齐缺失文件；链接、非受管文件、本地修改、清单损坏或目录伪装均阻止替换。仅完整无清单 v0.1.2 允许特殊迁移，永久校验备份保存在 `.agy-iris-backups`。
 
 ### 5.1 双重命名事务
 
@@ -497,7 +511,7 @@ CLI `verify`、`index`、`note --read`、MCP `iris_index` 和 App 校验均为�
 ## 6. 发布验收
 
 - `npm run build:app` 构建单文件，`node scripts/build-app.mjs --check` 逐字节核对。发布上限 320 KiB（327,680 B），CI 要求小于 480 KiB，构建硬上限 512 KiB。MCP Apps SDK、Zod、其他第三方代码均为 0 B，内联变换增量 4 B。翻译键值无竖线或波浪号，两份词典无重复键，`{0}`、`{1}` 占位符对应一致。
-- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 36 个清单版本（v0.1.3 至 v0.7.0）、25 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 113 例。最近三个版本为 v0.6.4、v0.6.5 和 v0.7.0，后者基线为 `39fd90a00fad68729ffe3f9e68f3aecd5fae6cb2`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
+- `npm test`、`npm run test:integration`、`npm run test:upgrade` 分别隔离 HOME、配置与资料库。四个并行升级入口覆盖 37 个清单版本（v0.1.3 至 v0.7.1）、26 个写入版本各自的治理、恢复、回滚，以及 v0.1.2 迁移和回滚，共 117 例。最近三个版本为 v0.6.5、v0.7.0 和 v0.7.1，后者基线为 `b02e10861eb20327d4606c32268d0dbeb9309c58`。另有[四套离线 Edge 验收](docs/guide.zh-CN.md#离线浏览器验收)。
 - 不启用 IRIS 自有守护进程、HTTP 服务、监听端口、剪贴板监听、CDP、宿主 DOM 补丁、私有存储读取、云同步、浏览器持久化、远程资源或 ffmpeg。无模型或 CLI 删除入口，不重放删除、切库或部署事务。
 
 [更新记录](CHANGELOG.md) · [English guide](docs/guide.md)

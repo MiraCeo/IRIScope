@@ -2,6 +2,7 @@ import { planQueuePacking } from "../src/pack-grouping.mjs";
 import { resolvePillName } from "../src/pill-source.mjs";
 import { timestamp } from "../src/timestamp.mjs";
 import { key, t } from "./i18n.mjs";
+import { codexBlock } from "./codex-context.mjs";
 
 export { classifyPlaceholder, resolvePillName } from "../src/pill-source.mjs";
 
@@ -10,6 +11,15 @@ export { classifyPlaceholder, resolvePillName } from "../src/pill-source.mjs";
 export const MAX_PILLS = 8;
 export const MAX_LABEL_POINTS = 60;
 const pillKey = (sha256, regionKey = "full") => sha256 + ":" + regionKey;
+
+// Opaque host versions are equality tokens, not ordered sequence numbers.
+// Keep a small replay window on the draft, never across conversations.
+function rememberUpdate(draft, id) {
+  if (typeof id !== "string" || !id || id.length > 512) return;
+  const seen = draft.versions ??= new Set();
+  seen.add(id);
+  if (seen.size > 64) seen.delete(seen.values().next().value);
+}
 
 let showSeconds = true;
 export function getShowSeconds() { return showSeconds; }
@@ -151,6 +161,7 @@ export class PillSet {
   #conversationId = null;
   #draft = null;
   #update;
+  #codexIcon;
   #sync;
   #pendingHost;
   #onChange;
@@ -158,8 +169,9 @@ export class PillSet {
   #sends = 0;
   #retired = false;
 
-  constructor({ updateModelContext, syncConversation, pendingHost, readConsumption, sendQueue, onChange = () => {} }) {
+  constructor({ updateModelContext, syncConversation, pendingHost, readConsumption, sendQueue, codexIcon, onChange = () => {} }) {
     this.#update = updateModelContext;
+    this.#codexIcon = codexIcon;
     this.#sync = syncConversation;
     this.#pendingHost = pendingHost;
     this.#read = readConsumption;
@@ -319,6 +331,8 @@ export class PillSet {
   setConversation(id) {
     const key = typeof id === "string" ? id.trim() || null : null;
     if (key === this.#conversationId) return;
+    // Confirmed composer blocks belong to the saved draft. Switching only
+    // invalidates outstanding operations; it must not forget an existing ACK.
     // A commit can finish just before the host reports a switch. Remove its
     // unacknowledged token immediately: even an A → B → A switch must not let the
     // next unrelated edit replay an automatic attachment.
@@ -510,6 +524,58 @@ export class PillSet {
     this.#autoPending.delete(key);
   }
 
+  // Snapshot the exact instances when the notification arrives, before the
+  // host identity check. Never replay getHostContext() on focus or remount.
+  hostContext(state) {
+    this.prepareHostContext(state)?.();
+  }
+
+  prepareHostContext(state) {
+    const draft = this.#draft, ticket = this.ticket();
+    if (!this.#codexIcon || !draft || this.#retired) return;
+    const content = state === null ? [] : state?.content;
+    const id = state?.updateId;
+    if (!Array.isArray(content) || content.length > MAX_PILLS ||
+        (id !== undefined && (typeof id !== "string" || !id.trim() || id.length > 512)) ||
+        content.some(b => b?.type !== "text" || typeof b.text !== "string")) return;
+    const kept = new Set(content.map(b => b.text));
+    if (kept.size !== content.length) return;
+    // An unversioned clear during an edit covers the previously acknowledged
+    // cards, not new additions. On first attachment the event may beat the ACK.
+    const frame = [draft.ack, draft.writing].find(f =>
+      f?.blocks.size && content.every(b => f.blocks.has(b.text)));
+    if (!frame) return;
+    const apply = () => {
+      if (this.#retired || this.blocked(ticket) || draft !== this.#draft || draft.versions?.has(id)) return;
+      if (draft.writing === frame) {
+        // A full echo cannot undo an earlier clear. At most one pending
+        // reconciliation per frame; keep the smallest surviving subset.
+        if (kept.size < (frame.remaining ?? frame.blocks.size)) {
+          frame.remaining = kept.size;
+          frame.onAck = apply;
+        }
+        return;
+      }
+      if (!frame.confirmed) return;
+      rememberUpdate(draft, id);
+      let removed = false;
+      for (const [text, item] of frame.blocks) {
+        if (kept.has(text)) continue;
+        frame.blocks.delete(text);
+        if (draft.pills.get(item.key) !== item) continue;
+        this.#drop(item.key);
+        removed = true;
+      }
+      // Clearing the composer (send or dismissal) is not a read receipt.
+      // Don't echo the change, invalidate uploads or clear unrelated items.
+      if (removed) {
+        if (!draft.pills.size) draft.nextRegion = 1;
+        this.#publish();
+      }
+    };
+    return apply;
+  }
+
   remove(key) {
     const item = this.#draft?.pills.get(key);
     return this.#edit(this.ticket(), () => {
@@ -635,6 +701,19 @@ export class PillSet {
       if (stale()) return stale();
       let status;
       try {
+        const icons = new Map();
+        if (this.#codexIcon && snapshot.length) {
+          // The attachment must not depend on a successful image decode.
+          // Await bounded preview work BEFORE the identity and record checks.
+          let timer;
+          const ready = Promise.all(snapshot.map(async item => {
+            icons.set(item, await this.#codexIcon(item.instanceId));
+          }));
+          try {
+            await Promise.race([ready, new Promise(resolve => { timer = setTimeout(resolve, 500); })]);
+          } finally { clearTimeout(timer); }
+          if (stale()) return stale();
+        }
         if (this.#read && snapshot.length) {
           await this.checkConsumption();
           if (stale()) return stale();
@@ -671,9 +750,23 @@ export class PillSet {
           this.#publish("idle");
           return "idle";
         }
-        const content = formatModelContext(items);
-        const reply = await this.#update({ content });
+        const content = this.#codexIcon ? items.map(item => codexBlock(item, icons.get(item))) : formatModelContext(items);
+        const draft = this.#draft;
+        const frame = this.#codexIcon && { blocks: new Map(content.map((b, i) => [b.text, items[i]])) };
+        if (frame) draft.writing = frame;
+        let reply;
+        try { reply = await this.#update({ content }); }
+        finally { if (frame) delete draft.writing; }
+        // A late ACK cannot attach a card after a switch. Its ID still
+        // belongs to the sending draft so a later echo isn't a fresh edit.
+        if (frame && !reply?.isError) rememberUpdate(draft, reply?._meta?.["openai/modelContext"]?.updateId);
         if (!reply?.isError && !this.#retired && !this.blocked(ticket, receipt)) {
+          if (frame) {
+            draft.ack = frame;
+            frame.confirmed = true;
+            frame.onAck?.();
+            delete frame.onAck;
+          }
           if (revision === this.#revision) this.#draft.removalPending = false;
           // ACK and baseline binding are separate. A transport failure after
           // ACK leaves a retryable draft, not an unacknowledged auto-upload.

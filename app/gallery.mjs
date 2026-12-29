@@ -1,6 +1,7 @@
 import { bind, errorLabel, key, languageTag, msg, setText, t } from "./i18n.mjs";
 import { el, formatBytes, icon } from "./ui.mjs";
 import { imageMatrix } from "./coords.mjs";
+import { imageDataURL, releaseImageURL } from "./image-url.mjs";
 import { bindPreview, dismissPreview } from "./hover-preview.mjs";
 import * as pills from "./pills.mjs";
 import { timestamp } from "../src/timestamp.mjs";
@@ -14,7 +15,7 @@ export function previewTier(item, animated = false) {
   return "thumb";
 }
 
-// Object URLs live only while a card is visible. The hard byte budget also
+// Image URLs live only while a card is visible. The hard byte budget also
 // handles an unusually large viewport filled entirely with native previews.
 export class UrlCache {
   #entries = new Map();
@@ -29,13 +30,14 @@ export class UrlCache {
     }
     return entry?.url;
   }
-  put(key, blob, onRelease) {
+  put(key, blob, onRelease, dataURL) {
     this.drop(key);
-    if (blob.size > this.limit) throw new Error(t("图片超出缓存预算"));
-    while (this.bytes + blob.size > this.limit) this.drop(this.#entries.keys().next().value, true);
-    const url = URL.createObjectURL(blob);
-    this.#entries.set(key, { url, size: blob.size, onRelease });
-    this.#size += blob.size;
+    const size = blob.size + (dataURL?.length ?? 0);
+    if (size > this.limit) throw new Error(t("图片超出缓存预算"));
+    while (this.bytes + size > this.limit) this.drop(this.#entries.keys().next().value, true);
+    const url = dataURL ?? URL.createObjectURL(blob);
+    this.#entries.set(key, { url, size, onRelease });
+    this.#size += size;
     return url;
   }
   drop(key, evicted = false) {
@@ -43,15 +45,15 @@ export class UrlCache {
     if (!entry) return;
     this.#entries.delete(key);
     this.#size -= entry.size;
-    URL.revokeObjectURL(entry.url);
+    releaseImageURL(entry.url);
     entry.onRelease?.(evicted);
   }
   clear() { for (const key of this.#entries.keys()) this.drop(key); }
 }
 
-export function createThumbnails(loadImage, { maxConcurrent = 4 } = {}) {
+export function createThumbnails(loadImage, { maxConcurrent = 4, dataImages = false } = {}) {
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 4) throw new RangeError("maxConcurrent");
-  // One read and one object URL per visible SHA/tier, even across a search
+  // One read and one image URL per visible SHA/tier, even across a search
   // result's folder mosaics and individual image tiles.
   const visible = new Set(), entries = new Map(), binding = new Map(), cache = new UrlCache();
   let paused = false, queued = false;
@@ -90,11 +92,12 @@ export function createThumbnails(loadImage, { maxConcurrent = 4 } = {}) {
     const { signal } = job;
     try {
       const meta = await loadImage({ sha256, tier }, signal);
+      const dataURL = dataImages ? await imageDataURL(meta.blob, signal) : undefined;
       if (signal.aborted) return;
       cache.put(entry, meta.blob, evicted => {
         entry.meta = null;
         for (const cell of entry.cells) cell.release?.(evicted);
-      });
+      }, dataURL);
       entry.meta = meta;
       await Promise.all(Array.from(entry.cells, cell => display(entry, cell)));
     } catch (err) {

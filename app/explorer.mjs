@@ -53,7 +53,7 @@ export function createGallery(options) {
   const navRefresh = get("nav-refresh"), newFolder = get("new-folder");
   const sort = get("sortBy"), order = get("order"), toggle = get("filter-toggle");
   const panel = get("facets"), scan = get("scan"), stop = get("stop"), meter = get("meter");
-  const thumbs = createThumbnails(loadImage, { maxConcurrent: 3 });
+  const thumbs = createThumbnails(loadImage, { maxConcurrent: 3, dataImages: options.dataImages });
   const cards = new Map();
   const editor = createAliasEditor(call, notify, refresh);
   const folderManager = createFolderManager(call, notify, refresh);

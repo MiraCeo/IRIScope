@@ -4,6 +4,7 @@ import { dismissPreview, suppressPreview } from "./hover-preview.mjs";
 import { createPointer } from "./pointer.mjs";
 import { createEdits } from "./edits.mjs";
 import { App } from "./mcp-client.mjs";
+import { codexSurface } from "./codex-context.mjs";
 import { applyTheme, canRename, createCaller, isCommit, openFileView, readImage } from "./bridge.mjs";
 import { createCapture } from "./capture.mjs";
 import { createDeleteCoordinator } from "./delete.mjs";
@@ -14,7 +15,7 @@ import { button, composing, el, icon } from "./ui.mjs";
 
 const app = new App({ name: "IRIS Vault", version: IRIS_APP_VERSION }, {}, { autoResize: false, webMcpBridge: false });
 const get = name => document.getElementById(name);
-const invoke = createCaller(app);
+const invoke = createCaller(app, () => session?.reserveOpen);
 const showVersionNotice = versionNotice(IRIS_APP_VERSION);
 // Serialize host context updates across vault-switch reloads so an in-flight
 // update from a retired vault can never settle after and overwrite a newer vault.
@@ -56,7 +57,7 @@ async function start() {
       locale = ctx.locale;
       session?.hostChanged();
     }
-    session?.checkHost();
+    session?.checkHost(undefined, ctx);
   };
   app.ontoolresult = () => session?.checkHost();
   await app.connect();
@@ -75,7 +76,7 @@ async function start() {
 // only the SDK connection and the static shell. An old closure cannot call
 // the new session's bridge or deliver an old ticket to its composer.
 function mount(initialAux, postNotice = null) {
-  let aux = initialAux, hostClient = "agy", fileViewSupported = true;
+  let aux = initialAux, hostClient = "agy", fileViewSupported = true, codexAttachments = false;
   let cacheClearable, historyClearable, warmResults, cropGeneration;
   const scope = new AbortController();
   let vaultEpoch, initialSettings, aliases = false, foldersCap = false, metadata = false, canDelete = false;
@@ -280,10 +281,9 @@ function mount(initialAux, postNotice = null) {
     // Reconcile the shell before creating any surface-specific controller.
     // The presentation mode (e.g. fullscreen) does not describe a surface.
     if (!observed) {
-      aux = normalizeSurface(app.getHostContext()?.surface)
-        ?? normalizeSurface(data.surface)
-        ?? Boolean(app.getHostCapabilities()?.updateModelContext);
+      aux = codexSurface(app.getHostContext(), data, app.getHostCapabilities());
       hostClient = normalizeClient(data.hostClient);
+      codexAttachments = hostClient === "codex" && data.capabilities?.codexAttachments === true;
       fileViewSupported = data.capabilities?.fileView ?? (hostClient === "agy");
       document.body.dataset.surface = aux ? "aux_pane" : "global";
       settings.syncSurface();
@@ -395,7 +395,7 @@ function mount(initialAux, postNotice = null) {
     return hostConversationId;
   }
 
-  function syncConversation(source) {
+  function syncConversation(source, reconcile) {
     if (disposed) return Promise.resolve(null);
     // Every open contributes to confirmation. Only external notifications
     // fence draft edits and count as overlapping host changes; a send's own
@@ -410,6 +410,11 @@ function mount(initialAux, postNotice = null) {
     let check;
     const read = call("open", {}, undefined, (data, queued, meta) => {
       check = observeHost(serial, data, { external, queued, meta, forList: source === "list" });
+      // A context notification can itself be the first evidence of a switch.
+      // A newer focus check for the same thread must not discard this edit.
+      // The captured generation also fences a complete A -> B -> A switch.
+      if (reconcile && !disposed && !hostUnconfirmed &&
+          data?.conversationId === hostConversationId) reconcile();
     }).then(() => check).catch(err => {
       if (!disposed && serial > resetThrough) disablePrewarm(serial);
       throw err;
@@ -569,12 +574,14 @@ function mount(initialAux, postNotice = null) {
   settingsToggle.onclick = () => navigate("settings");
   healthToggle.onclick = () => navigate("health");
   resetNavigation();
-  const checkHost = event => {
+  const checkHost = (event, ctx) => {
     if (!syncTail || disposed) return;
     if (event?.type === "visibilitychange" && document.hidden) return capture?.checkConsumption();
     // Observe host switches even in the background (A → B → A). The monitor
     // itself never polls a hidden panel, even on an explicit host event.
-    syncConversation("external").then(capture?.checkConsumption).catch(() => notify(msg("无法确认当前对话，请刷新重试")));
+    const reconcile = codexAttachments && !hostUnconfirmed && ctx && Object.hasOwn(ctx, "openai/modelContext")
+      ? capture?.prepareHostContext(ctx["openai/modelContext"]) : undefined;
+    syncConversation("external", reconcile).then(capture?.checkConsumption).catch(() => notify(msg("无法确认当前对话，请刷新重试")));
   };
 
   function keydown(event) {
@@ -616,7 +623,8 @@ function mount(initialAux, postNotice = null) {
     window.scrollTo?.(0, 0);
   }
 
-  session = { dispose, checkHost, hostChanged: settings.hostChanged };
+  session = { dispose, checkHost, hostChanged: settings.hostChanged,
+    get reserveOpen() { return aux && codexAttachments; } };
   ready().catch(error => { if (!disposed) connectionFailed(error); });
   async function ready() {
     // Register before the explorer so a visibility resume also fences old cursors.
@@ -624,8 +632,10 @@ function mount(initialAux, postNotice = null) {
     window.addEventListener("focus", checkHost);
     await syncConversation();
     if (disposed) return;
+    const dataImages = hostClient === "codex";
     if (aux) {
       capture = createCapture({
+        codex: codexAttachments, dataImages,
         root: get("capture"), call, loadImage, open, sendQueue: hostSendQueue,
         nextPrewarmRevision: () => ++prewarmRevision,
         updateModelContext: params => {
@@ -660,7 +670,7 @@ function mount(initialAux, postNotice = null) {
     if (initialSettings) await initialSettings;
     if (disposed) return;
     viewer = createViewer({
-      root: view, aux, call, loadImage, copyPath, notify, selection: capture?.selection,
+      root: view, aux, call, loadImage, dataImages, copyPath, notify, selection: capture?.selection,
       queued: key => capture?.queueSnapshot().items.find(item => item.key === key),
       onBack: back,
       async onOpenFolder(target, signal) {
@@ -691,7 +701,7 @@ function mount(initialAux, postNotice = null) {
       if (!disposed && pageRevision === revision && page === "viewer") view.scrollIntoView({ block: "start" });
     }
     let hasItems;
-    gallery = createGallery({ aux, hostClient, call, loadImage, open, notify, aliases, folders: foldersCap,
+    gallery = createGallery({ aux, hostClient, call, loadImage, dataImages, open, notify, aliases, folders: foldersCap,
       metadata, edits, canDelete, deletion, focusQuery, confirmedHost: confirmBrowseHost,
       onHasItems(has, { filtered, root, stopped, error }) {
         hasItems = has;

@@ -1002,7 +1002,7 @@ function consumptionDetails(vault, { items, checkRecords, includeHistory }, sess
 }
 
 export async function executeAppTool(name, args = {}, {
-  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.1", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
+  meta, id, appResource, hostAdapter = negotiateHost(), version = "0.7.2", signal, binding, configOptions, launcher, prewarm = defaultPrewarm,
   governanceHandlers = defaultGovernanceHandlers, deleteTokens = defaultDeleteTokens, onDeleteStep, evidenceTracker,
 } = {}) {
   const manage = name === "iris_app_manage";

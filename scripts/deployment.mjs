@@ -259,7 +259,7 @@ function validateRuntime(dir, tree, legacy = false) {
   return pkg.version;
 }
 
-function stageRuntime(source, next) {
+export function stageRuntime(source, next) {
   // Check every parent before copying an individual file across it. In
   // particular, never traverse the checkout's node_modules as a whole.
   function checked(rel, directory) {

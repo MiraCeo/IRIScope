@@ -1,6 +1,6 @@
 {
   "name": "agy-iris",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "repository": "https://github.com/MiraCeo/IRIScope",
   "homepage": "https://github.com/MiraCeo/IRIScope",
   "bugs": "https://github.com/MiraCeo/IRIScope/issues",
@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build:app": "node scripts/build-app.mjs",
+    "build:codex": "node scripts/build-codex.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:integration": "node scripts/run-tests.mjs --integration",
     "test:upgrade": "node scripts/run-tests.mjs --upgrade",
